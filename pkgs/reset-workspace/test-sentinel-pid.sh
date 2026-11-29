@@ -145,6 +145,14 @@ else
   bad "the detach block no longer calls sentinel_verdict -- the tested verdict is not the shipped one"
 fi
 
+# The handshake the reduced parent stands in for: $! must be the setsid child
+# itself (no subshell wrapper, no `setsid -f`), taken on the very next line.
+if grep -A1 -E '^ +setsid "\$0" .*&$' "$src" | grep -qE '^ +TAIL_PID=\$!$'; then
+  ok "the detach block takes TAIL_PID=\$! straight from setsid \"\$0\" &"
+else
+  bad "the setsid \"\$0\" & / TAIL_PID=\$! pair changed -- the reduced parent no longer models it"
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "all reset-workspace sentinel-pid tests passed"
 else

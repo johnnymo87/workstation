@@ -1767,8 +1767,8 @@
           echo "GATE FAILURE: sentinel-pid suite did not pass." >&2
           exit 1
         }
-        [ "$(grep -c '^ok: ' "$TMPDIR/sp.txt")" -ge 11 ] || {
-          echo "GATE FAILURE: expected at least 11 'ok:' lines." >&2
+        [ "$(grep -c '^ok: ' "$TMPDIR/sp.txt")" -ge 12 ] || {
+          echo "GATE FAILURE: expected at least 12 'ok:' lines." >&2
           exit 1
         }
         touch $out
