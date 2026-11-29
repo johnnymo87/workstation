@@ -4043,6 +4043,7 @@
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
         ./hosts/cloudbox/lgtm-sample-network.nix
+        ./hosts/cloudbox/lgtm-mono-network.nix
       ];
     };
 
