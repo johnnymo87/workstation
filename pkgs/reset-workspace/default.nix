@@ -168,6 +168,19 @@ pkgs.writeShellApplication {
       fi
     }
 
+    # sentinel_verdict <expected_pid> <status_line>: how the detaching parent
+    # reads the destructive phase's sentinel. Prints "ok" (this run's child
+    # finished ok), "stale" (an ok line written by some other PID), or "failed"
+    # (anything else: failed, started, empty). Pure, so it is tested directly.
+    sentinel_verdict() {
+      local expected="$1" line="$2"
+      case "$line" in
+        ok*" pid=$expected") echo ok ;;
+        ok*) echo stale ;;
+        *) echo failed ;;
+      esac
+    }
+
     SENTINEL_PATH="/tmp/reset-workspace-last-status.txt"
     CURRENT_PHASE="init"
     FINISHED=0
@@ -182,7 +195,11 @@ pkgs.writeShellApplication {
       local ts
       ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date)"
       local line
-      line="$(format_sentinel "$status" "$ts" "$BASHPID" "$phase")"
+      # $$, not $BASHPID: inside "$(...)" BASHPID is the command-substitution
+      # subshell's PID, which never matches the $! the detaching parent checks
+      # (eng-agent-platform-q61r). $$ is this script's PID even in a subshell,
+      # and in the setsid child it is exactly the parent's $!.
+      line="$(format_sentinel "$status" "$ts" "$$" "$phase")"
       local tmp_sentinel
       tmp_sentinel="$(mktemp "/tmp/reset-workspace-status.XXXXXX" 2>/dev/null || echo "$SENTINEL_PATH.tmp.$$")"
       printf '%s\n' "$line" > "$tmp_sentinel" || return 0
@@ -198,7 +215,7 @@ pkgs.writeShellApplication {
         local ts
         ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date)"
         local line
-        line="$(format_sentinel "failed" "$ts" "$BASHPID" "$CURRENT_PHASE")"
+        line="$(format_sentinel "failed" "$ts" "$$" "$CURRENT_PHASE")"
         local tmp_sentinel
         tmp_sentinel="$(mktemp "/tmp/reset-workspace-status.XXXXXX" 2>/dev/null || echo "$SENTINEL_PATH.tmp.$$")"
         printf '%s\n' "$line" > "$tmp_sentinel" || return 0
@@ -540,9 +557,9 @@ EOF
         # Check sentinel status after tail finishes (or follower dies)
         if [ -f "$SENTINEL_PATH" ]; then
           status_line="$(cat "$SENTINEL_PATH" 2>/dev/null || true)"
-          case "$status_line" in
-            ok*" pid=$TAIL_PID") log "reset-workspace finished successfully"; exit 0 ;;
-            ok*) die "destructive phase sentinel OK status belongs to stale PID (expected pid=$TAIL_PID; status: $status_line)" ;;
+          case "$(sentinel_verdict "$TAIL_PID" "$status_line")" in
+            ok) log "reset-workspace finished successfully"; exit 0 ;;
+            stale) die "destructive phase sentinel OK status belongs to stale PID (expected pid=$TAIL_PID; status: $status_line)" ;;
             *) die "destructive phase finished with status: $status_line" ;;
           esac
         else

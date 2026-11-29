@@ -1750,6 +1750,30 @@
         touch $out
       '';
 
+      # eng-agent-platform-q61r: a good detached reset must exit 0 and a failed
+      # one non-zero. The user-scope cases skip in the sandbox (no user manager)
+      # and run when the suite is run by hand on a host.
+      reset-workspace-sentinel-pid-tests = devboxPkgs.runCommand "reset-workspace-sentinel-pid-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.bash devboxPkgs.gawk devboxPkgs.coreutils
+          devboxPkgs.gnugrep devboxPkgs.util-linux
+        ];
+        RESET_WORKSPACE_BIN = "${(localPkgsFor devboxSystem).reset-workspace}/bin/reset-workspace";
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        bash pkgs/reset-workspace/test-sentinel-pid.sh 2>&1 | tee "$TMPDIR/sp.txt"
+        grep -q '^all reset-workspace sentinel-pid tests passed' "$TMPDIR/sp.txt" || {
+          echo "GATE FAILURE: sentinel-pid suite did not pass." >&2
+          exit 1
+        }
+        [ "$(grep -c '^ok: ' "$TMPDIR/sp.txt")" -ge 11 ] || {
+          echo "GATE FAILURE: expected at least 11 'ok:' lines." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       reset-workspace-turn-cut-tests = devboxPkgs.runCommand "reset-workspace-turn-cut-tests" {
         nativeBuildInputs = [
           devboxPkgs.bash devboxPkgs.gawk devboxPkgs.gnused
