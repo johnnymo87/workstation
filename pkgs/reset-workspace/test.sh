@@ -181,6 +181,17 @@ if [ -f /proc/self/status ]; then
   check "restored child sees SIGPIPE default (0)" "0" "$restored_child_ign"
 fi
 
+# sentinel_verdict: mirror of default.nix (tested against the built script by
+# test-sentinel-pid.sh, eng-agent-platform-q61r).
+sentinel_verdict() {
+  local expected="$1" line="$2"
+  case "$line" in
+    ok*" pid=$expected") echo ok ;;
+    ok*) echo stale ;;
+    *) echo failed ;;
+  esac
+}
+
 # Behavioral test for Item 1: post-tail decision when tail exits before vs after child finishes
 check_post_tail_status() { # check_post_tail_status <tail_pid> <sentinel_file> <log_file>
   local TAIL_PID="$1" SENTINEL_PATH="$2" LOG_FILE="$3"
@@ -193,9 +204,9 @@ check_post_tail_status() { # check_post_tail_status <tail_pid> <sentinel_file> <
 
   if [ -f "$SENTINEL_PATH" ]; then
     status_line="$(cat "$SENTINEL_PATH" 2>/dev/null || true)"
-    case "$status_line" in
-      ok*" pid=$TAIL_PID") log "reset-workspace finished successfully"; return 0 ;;
-      ok*) die "destructive phase sentinel OK status belongs to stale PID (expected pid=$TAIL_PID; status: $status_line)" ;;
+    case "$(sentinel_verdict "$TAIL_PID" "$status_line")" in
+      ok) log "reset-workspace finished successfully"; return 0 ;;
+      stale) die "destructive phase sentinel OK status belongs to stale PID (expected pid=$TAIL_PID; status: $status_line)" ;;
       *) die "destructive phase finished with status: $status_line" ;;
     esac
   else
@@ -380,7 +391,8 @@ if [ -f "$default_nix" ]; then
   refuse_grep "get_tty_nr is removed"                     'get_tty_nr() {'
   refuse_grep "false session leader comment is gone"     'Has its own session leader'
   refuse_grep "false no controlling TTY comment is gone" 'no controlling TTY → no PTY-collapse SIGHUP'
-  want_grep "sentinel ok match is pid anchored"          'ok*" pid=$TAIL_PID")'
+  want_grep "sentinel ok match is pid anchored"          'ok*" pid=$expected")'
+  want_grep "detach block judges via sentinel_verdict"   'sentinel_verdict "$TAIL_PID" "$status_line"'
   want_grep "log notes Ctrl+C behavior on detach"        'stops following this log view'
   want_grep "references bead workstation-px2p"            'workstation-px2p'
   want_grep "sentinel status path is defined"            '/tmp/reset-workspace-last-status.txt'
