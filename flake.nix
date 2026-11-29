@@ -1016,7 +1016,10 @@
         globalEnv = cfg.systemd.globalEnvironment or { };
         systemdUnits = cfg.systemd.units or { };
 
-        script = if svc != null && svc ? script && builtins.isString svc.script then svc.script else "";
+        script =
+          if svc != null && svc ? script && builtins.isString svc.script && svc.script != "" then svc.script
+          else if svc != null && svc ? serviceConfig && builtins.isString (svc.serviceConfig.ExecStart or null) then svc.serviceConfig.ExecStart
+          else "";
         iniMatch = builtins.match ".*grafana server [^\n]*-config ([^ \n]+).*" script;
         rawIniPath =
           if iniMatch != null then builtins.head iniMatch

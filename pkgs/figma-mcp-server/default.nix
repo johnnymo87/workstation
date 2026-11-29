@@ -56,7 +56,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-lutWo92vHyRPTyJzdtGTHcr1B4ChUxMFRxB36uNmZeM=";
+    hash = "sha256-uN4wlonw1sxkL61cIUpbsww49BA2bDxejj7na0Rfo3w=";
   };
 
   nativeBuildInputs = [
@@ -73,8 +73,11 @@ stdenv.mkDerivation (finalAttrs: {
   '';
 
   # Drop devDependencies (tsup, vitest, eslint, ...) from the runtime closure.
+  # With pnpm 12, `pnpm prune` tries to reach the network for supply-chain policy
+  # checks, so reinstall only prod deps from the offline store instead.
   preInstall = ''
-    pnpm prune --prod --ignore-scripts
+    rm -rf node_modules
+    pnpm install --offline --prod --ignore-scripts --frozen-lockfile
   '';
 
   # Under libexec/<pname>/, not lib/node_modules: home-manager merges every
