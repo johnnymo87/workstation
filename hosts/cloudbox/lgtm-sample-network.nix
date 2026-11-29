@@ -56,10 +56,11 @@
 #     recreates DOCKER-USER on start, but does not promise to keep its rules.
 #
 # Known limits (state them in the preflight, too):
-#   - The host's dhcpcd listens on every veth with a raw packet socket, which
-#     sees frames before netfilter, so no rule here stops a container from
-#     answering its DHCP requests. Closing that needs dhcpcd to deny veth*,
-#     a dhcpcd change that is tracked separately (bead lgtm-oqw2.11.35 in johnnymo87/lgtm).
+#   - No rule here stops a container from answering the host's DHCP requests:
+#     dhcpcd uses a raw packet socket, which sees frames before netfilter. That
+#     is closed in configuration.nix instead, by networking.dhcpcd.denyInterfaces
+#     (veth*, br-*, lgtm-sample*; bead lgtm-oqw2.11.35 in johnnymo87/lgtm), so a
+#     new network's bridge must match one of those patterns.
 #   - iptables rules do not survive a reboot, and dockerd starts containers
 #     with restart policies before this unit runs. Sample containers have no
 #     restart policy, and the per-run preflight gates them.
@@ -79,7 +80,7 @@
 { config, pkgs, lib, ... }:
 
 let
-  lgtmNet = import ./lgtm-container-network.nix { inherit config pkgs; };
+  lgtmNet = import ./lgtm-container-network.nix { inherit config pkgs lib; };
 in
 {
   systemd.services.lgtm-sample-network = lgtmNet.mkNetworkService {

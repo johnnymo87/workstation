@@ -6,13 +6,13 @@
 # each rule, and the rule set's known limits, are in the header comment of
 # lgtm-sample-network.nix; every network built here gets the same rules.
 #
-# mkNetworkService { network, bridge, description, after ? [ ] } returns a
-# systemd service definition for systemd.services."<network>-network".
+# mkNetworkService { network, bridge, description, after ? [ ], icc ? true }
+# returns a systemd service definition for systemd.services."<network>-network".
 #
 # The bridge name must be matched by networking.dhcpcd.denyInterfaces in
 # configuration.nix (dhcpcd must never run a DHCP client on it), and is at
 # most 15 characters (IFNAMSIZ).
-{ config, pkgs }:
+{ config, pkgs, lib }:
 
 let
   docker = config.virtualisation.docker.package;
@@ -20,8 +20,23 @@ let
   metadata = "169.254.169.254";
 in
 {
-  mkNetworkService = { network, bridge, description, after ? [ ] }:
+  mkNetworkService = { network, bridge, description, after ? [ ], icc ? true }:
     let
+      # icc = false: containers on this network cannot reach each other
+      # either (docker's com.docker.network.bridge.enable_icc). Both strings
+      # are empty when icc is true, so a network that keeps the default builds
+      # the same script as before the option existed.
+      iccOpt = lib.optionalString (!icc) " -o com.docker.network.bridge.enable_icc=false";
+      iccCheck = lib.optionalString (!icc) (lib.concatMapStrings (l: "\n  " + l) [
+        "got_icc=$(\"$dk\" network inspect ${network} \\"
+        "  --format '{{index .Options \"com.docker.network.bridge.enable_icc\"}}')"
+        "if [ \"$got_icc\" != false ]; then"
+        "  echo \"network ${network} exists with enable_icc='$got_icc'; expected\" \\"
+        "    \"false. Not recreating it (containers may be attached): remove it by\" \\"
+        "    \"hand and restart this unit.\" >&2"
+        "  exit 1"
+        "fi"
+      ]);
       script = pkgs.writeShellScript "${network}-network" ''
         set -euo pipefail
         ipt=${iptables}/bin/iptables
@@ -76,11 +91,11 @@ in
               "expected bridge=${bridge} ipv6=false. Not recreating it (containers" \
               "may be attached): remove it by hand and restart this unit." >&2
             exit 1
-          fi
+          fi${iccCheck}
           echo "present: network ${network} (bridge ${bridge}, ipv6 off)"
         else
           "$dk" network create --driver bridge --ipv6=false \
-            -o com.docker.network.bridge.name=${bridge} ${network}
+            -o com.docker.network.bridge.name=${bridge}${iccOpt} ${network}
           echo "created: network ${network} (bridge ${bridge}, ipv6 off)"
         fi
       '';
