@@ -1671,7 +1671,14 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
 
     extraPackages = [ pkgs.ripgrep ];
 
-    extraLuaConfig = ''
+    # No python3/ruby providers. The config is Lua plus vimscript plugins, and
+    # nothing calls :python3/:ruby or ships an rplugin. With stateVersion 25.11
+    # these were effectively true; false opts into the 26.05 default early and
+    # drops both host envs from the closure (only hand-typed :py3/:ruby is lost).
+    withPython3 = false;
+    withRuby = false;
+
+    initLua = ''
       require("user.settings")
       require("user.mappings")
       require("user.tabby")             -- OpenCode session tab labels
