@@ -28,6 +28,21 @@ for pkg_dir in [repo_root / "pkgs" / "llm-ledger", repo_root / "pkgs" / "oc-tags
 import llm_ledger  # type: ignore  # noqa: E402
 
 
+def parse_custom_var_query(query: str) -> list[str]:
+    """Parse Grafana custom variable query ('label : value, ...') into option values."""
+    vals: list[str] = []
+    for raw_part in query.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if " : " in part:
+            _, val = part.split(" : ", 1)
+            vals.append(val.strip())
+        else:
+            vals.append(part)
+    return vals
+
+
 def collect_panels(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten panel list, recursing into nested panel['panels'] (row panels)."""
     res: list[dict[str, Any]] = []
@@ -83,6 +98,19 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             if isinstance(v_query, str):
                 if re.search(r"\baccount\s*(!=|<>|=|IN\b|LIKE\b)", v_query, re.IGNORECASE):
                     errors.append(f"{path}: variable '{vname}' SQL contains forbidden account filter: {v_query}")
+        elif var.get("type") == "custom":
+            v_query = var.get("query", "")
+            opts = [
+                str(opt["value"])
+                for opt in var.get("options", [])
+                if isinstance(opt, dict) and opt.get("value") is not None
+            ]
+            if isinstance(v_query, str) and v_query.strip() and opts:
+                q_vals = parse_custom_var_query(v_query)
+                if q_vals != opts:
+                    errors.append(
+                        f"{path}: custom variable '{vname}' query values {q_vals!r} do not match options {opts!r}"
+                    )
 
     # 5. Panel & target linting (recursing into nested row panels)
     panels = collect_panels(data.get("panels", []))
@@ -430,6 +458,8 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
                 for opt in var.get("options", [])
                 if isinstance(opt, dict) and opt.get("value") is not None
             ]
+            if not opts and isinstance(vquery, str) and vquery.strip():
+                opts = parse_custom_var_query(vquery)
             if not opts:
                 cur_val = (var.get("current") or {}).get("value")
                 if cur_val is not None:
@@ -438,6 +468,7 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
                 custom_var_choices.append((vname, opts))
 
     # Build parameter sets across all custom variable option combinations
+    custom_var_names = {vn for vn, _ in custom_var_choices}
     param_sets: list[dict[str, Any]] = [sub_params]
     for vname, opts in custom_var_choices:
         param_sets = [{**ps, vname: opt} for ps in param_sets for opt in opts]
@@ -470,7 +501,12 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
                             f"{dash_path}: panel '{p_title}' target '{t_ref}' is time series but returns no 'time' column (got {col_names}):\n"
                             f"{substituted_sql}"
                         )
-                    interval_s = ps["__interval_ms"] / 1000.0
+                    bucket_ms = ps["__interval_ms"]
+                    for vn in custom_var_names:
+                        raw_v = str(ps.get(vn, ""))
+                        if raw_v.isdigit():
+                            bucket_ms = max(bucket_ms, int(raw_v))
+                    interval_s = bucket_ms / 1000.0
                     min_time_s = ps["__from"] / 1000.0 - interval_s
                     max_time_s = ps["__to"] / 1000.0
                     time_cols = target.get("timeColumns", [])
@@ -572,6 +608,17 @@ def run_self_tests() -> None:
     d6b["templating"]["list"][0]["includeAll"] = True
     d6b["templating"]["list"][0]["current"] = {}
     planted_cases.append(("includeAll missing $__all current", json.dumps(d6b), d6b, set()))
+
+    # 6c. custom variable query/options drift
+    d6c = copy.deepcopy(base_valid)
+    d6c["templating"]["list"].append({
+        "name": "rate",
+        "type": "custom",
+        "query": "$/h : 3600000, $/d : 86400000",
+        "options": [{"selected": True, "text": "$/h", "value": "3600000"}],
+        "current": {"selected": True, "text": "$/h", "value": "3600000"},
+    })
+    planted_cases.append(("custom variable query/options drift", json.dumps(d6c), d6c, set()))
 
     # 7. rawQueryText != queryText
     d7 = copy.deepcopy(base_valid)
