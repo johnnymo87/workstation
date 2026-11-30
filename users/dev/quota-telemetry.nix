@@ -4,10 +4,11 @@
 # plan docs/plans/2026-11-23-claude-max-quota-followups.md.
 # devbox: systemd user timer. Mac: launchd agent (rows under mac/).
 # Cloudbox exports its own rows from cfp events.
-{ config, pkgs, lib, isDevbox, isDarwin, ... }:
+{ config, pkgs, lib, localPkgs, isDevbox, isDarwin, ... }:
 
 let
   script = "${config.home.homeDirectory}/.local/bin/quota-telemetry-export";
+  ocTagsBin = "${localPkgs.oc-tags}/bin/oc-tags";
   ledger = "${config.home.homeDirectory}/.local/state/teamclaude/usage.jsonl";
   cfpEvents = "${config.home.homeDirectory}/.local/state/claude-failover-proxy/events.jsonl";
   gooseDb = "${config.home.homeDirectory}/.local/share/goose/sessions/sessions.db";
@@ -104,7 +105,7 @@ lib.mkIf (isDevbox || isDarwin) (lib.mkMerge [
       Unit.Description = "Export hourly Claude Max usage rows to quota-telemetry";
       Service = {
         Type = "oneshot";
-        ExecStart = "${pkgs.python3}/bin/python3 %h/.local/bin/quota-telemetry-export --host devbox";
+        ExecStart = "${pkgs.python3}/bin/python3 %h/.local/bin/quota-telemetry-export --host devbox --oc-tags-bin ${ocTagsBin}";
         Environment = [
           "HOME=%h"
           "TEAMCLAUDE_USAGE_LOG=%h/.local/state/teamclaude/usage.jsonl"
@@ -131,7 +132,7 @@ lib.mkIf (isDevbox || isDarwin) (lib.mkMerge [
     launchd.agents.quota-telemetry-export = {
       enable = true;
       config = {
-        ProgramArguments = [ "${pkgs.python3}/bin/python3" script "--host" "mac" "--cfp-events" cfpEvents "--goose-db" gooseDb ];
+        ProgramArguments = [ "${pkgs.python3}/bin/python3" script "--host" "mac" "--cfp-events" cfpEvents "--goose-db" gooseDb "--oc-tags-bin" ocTagsBin ];
         EnvironmentVariables = {
           HOME = config.home.homeDirectory;
           TEAMCLAUDE_USAGE_LOG = ledger;

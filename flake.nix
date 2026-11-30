@@ -2142,8 +2142,8 @@
 
         # The count is PINNED, following checks.oc-cost-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 236 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 236 tests'. If you added or removed" >&2
+        grep -q '^Ran 240 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 240 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2167,8 +2167,8 @@
 
         # The count is PINNED, following checks.oc-cost-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 121 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 121 tests'. If you added or removed" >&2
+        grep -q '^Ran 123 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 123 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2212,8 +2212,8 @@
         cd ${self}
         export HOME="$TMPDIR"
         python3 assets/scripts/test_quota_telemetry_export.py 2>&1 | tee "$TMPDIR/qte.txt"
-        grep -q '^Ran 8 tests' "$TMPDIR/qte.txt" || {
-          echo "GATE FAILURE: expected 'Ran 8 tests' from test_quota_telemetry_export.py. If you" >&2
+        grep -q '^Ran 11 tests' "$TMPDIR/qte.txt" || {
+          echo "GATE FAILURE: expected 'Ran 11 tests' from test_quota_telemetry_export.py. If you" >&2
           echo "added or removed tests deliberately, update the count here in the same commit." >&2
           exit 1
         }

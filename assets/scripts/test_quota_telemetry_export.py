@@ -325,6 +325,106 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
             _, ll_by_h = llm_ledger.compute_hourly_activity(events_by_sess, allowed_hours=None)
             self.assertEqual(qte_by_h, ll_by_h)
 
+    def test_aggregate_programs_parses_oc_tags_and_meta(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = os.path.join(td, "oc-tags")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "meta_out = args[args.index('--meta-out') + 1]\n"
+                    "with open(meta_out, 'w') as mf:\n"
+                    "    json.dump({'first_hour_utc': '2026-11-24T10:00Z'}, mf)\n"
+                    "print(json.dumps({'host': 'devbox', 'hour_utc': '2026-11-24T12:00Z', 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 3, 'input': 100, 'output': 50, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 1.25}))\n"
+                    "print(json.dumps({'host': 'devbox', 'hour_utc': '2026-11-24T15:00Z', 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 1, 'input': 10, 'output': 5, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 0.1}))\n"
+                )
+            os.chmod(fake_bin, 0o755)
+            now = dt.datetime(2026, 11, 24, 15, 30, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, first_h = qte.aggregate_programs(fake_bin, "devbox", now, since)
+            self.assertEqual(first_h, dt.datetime(2026, 11, 24, 10, 0, tzinfo=dt.timezone.utc))
+            self.assertEqual(list(weeks.keys()), ["2026-W48"])
+            # Current incomplete hour 15:00Z is filtered out
+            self.assertEqual(len(weeks["2026-W48"]), 1)
+            self.assertEqual(weeks["2026-W48"][0]["tag"], "em-agents:warrior_f")
+
+    def test_aggregate_programs_failure_is_non_fatal(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad_bin = os.path.join(td, "oc-tags")
+            with open(bad_bin, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nimport sys; sys.exit(1)\n")
+            os.chmod(bad_bin, 0o755)
+            now = dt.datetime(2026, 11, 24, 15, 30, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, first_h = qte.aggregate_programs(bad_bin, "devbox", now, since)
+            self.assertEqual(weeks, {})
+            self.assertIsNone(first_h)
+
+    def test_main_writes_programs_file_and_preserves_pre_cutoff_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = os.path.join(td, "repo")
+            os.makedirs(os.path.join(repo, "devbox"), exist_ok=True)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.email", "t@e.invalid"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.name", "t"], check=True)
+
+            now = dt.datetime.now(dt.timezone.utc).replace(minute=30, second=0, microsecond=0)
+            h_old = (now - dt.timedelta(hours=3)).replace(minute=0)
+            h_new = (now - dt.timedelta(hours=1)).replace(minute=0)
+            y, w, _ = h_old.isocalendar()
+            # Only run the same-week assertion cleanly if h_old and h_new share an ISO week
+            if h_old.isocalendar()[:2] != h_new.isocalendar()[:2]:
+                h_old = h_new
+                y, w, _ = h_new.isocalendar()
+            week_key = f"{y}-W{w:02d}"
+            h_old_s = h_old.strftime("%Y-%m-%dT%H:00Z")
+            h_new_s = h_new.strftime("%Y-%m-%dT%H:00Z")
+
+            # Seed existing programs file with a pre-cutoff row (e.g. from a truncated source)
+            ppath = os.path.join(repo, "devbox", f"programs-{week_key}.jsonl")
+            with open(ppath, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "host": "devbox", "hour_utc": h_old_s, "tag": "workstation",
+                    "backend": "max", "model": "claude-opus-5-5",
+                    "requests": 1, "input": 100, "output": 50, "cache_read": 0, "cache_write": 0,
+                    "cost_usd": 0.5,
+                }) + "\n")
+
+            ledger = os.path.join(td, "usage.jsonl")
+            with open(ledger, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "ts": h_new_s, "account": "a1", "model": "claude-opus-5-5",
+                    "input": 10, "output": 5, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                }) + "\n")
+
+            fake_bin = os.path.join(td, "oc-tags")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "meta_out = args[args.index('--meta-out') + 1]\n"
+                    f"with open(meta_out, 'w') as mf: json.dump({{'first_hour_utc': {h_new_s!r}}}, mf)\n"
+                    f"print(json.dumps({{'host': 'devbox', 'hour_utc': {h_new_s!r}, 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 2, 'input': 200, 'output': 100, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 1.5}}))\n"
+                )
+            os.chmod(fake_bin, 0o755)
+
+            rc = qte.main([
+                "--ledger", ledger,
+                "--repo", repo,
+                "--host", "devbox",
+                "--oc-tags-bin", fake_bin,
+                "--no-push",
+            ])
+            self.assertEqual(rc, 0)
+            with open(ppath, encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f if l.strip()]
+            tags = {r["tag"] for r in rows}
+            self.assertIn("em-agents:warrior_f", tags)
+            if h_old_s < h_new_s:
+                self.assertIn("workstation", tags)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4297,5 +4297,126 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
         self.assertEqual(llm_ledger.get_ingest_state(self.conn)["ci_wait_last_sync_iso"], prev_wm)
 
 
+class TestRemoteProgramHourly(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "ledger.db")
+        self.repo_dir = os.path.join(self.tmpdir.name, "quota-telemetry")
+        os.makedirs(os.path.join(self.repo_dir, "devbox"), exist_ok=True)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_import_programs_and_fleet_program_hourly_fallback(self):
+        # 2026-W48 starts Mon 2026-11-23T00:00Z
+        # Hour 1 (10:00Z): only in remote_hourly -> falls back to fleet:devbox
+        # Hour 2 (11:00Z): in both remote_hourly AND remote_program_hourly -> program rows only, no double count
+        with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T10:00Z", "account": "acct1",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 5, "input": 1000, "output": 500, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                "cost_usd": 10.0,
+            }) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "account": "acct1",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                "cost_usd": 20.0,
+            }) + "\n")
+
+        with open(os.path.join(self.repo_dir, "devbox", "programs-2026-W48.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "em-agents:warrior_f",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 7, "input": 1400, "output": 700, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 14.0,
+            }) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "eternal-machinery/sub",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 3, "input": 600, "output": 300, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 6.0,
+            }) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "em-bench:social",
+                "backend": "codex", "model": "gpt-6-astra",
+                "requests": 2, "input": 500, "output": 200, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 3.5,
+            }) + "\n")
+
+        res = llm_ledger.import_remote(
+            db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False
+        )
+        self.assertEqual(res["files"], 2)
+
+        # Idempotent re-run skips unchanged blobs
+        res2 = llm_ledger.import_remote(
+            db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False
+        )
+        self.assertEqual(res2["files"], 0)
+
+        conn = llm_ledger.open_ledger_db(self.db_path)
+        try:
+            # Add a local cloudbox row to test local + remote union
+            h11 = llm_ledger.parse_iso_ts("2026-11-23T11:00Z")
+            conn.execute(
+                "INSERT INTO hourly VALUES (?, 'ses_cb', 'vertex', 'claude-opus-5-5', 1, 100, 50, 0, 0, 2.5)",
+                (h11,),
+            )
+            conn.execute(
+                "INSERT INTO session_program VALUES ('ses_cb', 'stall-watcher/sub', 'manual', 'ses_cb', 't', ?)",
+                (h11,),
+            )
+            conn.commit()
+
+            rows = conn.execute(
+                "SELECT host, program, backend, ROUND(cost_usd, 2) FROM fleet_program_hourly ORDER BY host, hour, program, backend"
+            ).fetchall()
+            self.assertEqual(rows, [
+                ("cloudbox", "stall-watcher", "vertex", 2.5),
+                ("devbox", "fleet:devbox", "max", 10.0),
+                ("devbox", "em-agents:warrior_f", "max", 14.0),
+                ("devbox", "em-bench:social", "codex", 3.5),
+                ("devbox", "eternal-machinery", "max", 6.0),
+            ])
+            # Verify codex is in backend_bucket
+            bucket = conn.execute("SELECT bucket FROM backend_bucket WHERE backend='codex'").fetchone()
+            self.assertEqual(bucket, ("codex",))
+        finally:
+            conn.close()
+
+    def test_import_programs_rejects_mostly_malformed_and_keeps_previous(self):
+        pfile = os.path.join(self.repo_dir, "devbox", "programs-2026-W48.jsonl")
+        with open(pfile, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "em-agents:warrior_f",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 1, "input": 100, "output": 50, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 1.0,
+            }) + "\n")
+        llm_ledger.import_remote(db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False)
+
+        # Overwrite with mostly malformed lines -> rejected, previous row preserved
+        with open(pfile, "w", encoding="utf-8") as fh:
+            fh.write("{not json\n")
+            fh.write(json.dumps({"host": "wronghost", "hour_utc": "2026-11-23T11:00Z", "tag": "x", "backend": "max", "model": "m"}) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "em-agents:new",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 1, "input": 100, "output": 50, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 9.0,
+            }) + "\n")
+        res = llm_ledger.import_remote(db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False)
+        self.assertIn("devbox/programs-2026-W48.jsonl", res["rejected_files"])
+
+        conn = llm_ledger.open_ledger_db(self.db_path)
+        try:
+            tags = [r[0] for r in conn.execute("SELECT tag FROM remote_program_hourly").fetchall()]
+            self.assertEqual(tags, ["em-agents:warrior_f"])
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

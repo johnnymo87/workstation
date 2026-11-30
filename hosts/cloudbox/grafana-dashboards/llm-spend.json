@@ -50,6 +50,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Codex $ (notional)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "purple",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "Cash $"
             },
             "properties": [
@@ -153,9 +168,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
+          "queryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend = 'codex' THEN h.cost_usd ELSE 0 END) AS \"Codex $ (notional)\",\n  SUM(CASE WHEN h.backend NOT IN ('max', 'codex') THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_program_hourly h\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
+          "rawQueryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend = 'codex' THEN h.cost_usd ELSE 0 END) AS \"Codex $ (notional)\",\n  SUM(CASE WHEN h.backend NOT IN ('max', 'codex') THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_program_hourly h\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})",
           "refId": "A",
           "timeColumns": []
         }
@@ -216,9 +231,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend <> 'max'\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend NOT IN ('max', 'codex')\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
           "queryType": "time series",
-          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend <> 'max'\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend NOT IN ('max', 'codex')\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
           "refId": "A",
           "timeColumns": [
             "time"
@@ -281,16 +296,16 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend = 'max'\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN ('max', 'codex')\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
           "queryType": "time series",
-          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend = 'max'\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN ('max', 'codex')\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
           "refId": "A",
           "timeColumns": [
             "time"
           ]
         }
       ],
-      "title": "Max notional (${rate:text}) per program",
+      "title": "Max / Codex notional (${rate:text}) per program",
       "type": "timeseries"
     },
     {
@@ -346,8 +361,8 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
-          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
+          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
           "refId": "A",
           "queryType": "time series",
           "timeColumns": [
@@ -411,8 +426,8 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
-          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
+          "queryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time,\n  h.program AS program,\n  SUM(h.cost_usd) * CAST(${rate} AS REAL) / MAX($__interval_ms, ${rate}) AS Value\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
           "refId": "A",
           "queryType": "time series",
           "timeColumns": [
@@ -642,6 +657,22 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "codex_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "displayName",
+                "value": "Codex $ (notional)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "cash_usd"
             },
             "properties": [
@@ -698,14 +729,14 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY (max_usd + cash_usd) DESC",
+          "queryText": "SELECT\n  h.program AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend = 'codex' THEN h.cost_usd ELSE 0 END) AS codex_usd,\n  SUM(CASE WHEN h.backend NOT IN ('max', 'codex') THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1\nORDER BY (max_usd + codex_usd + cash_usd) DESC",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY (max_usd + cash_usd) DESC",
+          "rawQueryText": "SELECT\n  h.program AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend = 'codex' THEN h.cost_usd ELSE 0 END) AS codex_usd,\n  SUM(CASE WHEN h.backend NOT IN ('max', 'codex') THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1\nORDER BY (max_usd + codex_usd + cash_usd) DESC",
           "refId": "A",
           "timeColumns": []
         }
       ],
-      "title": "Program Breakdown: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
+      "title": "Program Breakdown: Max / Codex $ (notional) & cash $ (Vertex/agy/enterprise)",
       "type": "table"
     },
     {
@@ -880,14 +911,14 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  h.model AS model,\n  h.backend AS backend,\n  SUM(h.n) AS requests,\n  SUM(h.input) AS input,\n  SUM(h.output) AS output,\n  SUM(h.cache_read) AS cache_read,\n  SUM(h.cache_write) AS cache_write,\n  SUM(h.cost_usd) AS usd\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY usd DESC",
+          "queryText": "SELECT\n  h.model AS model,\n  h.backend AS backend,\n  SUM(h.n) AS requests,\n  SUM(h.input) AS input,\n  SUM(h.output) AS output,\n  SUM(h.cache_read) AS cache_read,\n  SUM(h.cache_write) AS cache_write,\n  SUM(h.cost_usd) AS usd\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY usd DESC",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  h.model AS model,\n  h.backend AS backend,\n  SUM(h.n) AS requests,\n  SUM(h.input) AS input,\n  SUM(h.output) AS output,\n  SUM(h.cache_read) AS cache_read,\n  SUM(h.cache_write) AS cache_write,\n  SUM(h.cost_usd) AS usd\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY usd DESC",
+          "rawQueryText": "SELECT\n  h.model AS model,\n  h.backend AS backend,\n  SUM(h.n) AS requests,\n  SUM(h.input) AS input,\n  SUM(h.output) AS output,\n  SUM(h.cache_read) AS cache_read,\n  SUM(h.cache_write) AS cache_write,\n  SUM(h.cost_usd) AS usd\nFROM fleet_program_hourly h\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND h.program IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY usd DESC",
           "refId": "A",
           "timeColumns": []
         }
       ],
-      "title": "Model Breakdown: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
+      "title": "Model Breakdown: Max / Codex $ (notional) & cash $ (Vertex/agy/enterprise)",
       "type": "table"
     },
     {
@@ -1134,14 +1165,14 @@
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
         },
-        "definition": "SELECT DISTINCT host FROM fleet_hourly ORDER BY host",
+        "definition": "SELECT DISTINCT host FROM fleet_program_hourly ORDER BY host",
         "hide": 0,
         "includeAll": true,
         "label": "Host",
         "multi": true,
         "name": "host",
         "options": [],
-        "query": "SELECT DISTINCT host FROM fleet_hourly ORDER BY host",
+        "query": "SELECT DISTINCT host FROM fleet_program_hourly ORDER BY host",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
@@ -1163,14 +1194,14 @@
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
         },
-        "definition": "SELECT DISTINCT backend FROM fleet_hourly ORDER BY backend",
+        "definition": "SELECT DISTINCT backend FROM fleet_program_hourly ORDER BY backend",
         "hide": 0,
         "includeAll": true,
         "label": "Backend",
         "multi": true,
         "name": "backend",
         "options": [],
-        "query": "SELECT DISTINCT backend FROM fleet_hourly ORDER BY backend",
+        "query": "SELECT DISTINCT backend FROM fleet_program_hourly ORDER BY backend",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
@@ -1192,14 +1223,14 @@
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
         },
-        "definition": "SELECT DISTINCT model FROM fleet_hourly WHERE model <> '' ORDER BY model",
+        "definition": "SELECT DISTINCT model FROM fleet_program_hourly WHERE model <> '' ORDER BY model",
         "hide": 0,
         "includeAll": true,
         "label": "Model",
         "multi": true,
         "name": "model",
         "options": [],
-        "query": "SELECT DISTINCT model FROM fleet_hourly WHERE model <> '' ORDER BY model",
+        "query": "SELECT DISTINCT model FROM fleet_program_hourly WHERE model <> '' ORDER BY model",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
@@ -1221,14 +1252,14 @@
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
         },
-        "definition": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "definition": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM remote_program_hourly UNION SELECT 'unresolved' ORDER BY 1",
         "hide": 0,
         "includeAll": true,
         "label": "Program",
         "multi": true,
         "name": "program",
         "options": [],
-        "query": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "query": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM remote_program_hourly UNION SELECT 'unresolved' ORDER BY 1",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,

@@ -19,7 +19,7 @@ Cash row: {host, hour_utc, account: "", backend, model, input, cache_read,
            cache_write_5m, cache_write_1h: 0, output, requests, cost_usd}
 `input` excludes cache (Anthropic usage semantics). Usage: see --help.
 """
-import argparse, collections, datetime as dt, json, os, sqlite3, subprocess, sys
+import argparse, collections, datetime as dt, json, os, sqlite3, subprocess, sys, tempfile
 
 FIELDS = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
 
@@ -481,6 +481,87 @@ def aggregate_activity(
     return weeks, first_hour
 
 
+def _prog_sort_key(r: dict):
+    return (r["hour_utc"], r.get("tag") or "", r.get("backend") or "max", r.get("model") or "")
+
+
+def aggregate_programs(
+    oc_tags_bin: str,
+    host: str,
+    now: dt.datetime,
+    since: dt.datetime,
+    cfp_events: str | None = None,
+    goose_db: str | None = None,
+) -> tuple[dict[str, list[dict]], dt.datetime | None]:
+    """Run `oc-tags export-hourly` for complete hours in [since, cur_hour).
+
+    Returns ({week_key: [rows]}, first_hour). Failures warn to stderr and return
+    ({}, None) so program-export trouble never blocks quota telemetry.
+    """
+    cur_hour = now.astimezone(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    since_iso = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    until_iso = cur_hour.strftime("%Y-%m-%dT%H:%M:%SZ")
+    fd, meta_path = tempfile.mkstemp(prefix="qte-prog-meta-", suffix=".json")
+    os.close(fd)
+    try:
+        cmd = [
+            oc_tags_bin, "export-hourly",
+            "--host", host,
+            "--since", since_iso,
+            "--until", until_iso,
+            "--meta-out", meta_path,
+        ]
+        if cfp_events and os.path.exists(cfp_events):
+            cmd.extend(["--cfp-events", cfp_events])
+        if goose_db and os.path.exists(goose_db):
+            cmd.extend(["--goose-db", goose_db])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        if res.returncode != 0:
+            print(
+                f"quota-telemetry-export: warning: oc-tags export-hourly failed (rc={res.returncode}): {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return {}, None
+        if res.stderr.strip():
+            print(res.stderr.strip(), file=sys.stderr)
+        first_hour: dt.datetime | None = None
+        try:
+            with open(meta_path, encoding="utf-8") as mf:
+                meta = json.load(mf)
+            if isinstance(meta, dict):
+                first_hour = hour_of(meta.get("first_hour_utc"))
+        except Exception:
+            first_hour = None
+
+        weeks: dict[str, list[dict]] = collections.defaultdict(list)
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(r, dict):
+                continue
+            h = hour_of(r.get("hour_utc"))
+            if h is None or h >= cur_hour or h < since:
+                continue
+            y, w, _ = h.isocalendar()
+            weeks[f"{y}-W{w:02d}"].append(r)
+        for rows in weeks.values():
+            rows.sort(key=_prog_sort_key)
+        return weeks, first_hour
+    except Exception as e:
+        print(f"quota-telemetry-export: warning: program export failed: {e}", file=sys.stderr)
+        return {}, None
+    finally:
+        try:
+            os.unlink(meta_path)
+        except OSError:
+            pass
+
+
 def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", repo, *args], check=check, capture_output=True, text=True)
 
@@ -493,6 +574,8 @@ def main(argv=None) -> int:
                    help="optional cfp events.jsonl for cash rows (backend <> 'max')")
     p.add_argument("--goose-db", default=None,
                    help="optional goose sessions.db for Vertex Gemini fallback rows not in cfp events")
+    p.add_argument("--oc-tags-bin", default=None,
+                   help="optional oc-tags binary to export hourly per-program spend (programs-YYYY-Www.jsonl)")
     p.add_argument("--repo", default=os.path.expanduser("~/.local/state/quota-telemetry/repo"))
     p.add_argument("--remote", default="git@github.com:johnnymo87/quota-telemetry.git")
     p.add_argument("--host", default=os.uname().nodename)
@@ -613,6 +696,36 @@ def main(argv=None) -> int:
             for r in act_rows:
                 f.write(json.dumps(r, sort_keys=True) + "\n")
         os.replace(tmp, apath)
+
+    if a.oc_tags_bin and os.path.exists(a.oc_tags_bin):
+        prog_weeks, first_prog = aggregate_programs(
+            a.oc_tags_bin,
+            a.host,
+            now,
+            since,
+            cfp_events=a.cfp_events if has_cfp else None,
+            goose_db=a.goose_db if has_goose else None,
+        )
+        for key in sorted(prog_weeks):
+            ppath = os.path.join(a.repo, a.host, f"programs-{key}.jsonl")
+            new_prog = prog_weeks[key]
+            kept_prog: list[dict] = []
+            if os.path.exists(ppath) and first_prog is not None:
+                with open(ppath, encoding="utf-8") as f:
+                    existing_prog = [json.loads(l) for l in f if l.strip()]
+                cutoff_prog = first_prog.strftime("%Y-%m-%dT%H:00Z")
+                kept_prog = [r for r in existing_prog if r.get("hour_utc", "") < cutoff_prog]
+            merged_prog: dict[tuple, dict] = {}
+            for r in kept_prog:
+                merged_prog[_prog_sort_key(r)] = r
+            for r in new_prog:
+                merged_prog[_prog_sort_key(r)] = r
+            prog_rows = [merged_prog[k] for k in sorted(merged_prog)]
+            tmp = ppath + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                for r in prog_rows:
+                    f.write(json.dumps(r, sort_keys=True) + "\n")
+            os.replace(tmp, ppath)
 
     # Watermark: hours after this are MISSING (exporter down), not zero usage.
     with open(os.path.join(a.repo, a.host, "_exported_through.json"), "w", encoding="utf-8") as f:
