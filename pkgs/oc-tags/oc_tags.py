@@ -1879,12 +1879,11 @@ def export_hourly(
             "cost_usd": 0.0,
         }
     )
-    first_ts_ms: int | None = None
+    source_firsts: list[int] = []
 
-    def _note_first(ts_ms: int | None) -> None:
-        nonlocal first_ts_ms
-        if ts_ms is not None and (first_ts_ms is None or ts_ms < first_ts_ms):
-            first_ts_ms = ts_ms
+    def _note_source_first(ts_ms: int | None) -> None:
+        if ts_ms is not None:
+            source_firsts.append(ts_ms)
 
     def _add(
         ts_ms: int,
@@ -1912,6 +1911,7 @@ def export_hourly(
         routes: dict[str, tuple[str | None, str | None]] = {}
         usages: list[dict] = []
         route_since_ms = since_ms - 3_600_000
+        cfp_first_ts: int | None = None
         try:
             with open(cfp_events, "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -1931,7 +1931,8 @@ def export_hourly(
                     if not isinstance(ts, (int, float)) or isinstance(ts, bool):
                         continue
                     ts_i = int(ts)
-                    _note_first(ts_i)
+                    if cfp_first_ts is None or ts_i < cfp_first_ts:
+                        cfp_first_ts = ts_i
                     if ltype == "route":
                         if ts_i < route_since_ms or ts_i >= until_ms:
                             continue
@@ -1951,6 +1952,7 @@ def export_hourly(
                             usages.append(ev)
         except OSError as e:
             warnings.append(f"cfp events unreadable: {e}")
+        _note_source_first(cfp_first_ts)
 
         sids_needed: set[str] = set()
         for ev in usages:
@@ -1972,7 +1974,7 @@ def export_hourly(
             warnings=warnings,
         )
 
-        agy_by_key: dict[tuple[str, str, str], dict] = collections.defaultdict(
+        agy_by_hm: dict[tuple[str, str], dict] = collections.defaultdict(
             lambda: {"requests": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
         )
         for ev in usages:
@@ -1995,7 +1997,7 @@ def export_hourly(
             if backend == "agy":
                 h_str = _hour_utc_str(ts_i)
                 m = mdl if (isinstance(mdl, str) and mdl) else "unknown"
-                ak = agy_by_key[(h_str, tag, m)]
+                ak = agy_by_hm[(h_str, m)]
                 ak["requests"] += 1
                 ak["input"] += inp
                 ak["output"] += out
@@ -2129,19 +2131,29 @@ def export_hourly(
                         ga["cache_write"] += cwrite
                         ga["cost_usd"] += cost
 
+                # Subtract agy per (hour, model) so mismatched/unrouted agy tags
+                # never double-count; distribute any positive excess across tags
+                # proportionally to each tag's goose gemini spend in that bucket.
+                gemini_by_hm: dict[tuple[str, str], list[tuple[str, dict]]] = collections.defaultdict(list)
                 for (h_str, tag, m), v in gemini_acc.items():
-                    agy = agy_by_key.get((h_str, tag, m))
+                    gemini_by_hm[(h_str, m)].append((tag, v))
+                for (h_str, m), tag_entries in gemini_by_hm.items():
+                    total_cost = sum(v["cost_usd"] for _, v in tag_entries)
+                    agy = agy_by_hm.get((h_str, m))
                     agy_cost = agy["cost_usd"] if agy else 0.0
-                    delta = v["cost_usd"] - agy_cost
-                    if delta <= 0.001:
+                    delta = total_cost - agy_cost
+                    if delta <= 0.001 or total_cost <= 0:
                         continue
-                    a = acc[(h_str, tag, "vertex-gemini", m)]
-                    a["requests"] += max(1, v["requests"] - (agy["requests"] if agy else 0))
-                    a["input"] += max(0, v["input"] - (agy["input"] if agy else 0))
-                    a["output"] += max(0, v["output"] - (agy["output"] if agy else 0))
-                    a["cache_read"] += max(0, v["cache_read"] - (agy["cache_read"] if agy else 0))
-                    a["cache_write"] += max(0, v["cache_write"] - (agy["cache_write"] if agy else 0))
-                    a["cost_usd"] += delta
+                    frac = delta / total_cost
+                    for tag, v in tag_entries:
+                        share = v["cost_usd"] / total_cost
+                        a = acc[(h_str, tag, "vertex-gemini", m)]
+                        a["requests"] += max(1, int(round(v["requests"] * frac)))
+                        a["input"] += int(round(v["input"] * frac))
+                        a["output"] += int(round(v["output"] * frac))
+                        a["cache_read"] += int(round(v["cache_read"] * frac))
+                        a["cache_write"] += int(round(v["cache_write"] * frac))
+                        a["cost_usd"] += delta * share
             except Exception as e:
                 warnings.append(f"goose usage not counted: {e}")
     else:
@@ -2150,11 +2162,11 @@ def export_hourly(
             conn = connect_ro(db_path)
             conn.execute("BEGIN")
             try:
-                min_r = conn.execute(
-                    "SELECT MIN(time_created) FROM message WHERE json_extract(data, '$.role') = 'assistant'"
-                ).fetchone()
+                # Omit json_extract role filter so SQLite uses the index instead
+                # of parsing every message JSON (~60s -> <0.1s on large DBs).
+                min_r = conn.execute("SELECT MIN(time_created) FROM message").fetchone()
                 if min_r and min_r[0] is not None:
-                    _note_first(int(min_r[0]))
+                    _note_source_first(int(min_r[0]))
                 s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
                 parents = {r[0]: r[1] for r in s_rows}
                 dirs = {r[0]: r[2] for r in s_rows}
@@ -2193,7 +2205,7 @@ def export_hourly(
                 try:
                     min_r = g_conn.execute("SELECT MIN(created_timestamp) FROM usage_ledger").fetchone()
                     if min_r and min_r[0] is not None:
-                        _note_first(int(min_r[0]) * 1000)
+                        _note_source_first(int(min_r[0]) * 1000)
                     since_s = since_ms // 1000
                     until_s = (until_ms + 999) // 1000
                     g_ledger_rows = g_conn.execute(
@@ -2262,23 +2274,28 @@ def export_hourly(
             except Exception as e:
                 warnings.append(f"goose usage not counted: {e}")
 
+        lgtm_first_ts: int | None = None
         for (
             _root, tag, _src, _title, ts, cost, _unpriced, _toks,
             model, uncached_in, out_tok, cread_i, cwrite_i,
         ) in iter_lgtm_ledger(lgtm_ledger, since_ms, until_ms, session_tag_map, warnings):
-            _note_first(ts)
+            if lgtm_first_ts is None or ts < lgtm_first_ts:
+                lgtm_first_ts = ts
             backend = _classify_backend("lgtm", None, model)
             _add(ts, tag, backend, model, uncached_in, out_tok, cread_i, cwrite_i, cost)
+        _note_source_first(lgtm_first_ts)
 
         if em_ledger_dir and os.path.isdir(em_ledger_dir):
-            _note_first(_earliest_em_ts_ms(em_ledger_dir))
+            em_first_ts = _earliest_em_ts_ms(em_ledger_dir)
             for (
                 _root, tag, _src, _title, ts, cost, _unpriced, _toks, _outcome,
                 model, inp, out, cread, cwrite, port,
             ) in iter_em_ledger(em_ledger_dir, since_ms, until_ms, session_tag_map, warnings):
-                _note_first(ts)
+                if em_first_ts is None or ts < em_first_ts:
+                    em_first_ts = ts
                 backend = _classify_backend("em", None, model, port=port)
                 _add(ts, tag, backend, model, inp, out, cread, cwrite, cost)
+            _note_source_first(em_first_ts)
 
     rows = []
     for (h_str, tag, backend, model), v in sorted(acc.items()):
@@ -2295,7 +2312,10 @@ def export_hourly(
             "cache_write": v["cache_write"],
             "cost_usd": round(v["cost_usd"], 6),
         })
-    first_hour_utc = _hour_utc_str(first_ts_ms) if first_ts_ms is not None else None
+    # Use the latest per-source start so truncating/recreating one source (e.g.
+    # opencode.db) still preserves its earlier exported rows while fresher rows
+    # from surviving sources overwrite their own keys during merge.
+    first_hour_utc = _hour_utc_str(max(source_firsts)) if source_firsts else None
     return rows, first_hour_utc
 
 

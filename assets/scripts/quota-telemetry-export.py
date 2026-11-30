@@ -715,7 +715,12 @@ def main(argv=None) -> int:
                     existing_prog = [json.loads(l) for l in f if l.strip()]
                 cutoff_prog = first_prog.strftime("%Y-%m-%dT%H:00Z")
                 kept_prog = [r for r in existing_prog if r.get("hour_utc", "") < cutoff_prog]
-            prog_rows = sorted(kept_prog + new_prog, key=_prog_sort_key)
+            merged_prog: dict[tuple, dict] = {}
+            for r in kept_prog:
+                merged_prog[_prog_sort_key(r)] = r
+            for r in new_prog:
+                merged_prog[_prog_sort_key(r)] = r
+            prog_rows = [merged_prog[k] for k in sorted(merged_prog)]
             tmp = ppath + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 for r in prog_rows:

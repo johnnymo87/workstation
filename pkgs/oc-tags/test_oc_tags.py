@@ -3499,7 +3499,8 @@ class TestExportHourly(unittest.TestCase):
             lgtm_ledger=self.lgtm_ledger,
             em_ledger_dir=self.em_dir,
         )
-        self.assertEqual(first_hour, "2026-11-30T10:00Z")
+        # max(source_firsts): opencode/lgtm/EM start at 10:00Z, goose starts at 11:00Z
+        self.assertEqual(first_hour, "2026-11-30T11:00Z")
 
         # Compare tag totals with aggregate() over the exact same window
         with oc_tags.open_store(self.tags_db, readonly=True) as tconn:

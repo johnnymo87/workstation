@@ -361,6 +361,70 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
             self.assertEqual(weeks, {})
             self.assertIsNone(first_h)
 
+    def test_main_writes_programs_file_and_preserves_pre_cutoff_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = os.path.join(td, "repo")
+            os.makedirs(os.path.join(repo, "devbox"), exist_ok=True)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.email", "t@e.invalid"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.name", "t"], check=True)
+
+            now = dt.datetime.now(dt.timezone.utc).replace(minute=30, second=0, microsecond=0)
+            h_old = (now - dt.timedelta(hours=3)).replace(minute=0)
+            h_new = (now - dt.timedelta(hours=1)).replace(minute=0)
+            y, w, _ = h_old.isocalendar()
+            # Only run the same-week assertion cleanly if h_old and h_new share an ISO week
+            if h_old.isocalendar()[:2] != h_new.isocalendar()[:2]:
+                h_old = h_new
+                y, w, _ = h_new.isocalendar()
+            week_key = f"{y}-W{w:02d}"
+            h_old_s = h_old.strftime("%Y-%m-%dT%H:00Z")
+            h_new_s = h_new.strftime("%Y-%m-%dT%H:00Z")
+
+            # Seed existing programs file with a pre-cutoff row (e.g. from a truncated source)
+            ppath = os.path.join(repo, "devbox", f"programs-{week_key}.jsonl")
+            with open(ppath, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "host": "devbox", "hour_utc": h_old_s, "tag": "workstation",
+                    "backend": "max", "model": "claude-opus-5-5",
+                    "requests": 1, "input": 100, "output": 50, "cache_read": 0, "cache_write": 0,
+                    "cost_usd": 0.5,
+                }) + "\n")
+
+            ledger = os.path.join(td, "usage.jsonl")
+            with open(ledger, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "ts": h_new_s, "account": "a1", "model": "claude-opus-5-5",
+                    "input": 10, "output": 5, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                }) + "\n")
+
+            fake_bin = os.path.join(td, "oc-tags")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "meta_out = args[args.index('--meta-out') + 1]\n"
+                    f"with open(meta_out, 'w') as mf: json.dump({{'first_hour_utc': {h_new_s!r}}}, mf)\n"
+                    f"print(json.dumps({{'host': 'devbox', 'hour_utc': {h_new_s!r}, 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 2, 'input': 200, 'output': 100, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 1.5}}))\n"
+                )
+            os.chmod(fake_bin, 0o755)
+
+            rc = qte.main([
+                "--ledger", ledger,
+                "--repo", repo,
+                "--host", "devbox",
+                "--oc-tags-bin", fake_bin,
+                "--no-push",
+            ])
+            self.assertEqual(rc, 0)
+            with open(ppath, encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f if l.strip()]
+            tags = {r["tag"] for r in rows}
+            self.assertIn("em-agents:warrior_f", tags)
+            if h_old_s < h_new_s:
+                self.assertIn("workstation", tags)
+
 
 if __name__ == "__main__":
     unittest.main()

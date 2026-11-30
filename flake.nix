@@ -2212,8 +2212,8 @@
         cd ${self}
         export HOME="$TMPDIR"
         python3 assets/scripts/test_quota_telemetry_export.py 2>&1 | tee "$TMPDIR/qte.txt"
-        grep -q '^Ran 10 tests' "$TMPDIR/qte.txt" || {
-          echo "GATE FAILURE: expected 'Ran 10 tests' from test_quota_telemetry_export.py. If you" >&2
+        grep -q '^Ran 11 tests' "$TMPDIR/qte.txt" || {
+          echo "GATE FAILURE: expected 'Ran 11 tests' from test_quota_telemetry_export.py. If you" >&2
           echo "added or removed tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
