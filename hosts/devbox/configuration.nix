@@ -971,8 +971,11 @@ in
   # load-bearing (lgtm-0re): every lgtm timer on both boxes searches GitHub as
   # the same user, and a shared minute spends one allowance twice -- measured as
   # 5 of 6 discovery legs returning 403 secondary rate limit, silently. Cloudbox
-  # runs lgtm-run at :00 and its shepherd at :05 (+60s jitter); :07 keeps clear
-  # of both. Do not raise the jitter past ~2 minutes without re-checking.
+  # runs lgtm-run at :00 and, since lgtm-0q1b.48, its shepherd at :04 and :08
+  # with no jitter, so this :07-:08 window shares the :08 minute with it (8
+  # searches; accepted there, see the cloudbox timer). Moving this to *:6/10
+  # with no jitter would put it two minutes from both cloudbox slots. Do not raise the jitter past ~2 minutes
+  # without re-checking.
   #
   # Persistent=false: a missed sweep is worthless, the next one re-derives
   # everything from live GitHub state.

@@ -1,7 +1,7 @@
 # Retired: self-scheduled wakes for PRs
 
 **This describes a mechanism that no longer exists. Do not schedule wakes for a PR.**
-`lgtm-shepherd` replaced it: a systemd timer that sweeps open PRs every 10 minutes and either
+`lgtm-shepherd` replaced it: a systemd timer that sweeps open PRs every 4-6 minutes and either
 wakes the authoring session (`needs_reply` / `ci_red` / `conflicted` / `base_merged`) or messages the human in chat
 (`landable` / `idle`). Its design and rationale live in the lgtm repo:
 `docs/plans/2026-08-21-author-side-shepherd-design.md`.
