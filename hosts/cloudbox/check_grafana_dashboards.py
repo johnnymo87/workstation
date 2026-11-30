@@ -153,7 +153,7 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             # Every query reading bounded tables/views must have $__from/${__from} and $__to/${__to}
             reads_bounded_tables = bool(
                 re.search(
-                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|remote_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait)\b",
+                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|fleet_program_hourly|remote_hourly|remote_program_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait)\b",
                     sql,
                     re.IGNORECASE,
                 )
@@ -320,6 +320,14 @@ def build_fixture_db() -> sqlite3.Connection:
           ('devbox', ?, 'acct-dev', 'max', 'claude-opus-5-5', 6, 600, 300, 120, 30, 30, 1.8)
         """,
         (t_now,),
+    )
+    conn.execute(
+        """
+        INSERT INTO remote_program_hourly (host, hour, tag, backend, model, requests, input, output, cache_read, cache_write, cost_usd) VALUES
+          ('devbox', ?, 'em-agents:warrior_f', 'max', 'claude-opus-5-5', 4, 400, 200, 80, 40, 1.2),
+          ('devbox', ?, 'em-bench:social', 'codex', 'gpt-6-astra', 2, 200, 100, 0, 0, 0.6)
+        """,
+        (t_now, t_now),
     )
     conn.execute(
         """
@@ -685,6 +693,13 @@ def run_self_tests() -> None:
     d_rh["panels"][0]["targets"][0]["rawQueryText"] = bad_sql_rh
     d_rh["panels"][0]["targets"][0]["queryText"] = bad_sql_rh
     planted_cases.append(("missing $__from on remote_hourly", json.dumps(d_rh), d_rh, set()))
+
+    # 14d. Bounded-table detection: FROM fleet_program_hourly missing $__to
+    d_fph = copy.deepcopy(base_valid)
+    bad_sql_fph = "SELECT hour AS time FROM fleet_program_hourly WHERE hour >= $__from"
+    d_fph["panels"][0]["targets"][0]["rawQueryText"] = bad_sql_fph
+    d_fph["panels"][0]["targets"][0]["queryText"] = bad_sql_fph
+    planted_cases.append(("missing $__to on fleet_program_hourly", json.dumps(d_fph), d_fph, set()))
 
     # 15. (d) Forbidden account != '...'
     d_d1 = copy.deepcopy(base_valid)

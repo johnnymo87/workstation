@@ -964,15 +964,16 @@ def _iso_to_ms(val) -> int | None:
     return int(dt.timestamp() * 1000)
 
 
-def read_lgtm_ledger(
+def iter_lgtm_ledger(
     path: str | None,
     since_ms: int,
     until_ms: int,
     session_tags: dict[str, str],
     warnings: list[str],
 ):
-    """Yield (root, tag, source, title, ts_ms, cost, unpriced_model|None, tokens)
-    for each in-window row of lgtm's goose spend ledger.
+    """Yield (root, tag, source, title, ts_ms, cost, unpriced_model|None, tokens,
+    model, uncached_in, out_tok, cread, cwrite) for each in-window row of
+    lgtm's goose spend ledger.
 
     Contract (lgtm src/gooseUsageLedger.ts): one JSON object per line, deduped
     on `key` (first wins: two lgtm processes may race to append the same turn,
@@ -1056,11 +1057,11 @@ def read_lgtm_ledger(
         out_tok = int(_num("outputTokens") or 0)
         cread = _num("cacheReadTokens")
         cwrite = _num("cacheWriteTokens")
+        model = row.get("model") if isinstance(row.get("model"), str) else None
         # inputTokens includes cache reads/writes (goose semantics).
         toks = in_tok + out_tok
         unpriced_model = None
         if cost <= 0 and toks > 0:
-            model = row.get("model") if isinstance(row.get("model"), str) else None
             # Reprice only when the cache split is known; pricing a review
             # turn's cache-inclusive input as uncached would overstate it.
             priced = False
@@ -1072,11 +1073,27 @@ def read_lgtm_ledger(
             if not priced:
                 cost = 0.0
                 unpriced_model = model or "unknown"
-        yield root, tag, source, title, ts, float(cost), unpriced_model, toks
+        cread_i = int(cread) if cread is not None else 0
+        cwrite_i = int(cwrite) if cwrite is not None else 0
+        uncached_in = max(0, in_tok - cread_i - cwrite_i)
+        yield root, tag, source, title, ts, float(cost), unpriced_model, toks, model, uncached_in, out_tok, cread_i, cwrite_i
     if rejected:
         warnings.append(
             f"lgtm goose ledger: {rejected} row(s) not counted (unknown schema, kind, or timestamp) in {path}"
         )
+
+
+def read_lgtm_ledger(
+    path: str | None,
+    since_ms: int,
+    until_ms: int,
+    session_tags: dict[str, str],
+    warnings: list[str],
+):
+    """Yield (root, tag, source, title, ts_ms, cost, unpriced_model|None, tokens)
+    for each in-window row of lgtm's goose spend ledger."""
+    for row in iter_lgtm_ledger(path, since_ms, until_ms, session_tags, warnings):
+        yield row[:8]
 
 
 def em_monthly_shards(directory: str, since_ms: int, until_ms: int) -> list[str]:
@@ -1100,15 +1117,16 @@ def em_monthly_shards(directory: str, since_ms: int, until_ms: int) -> list[str]
     return shards
 
 
-def read_em_ledger(
+def iter_em_ledger(
     ledger_dir: str | None,
     since_ms: int,
     until_ms: int,
     session_tags: dict[str, str],
     warnings: list[str],
 ):
-    """Yield (root, tag, source, title, ts, cost, unpriced_model, toks, outcome)
-    for each in-window row of the eternal-machinery spend ledger.
+    """Yield (root, tag, source, title, ts, cost, unpriced_model, toks, outcome,
+    model, inp, out, cread, cwrite, port) for each in-window row of the
+    eternal-machinery spend ledger.
 
     Streams line by line over only monthly shards the window touches.
     """
@@ -1183,6 +1201,8 @@ def read_em_ledger(
                     toks = inp + out + cread + cwrite
                     outcome = row.get("outcome") if isinstance(row.get("outcome"), str) else None
                     model = row.get("model") if isinstance(row.get("model"), str) else None
+                    port_raw = row.get("port")
+                    port = int(port_raw) if isinstance(port_raw, int) and not isinstance(port_raw, bool) else None
 
                     cost = 0.0
                     unpriced_model = None
@@ -1199,13 +1219,26 @@ def read_em_ledger(
                         cost = 0.0
                         unpriced_model = None
 
-                    yield root, tag, source, title, ts, float(cost), unpriced_model, toks, outcome
+                    yield root, tag, source, title, ts, float(cost), unpriced_model, toks, outcome, model, inp, out, cread, cwrite, port
         except OSError as e:
             warnings.append(f"EM spend ledger unreadable: {e}")
     if rejected:
         warnings.append(
             f"EM spend ledger: {rejected} row(s) not counted (invalid JSON, schema, or timestamp) in {ledger_dir}"
         )
+
+
+def read_em_ledger(
+    ledger_dir: str | None,
+    since_ms: int,
+    until_ms: int,
+    session_tags: dict[str, str],
+    warnings: list[str],
+):
+    """Yield (root, tag, source, title, ts, cost, unpriced_model, toks, outcome)
+    for each in-window row of the eternal-machinery spend ledger."""
+    for row in iter_em_ledger(ledger_dir, since_ms, until_ms, session_tags, warnings):
+        yield row[:9]
 
 
 def em_ledger_port_freshness(ledger_dir: str) -> dict[int, int]:
@@ -1716,6 +1749,556 @@ def load_cfp_aggregate(
     return agg
 
 
+def _classify_backend(
+    source_kind: str,
+    provider: str | None,
+    model: str | None,
+    port: int | None = None,
+) -> str:
+    """Map an oc-tags source's (provider, model, port) to a ledger backend name."""
+    model_l = (model or "").lower()
+    prov_l = (provider or "").lower()
+    is_codex_model = model_l.startswith(("gpt-", "o1", "o3", "o4"))
+
+    if source_kind == "em":
+        if port == 2455 or is_codex_model:
+            return "codex"
+        if "gemini" in model_l:
+            return "vertex-gemini"
+        return "max"
+
+    if source_kind == "opencode":
+        if prov_l in ("openai", "codex_lb", "codex-lb") or is_codex_model:
+            return "codex"
+        if prov_l == "google-vertex" or "gemini" in model_l:
+            return "vertex-gemini"
+        if prov_l in ("anthropic", "google-vertex-anthropic") or model_l.startswith("claude-"):
+            return "max"
+        return prov_l or "other"
+
+    if source_kind == "goose":
+        if prov_l in ("codex_lb", "codex-lb", "openai") or is_codex_model:
+            return "codex"
+        if "gemini" in model_l:
+            return "vertex-gemini"
+        if prov_l == "gcp_vertex_ai":
+            return "vertex"
+        if prov_l == "anthropic" or model_l.startswith("claude-"):
+            return "max"
+        return prov_l or "other"
+
+    if source_kind == "lgtm":
+        if is_codex_model:
+            return "codex"
+        if "gemini" in model_l:
+            return "vertex-gemini"
+        return "max"
+
+    return prov_l or "other"
+
+
+def _hour_utc_str(ts_ms: int) -> str:
+    h_ms = (ts_ms // 3_600_000) * 3_600_000
+    return datetime.datetime.fromtimestamp(h_ms / 1000.0, tz=datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:00Z"
+    )
+
+
+def _earliest_em_ts_ms(ledger_dir: str | None) -> int | None:
+    if not ledger_dir or not os.path.isdir(ledger_dir):
+        return None
+    try:
+        shards = sorted(
+            f for f in os.listdir(ledger_dir) if f.startswith("spend-") and f.endswith(".jsonl")
+        )
+    except OSError:
+        return None
+    for fname in shards:
+        path = os.path.join(ledger_dir, fname)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("v") == 1:
+                        ts = _iso_to_ms(row.get("at"))
+                        if ts is not None:
+                            return ts
+        except OSError:
+            continue
+    return None
+
+
+def export_hourly(
+    host: str,
+    since_ms: int,
+    until_ms: int,
+    db_path: str = DEFAULT_OPENCODE_DB,
+    tags_db: str = DEFAULT_TAGS_DB,
+    goose_db: str = DEFAULT_GOOSE_DB,
+    lgtm_ledger: str | None = None,
+    em_ledger_dir: str | None = None,
+    cfp_events: str | None = None,
+    warnings: list[str] | None = None,
+) -> tuple[list[dict], str | None]:
+    """Export hourly per-program spend rows in [since_ms, until_ms).
+
+    Returns (rows, first_hour_utc).
+    - Standard mode (cfp_events is None, e.g. devbox): reads opencode.db,
+      goose sessions.db, lgtm ledger, and eternal-machinery spend ledger, using
+      the exact same pricing and tag resolution as `load_aggregate` / `report`.
+    - CFP mode (cfp_events is given, e.g. macOS): reads all non-empty backends
+      from cfp events.jsonl (max, vertex, agy, ...) resolved via
+      CfpSessionResolver, plus codex rows from opencode/goose and excess
+      vertex-gemini rows from goose sessions.db.
+    """
+    if lgtm_ledger is None:
+        lgtm_ledger = DEFAULT_LGTM_LEDGER
+    if em_ledger_dir is None:
+        em_ledger_dir = os.environ.get("OC_TAGS_EM_LEDGER_DIR", DEFAULT_EM_LEDGER_DIR)
+    if warnings is None:
+        warnings = []
+
+    s_tags: dict[str, str] = {}
+    if tags_db and os.path.exists(tags_db):
+        with open_store(tags_db, readonly=True) as st:
+            s_tags = session_tags(st)
+    session_tag_map = s_tags
+    acc: dict[tuple[str, str, str, str], dict] = collections.defaultdict(
+        lambda: {
+            "requests": 0,
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "cost_usd": 0.0,
+        }
+    )
+    first_ts_ms: int | None = None
+
+    def _note_first(ts_ms: int | None) -> None:
+        nonlocal first_ts_ms
+        if ts_ms is not None and (first_ts_ms is None or ts_ms < first_ts_ms):
+            first_ts_ms = ts_ms
+
+    def _add(
+        ts_ms: int,
+        tag: str,
+        backend: str,
+        model: str | None,
+        inp: int,
+        out: int,
+        cread: int,
+        cwrite: int,
+        cost: float,
+    ) -> None:
+        h_str = _hour_utc_str(ts_ms)
+        m = model if (isinstance(model, str) and model) else "unknown"
+        a = acc[(h_str, tag, backend, m)]
+        a["requests"] += 1
+        a["input"] += max(0, int(inp or 0))
+        a["output"] += max(0, int(out or 0))
+        a["cache_read"] += max(0, int(cread or 0))
+        a["cache_write"] += max(0, int(cwrite or 0))
+        a["cost_usd"] += float(cost or 0.0)
+
+    if cfp_events and os.path.exists(cfp_events):
+        # CFP mode (macOS): all cfp backends (max, vertex, agy, ...) resolved to tags.
+        routes: dict[str, tuple[str | None, str | None]] = {}
+        usages: list[dict] = []
+        route_since_ms = since_ms - 3_600_000
+        try:
+            with open(cfp_events, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    ltype = ev.get("type")
+                    if ltype in ("keepwarm", "boot"):
+                        continue
+                    ts = ev.get("ts")
+                    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+                        continue
+                    ts_i = int(ts)
+                    _note_first(ts_i)
+                    if ltype == "route":
+                        if ts_i < route_since_ms or ts_i >= until_ms:
+                            continue
+                        rid = ev.get("requestId")
+                        if isinstance(rid, str) and rid:
+                            sid = ev.get("sessionId")
+                            mdl = ev.get("model")
+                            routes[rid] = (
+                                sid if isinstance(sid, str) and sid else None,
+                                mdl if isinstance(mdl, str) and mdl else None,
+                            )
+                    elif ltype == "usage":
+                        if ts_i < since_ms or ts_i >= until_ms:
+                            continue
+                        b = ev.get("backend")
+                        if isinstance(b, str) and b:
+                            usages.append(ev)
+        except OSError as e:
+            warnings.append(f"cfp events unreadable: {e}")
+
+        sids_needed: set[str] = set()
+        for ev in usages:
+            rid = ev.get("requestId")
+            sid = ev.get("sessionId")
+            if not (isinstance(sid, str) and sid) and isinstance(rid, str) and rid in routes:
+                sid = routes[rid][0]
+            if isinstance(sid, str) and sid:
+                sids_needed.add(sid)
+
+        resolver = CfpSessionResolver(
+            session_ids=sids_needed,
+            db_path=db_path,
+            goose_db=goose_db,
+            session_tags=session_tag_map,
+            lgtm_ledger=lgtm_ledger,
+            since_ms=since_ms,
+            until_ms=until_ms,
+            warnings=warnings,
+        )
+
+        agy_by_key: dict[tuple[str, str, str], dict] = collections.defaultdict(
+            lambda: {"requests": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
+        )
+        for ev in usages:
+            ts_i = int(ev["ts"])
+            backend = ev["backend"]
+            rid = ev.get("requestId")
+            r_sid, r_mdl = routes.get(rid, (None, None)) if isinstance(rid, str) else (None, None)
+            sid = ev.get("sessionId") if isinstance(ev.get("sessionId"), str) and ev.get("sessionId") else r_sid
+            mdl = ev.get("model") if isinstance(ev.get("model"), str) and ev.get("model") else r_mdl
+            _root, tag, _src, _title, _dir = resolver.resolve(sid, ts_i)
+            raw_u = ev.get("usage")
+            u = raw_u if isinstance(raw_u, dict) else {}
+            inp = int(u.get("input") or 0) if not isinstance(u.get("input"), bool) else 0
+            out = int(u.get("output") or 0) if not isinstance(u.get("output"), bool) else 0
+            cread = int(u.get("cacheRead") or 0) if not isinstance(u.get("cacheRead"), bool) else 0
+            cwrite = int(u.get("cacheWrite") or 0) if not isinstance(u.get("cacheWrite"), bool) else 0
+            cost_raw = ev.get("cost")
+            cost = float(cost_raw) if isinstance(cost_raw, (int, float)) and not isinstance(cost_raw, bool) else 0.0
+            _add(ts_i, tag, backend, mdl, inp, out, cread, cwrite, cost)
+            if backend == "agy":
+                h_str = _hour_utc_str(ts_i)
+                m = mdl if (isinstance(mdl, str) and mdl) else "unknown"
+                ak = agy_by_key[(h_str, tag, m)]
+                ak["requests"] += 1
+                ak["input"] += inp
+                ak["output"] += out
+                ak["cache_read"] += cread
+                ak["cache_write"] += cwrite
+                ak["cost_usd"] += cost
+
+        # Also pick up codex rows from opencode.db (never seen by cfp).
+        if db_path and os.path.exists(db_path):
+            conn = connect_ro(db_path)
+            conn.execute("BEGIN")
+            try:
+                s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
+                parents = {r[0]: r[1] for r in s_rows}
+                dirs = {r[0]: r[2] for r in s_rows}
+                tag_cache: dict[str, str] = {}
+                for sid, ts, cost, model, provider, tin, tout, cread, cwrite in conn.execute(
+                    """
+                    SELECT session_id, time_created,
+                           json_extract(data, '$.cost'),
+                           json_extract(data, '$.modelID'),
+                           json_extract(data, '$.providerID'),
+                           json_extract(data, '$.tokens.input'),
+                           json_extract(data, '$.tokens.output'),
+                           json_extract(data, '$.tokens.cache.read'),
+                           json_extract(data, '$.tokens.cache.write')
+                      FROM message
+                     WHERE time_created >= ? AND time_created < ?
+                       AND json_extract(data, '$.role') = 'assistant'
+                    """,
+                    (since_ms, until_ms),
+                ).fetchall():
+                    if _classify_backend("opencode", provider, model) != "codex":
+                        continue
+                    root = root_of(sid, parents)
+                    if root not in tag_cache:
+                        tag_cache[root] = effective_tag(root, dirs.get(root), session_tag_map=session_tag_map)[0]
+                    _add(int(ts), tag_cache[root], "codex", model, tin or 0, tout or 0, cread or 0, cwrite or 0, cost or 0.0)
+            finally:
+                try:
+                    conn.rollback()
+                finally:
+                    conn.close()
+
+        # Also pick up codex rows and vertex-gemini excess (over agy) from goose sessions.db.
+        if goose_db and os.path.exists(goose_db):
+            try:
+                g_conn = connect_ro(goose_db)
+                g_conn.execute("BEGIN")
+                try:
+                    since_s = since_ms // 1000
+                    until_s = (until_ms + 999) // 1000
+                    g_ledger_rows = g_conn.execute(
+                        """
+                        SELECT session_id, created_timestamp, model,
+                               input_tokens, output_tokens,
+                               cache_read_tokens, cache_write_tokens, cost
+                          FROM usage_ledger
+                         WHERE created_timestamp >= ? AND created_timestamp < ?
+                        """,
+                        (since_s, until_s),
+                    ).fetchall()
+                    g_s_rows = []
+                    if g_ledger_rows:
+                        g_s_rows = g_conn.execute(
+                            """
+                            WITH RECURSIVE needed_sessions(id) AS (
+                                SELECT DISTINCT session_id FROM usage_ledger
+                                 WHERE created_timestamp >= ? AND created_timestamp < ?
+                                UNION
+                                SELECT s.parent_session_id FROM sessions s
+                                JOIN needed_sessions n ON s.id = n.id
+                                WHERE s.parent_session_id IS NOT NULL
+                            )
+                            SELECT s.id, s.parent_session_id, s.name, s.session_type,
+                                   json_extract(s.recipe_json, '$.title'), s.provider_name
+                              FROM sessions s
+                              JOIN needed_sessions n ON s.id = n.id
+                            """,
+                            (since_s, until_s),
+                        ).fetchall()
+                finally:
+                    try:
+                        g_conn.rollback()
+                    finally:
+                        g_conn.close()
+
+                g_parents = {r[0]: r[1] for r in g_s_rows}
+                g_names = {r[0]: r[2] for r in g_s_rows}
+                g_types = {r[0]: r[3] for r in g_s_rows}
+                g_titles = {r[0]: r[4] for r in g_s_rows}
+                g_providers = {r[0]: r[5] for r in g_s_rows}
+                g_tag_cache: dict[str, str] = {}
+                gemini_acc: dict[tuple[str, str, str], dict] = collections.defaultdict(
+                    lambda: {"requests": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
+                )
+                for sid, created_ts, model, in_tok, out_tok, cread_tok, cwrite_tok, ledger_cost in g_ledger_rows:
+                    ts = int(created_ts) * 1000
+                    if ts < since_ms or ts >= until_ms:
+                        continue
+                    b = _classify_backend("goose", g_providers.get(sid), model)
+                    if b not in ("codex", "vertex-gemini"):
+                        continue
+                    root_id = root_of(sid, g_parents)
+                    root = f"goose:{root_id}"
+                    if root not in g_tag_cache:
+                        if root in session_tag_map:
+                            g_tag_cache[root] = session_tag_map[root]
+                        else:
+                            g_tag_cache[root] = goose_auto_key(
+                                recipe_title=g_titles.get(root_id),
+                                name=g_names.get(root_id),
+                                session_type=g_types.get(root_id),
+                            )
+                    tag = g_tag_cache[root]
+                    day_str = datetime.datetime.fromtimestamp(ts / 1000, ET).strftime("%Y-%m-%d")
+                    cost, _ = compute_goose_cost(model, in_tok, out_tok, cread_tok, cwrite_tok, ledger_cost, day=day_str)
+                    cread = cread_tok or 0
+                    cwrite = cwrite_tok or 0
+                    uncached_in = max(0, (in_tok or 0) - cread - cwrite)
+                    if b == "codex":
+                        _add(ts, tag, "codex", model, uncached_in, out_tok or 0, cread, cwrite, cost)
+                    elif b == "vertex-gemini" and cost > 0:
+                        h_str = _hour_utc_str(ts)
+                        m = model if (isinstance(model, str) and model) else "unknown"
+                        ga = gemini_acc[(h_str, tag, m)]
+                        ga["requests"] += 1
+                        ga["input"] += uncached_in
+                        ga["output"] += out_tok or 0
+                        ga["cache_read"] += cread
+                        ga["cache_write"] += cwrite
+                        ga["cost_usd"] += cost
+
+                for (h_str, tag, m), v in gemini_acc.items():
+                    agy = agy_by_key.get((h_str, tag, m))
+                    agy_cost = agy["cost_usd"] if agy else 0.0
+                    delta = v["cost_usd"] - agy_cost
+                    if delta <= 0.001:
+                        continue
+                    a = acc[(h_str, tag, "vertex-gemini", m)]
+                    a["requests"] += max(1, v["requests"] - (agy["requests"] if agy else 0))
+                    a["input"] += max(0, v["input"] - (agy["input"] if agy else 0))
+                    a["output"] += max(0, v["output"] - (agy["output"] if agy else 0))
+                    a["cache_read"] += max(0, v["cache_read"] - (agy["cache_read"] if agy else 0))
+                    a["cache_write"] += max(0, v["cache_write"] - (agy["cache_write"] if agy else 0))
+                    a["cost_usd"] += delta
+            except Exception as e:
+                warnings.append(f"goose usage not counted: {e}")
+    else:
+        # Standard mode (devbox): opencode + goose + lgtm + EM ledgers.
+        if db_path and os.path.exists(db_path):
+            conn = connect_ro(db_path)
+            conn.execute("BEGIN")
+            try:
+                min_r = conn.execute(
+                    "SELECT MIN(time_created) FROM message WHERE json_extract(data, '$.role') = 'assistant'"
+                ).fetchone()
+                if min_r and min_r[0] is not None:
+                    _note_first(int(min_r[0]))
+                s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
+                parents = {r[0]: r[1] for r in s_rows}
+                dirs = {r[0]: r[2] for r in s_rows}
+                tag_cache = {}
+                for sid, ts, cost, model, provider, tin, tout, cread, cwrite in conn.execute(
+                    """
+                    SELECT session_id, time_created,
+                           json_extract(data, '$.cost'),
+                           json_extract(data, '$.modelID'),
+                           json_extract(data, '$.providerID'),
+                           json_extract(data, '$.tokens.input'),
+                           json_extract(data, '$.tokens.output'),
+                           json_extract(data, '$.tokens.cache.read'),
+                           json_extract(data, '$.tokens.cache.write')
+                      FROM message
+                     WHERE time_created >= ? AND time_created < ?
+                       AND json_extract(data, '$.role') = 'assistant'
+                    """,
+                    (since_ms, until_ms),
+                ).fetchall():
+                    root = root_of(sid, parents)
+                    if root not in tag_cache:
+                        tag_cache[root] = effective_tag(root, dirs.get(root), session_tag_map=session_tag_map)[0]
+                    backend = _classify_backend("opencode", provider, model)
+                    _add(int(ts), tag_cache[root], backend, model, tin or 0, tout or 0, cread or 0, cwrite or 0, cost or 0.0)
+            finally:
+                try:
+                    conn.rollback()
+                finally:
+                    conn.close()
+
+        if goose_db and os.path.exists(goose_db):
+            try:
+                g_conn = connect_ro(goose_db)
+                g_conn.execute("BEGIN")
+                try:
+                    min_r = g_conn.execute("SELECT MIN(created_timestamp) FROM usage_ledger").fetchone()
+                    if min_r and min_r[0] is not None:
+                        _note_first(int(min_r[0]) * 1000)
+                    since_s = since_ms // 1000
+                    until_s = (until_ms + 999) // 1000
+                    g_ledger_rows = g_conn.execute(
+                        """
+                        SELECT session_id, created_timestamp, model,
+                               input_tokens, output_tokens,
+                               cache_read_tokens, cache_write_tokens, cost
+                          FROM usage_ledger
+                         WHERE created_timestamp >= ? AND created_timestamp < ?
+                        """,
+                        (since_s, until_s),
+                    ).fetchall()
+                    g_s_rows = []
+                    if g_ledger_rows:
+                        g_s_rows = g_conn.execute(
+                            """
+                            WITH RECURSIVE needed_sessions(id) AS (
+                                SELECT DISTINCT session_id FROM usage_ledger
+                                 WHERE created_timestamp >= ? AND created_timestamp < ?
+                                UNION
+                                SELECT s.parent_session_id FROM sessions s
+                                JOIN needed_sessions n ON s.id = n.id
+                                WHERE s.parent_session_id IS NOT NULL
+                            )
+                            SELECT s.id, s.parent_session_id, s.name, s.session_type,
+                                   json_extract(s.recipe_json, '$.title'), s.provider_name
+                              FROM sessions s
+                              JOIN needed_sessions n ON s.id = n.id
+                            """,
+                            (since_s, until_s),
+                        ).fetchall()
+                finally:
+                    try:
+                        g_conn.rollback()
+                    finally:
+                        g_conn.close()
+
+                g_parents = {r[0]: r[1] for r in g_s_rows}
+                g_names = {r[0]: r[2] for r in g_s_rows}
+                g_types = {r[0]: r[3] for r in g_s_rows}
+                g_titles = {r[0]: r[4] for r in g_s_rows}
+                g_providers = {r[0]: r[5] for r in g_s_rows}
+                g_tag_cache = {}
+                for sid, created_ts, model, in_tok, out_tok, cread_tok, cwrite_tok, ledger_cost in g_ledger_rows:
+                    ts = int(created_ts) * 1000
+                    if ts < since_ms or ts >= until_ms:
+                        continue
+                    root_id = root_of(sid, g_parents)
+                    root = f"goose:{root_id}"
+                    if root not in g_tag_cache:
+                        if root in session_tag_map:
+                            g_tag_cache[root] = session_tag_map[root]
+                        else:
+                            g_tag_cache[root] = goose_auto_key(
+                                recipe_title=g_titles.get(root_id),
+                                name=g_names.get(root_id),
+                                session_type=g_types.get(root_id),
+                            )
+                    day_str = datetime.datetime.fromtimestamp(ts / 1000, ET).strftime("%Y-%m-%d")
+                    cost, _ = compute_goose_cost(model, in_tok, out_tok, cread_tok, cwrite_tok, ledger_cost, day=day_str)
+                    cread = cread_tok or 0
+                    cwrite = cwrite_tok or 0
+                    uncached_in = max(0, (in_tok or 0) - cread - cwrite)
+                    backend = _classify_backend("goose", g_providers.get(sid), model)
+                    _add(ts, g_tag_cache[root], backend, model, uncached_in, out_tok or 0, cread, cwrite, cost)
+            except Exception as e:
+                warnings.append(f"goose usage not counted: {e}")
+
+        for (
+            _root, tag, _src, _title, ts, cost, _unpriced, _toks,
+            model, uncached_in, out_tok, cread_i, cwrite_i,
+        ) in iter_lgtm_ledger(lgtm_ledger, since_ms, until_ms, session_tag_map, warnings):
+            _note_first(ts)
+            backend = _classify_backend("lgtm", None, model)
+            _add(ts, tag, backend, model, uncached_in, out_tok, cread_i, cwrite_i, cost)
+
+        if em_ledger_dir and os.path.isdir(em_ledger_dir):
+            _note_first(_earliest_em_ts_ms(em_ledger_dir))
+            for (
+                _root, tag, _src, _title, ts, cost, _unpriced, _toks, _outcome,
+                model, inp, out, cread, cwrite, port,
+            ) in iter_em_ledger(em_ledger_dir, since_ms, until_ms, session_tag_map, warnings):
+                _note_first(ts)
+                backend = _classify_backend("em", None, model, port=port)
+                _add(ts, tag, backend, model, inp, out, cread, cwrite, cost)
+
+    rows = []
+    for (h_str, tag, backend, model), v in sorted(acc.items()):
+        rows.append({
+            "host": host,
+            "hour_utc": h_str,
+            "tag": tag,
+            "backend": backend,
+            "model": model,
+            "requests": v["requests"],
+            "input": v["input"],
+            "output": v["output"],
+            "cache_read": v["cache_read"],
+            "cache_write": v["cache_write"],
+            "cost_usd": round(v["cost_usd"], 6),
+        })
+    first_hour_utc = _hour_utc_str(first_ts_ms) if first_ts_ms is not None else None
+    return rows, first_hour_utc
+
+
 def _add_db_options(parser: argparse.ArgumentParser) -> None:
     """Attach --db/--tags-db/--goose-db to a SUBparser without clobbering parent's value.
 
@@ -1865,6 +2448,26 @@ def build_parser() -> argparse.ArgumentParser:
     top_p.add_argument("--min", type=float, default=0.0, help="minimum dollar threshold")
     top_p.add_argument("--provider", default=None, help=_PROVIDER_HELP)
     _add_db_options(top_p)
+
+    # export-hourly
+    exp_p = sub.add_parser(
+        "export-hourly",
+        help="export hourly per-program spend rows as JSONL (for quota-telemetry)",
+    )
+    exp_p.add_argument("--host", required=True, help="host name to stamp on emitted rows")
+    exp_p.add_argument("--since", required=True, help="inclusive window start (ISO-8601 UTC)")
+    exp_p.add_argument("--until", required=True, help="exclusive window end (ISO-8601 UTC)")
+    exp_p.add_argument(
+        "--cfp-events",
+        default=None,
+        help="optional cfp events.jsonl (uses cfp backends + session resolver instead of opencode/goose Claude rows)",
+    )
+    exp_p.add_argument(
+        "--meta-out",
+        default=None,
+        help="optional path to write JSON metadata ({first_hour_utc})",
+    )
+    _add_db_options(exp_p)
 
     return p
 
@@ -2364,6 +2967,39 @@ def cmd_top(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_hourly(args: argparse.Namespace) -> int:
+    since_ms = _iso_to_ms(args.since)
+    until_ms = _iso_to_ms(args.until)
+    if since_ms is None:
+        sys.stderr.write(f"error: invalid --since timestamp: {args.since}\n")
+        return 2
+    if until_ms is None:
+        sys.stderr.write(f"error: invalid --until timestamp: {args.until}\n")
+        return 2
+    warnings: list[str] = []
+    rows, first_hour_utc = export_hourly(
+        host=args.host,
+        since_ms=since_ms,
+        until_ms=until_ms,
+        db_path=args.db,
+        tags_db=args.tags_db,
+        goose_db=getattr(args, "goose_db", DEFAULT_GOOSE_DB),
+        lgtm_ledger=getattr(args, "lgtm_ledger", None),
+        em_ledger_dir=getattr(args, "em_ledger_dir", None),
+        cfp_events=getattr(args, "cfp_events", None),
+        warnings=warnings,
+    )
+    for w in warnings:
+        sys.stderr.write(f"Warning: {w}\n")
+    for r in rows:
+        print(json.dumps(r, sort_keys=True))
+    if args.meta_out:
+        with open(args.meta_out, "w", encoding="utf-8") as mf:
+            json.dump({"first_hour_utc": first_hour_utc}, mf, sort_keys=True)
+            mf.write("\n")
+    return 0
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
@@ -2375,7 +3011,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
 
-    if args.command in ("report", "top", "ls", "which", "sessions"):
+    if args.command in ("report", "top", "ls", "which", "sessions", "export-hourly"):
         try:
             if args.command == "report":
                 return cmd_report(args)
@@ -2387,6 +3023,8 @@ def main(argv: list[str] | None = None) -> int:
                 return cmd_which(args)
             elif args.command == "sessions":
                 return cmd_sessions(args)
+            elif args.command == "export-hourly":
+                return cmd_export_hourly(args)
         except BrokenPipeError:
             try:
                 devnull = os.open(os.devnull, os.O_WRONLY)

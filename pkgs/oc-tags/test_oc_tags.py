@@ -85,6 +85,7 @@ class TestGlobalDbFlagsBeforeSubcommand(unittest.TestCase):
         "sessions": ["mytag"],
         "report": [],
         "top": [],
+        "export-hourly": ["--host", "devbox", "--since", "2026-11-30T00:00:00Z", "--until", "2026-11-30T01:00:00Z"],
     }
 
     def test_before_subcommand_is_honoured(self):
@@ -3388,6 +3389,266 @@ class TestAccountWeeks(unittest.TestCase):
         self.assertEqual(args.account_weeks, oc_tags.ACCOUNT_WEEK_USD)
         self.assertEqual(args.days, 3)
         self.assertIsNone(oc_tags.parse_args(["report"]).account_weeks)
+
+
+class TestExportHourly(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "opencode.db")
+        self.tags_db = os.path.join(self.tmp.name, "tags.db")
+        self.goose_db = os.path.join(self.tmp.name, "goose.db")
+        self.lgtm_ledger = os.path.join(self.tmp.name, "lgtm.jsonl")
+        self.em_dir = os.path.join(self.tmp.name, "em-spend")
+        os.makedirs(self.em_dir, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_standard_mode_reconciles_with_load_aggregate(self):
+        # 2026-11-30 10:00Z .. 12:00Z
+        t0 = int(datetime.datetime(2026, 11, 30, 10, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        t1 = t0 + 3600 * 1000
+        t2 = t1 + 3600 * 1000
+
+        # opencode.db: one Claude Max session + one codex session
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT)")
+        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        conn.execute("INSERT INTO session VALUES ('ses_a', NULL, '/home/dev/projects/workstation', 'sA')")
+        conn.execute("INSERT INTO session VALUES ('ses_b', NULL, '/home/dev/projects/eternal-machinery', 'sB')")
+        conn.execute(
+            "INSERT INTO message VALUES ('m1', 'ses_a', ?, ?)",
+            (t0 + 60000, json.dumps({
+                "role": "assistant", "cost": 1.25, "modelID": "claude-opus-5-5",
+                "providerID": "anthropic",
+                "tokens": {"input": 1000, "output": 500, "cache": {"read": 2000, "write": 300}},
+            })),
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('m2', 'ses_b', ?, ?)",
+            (t0 + 120000, json.dumps({
+                "role": "assistant", "cost": 0.40, "modelID": "gpt-6-astra",
+                "providerID": "openai",
+                "tokens": {"input": 400, "output": 200, "cache": {"read": 0, "write": 0}},
+            })),
+        )
+        conn.commit()
+        conn.close()
+
+        # goose sessions.db
+        gconn = sqlite3.connect(self.goose_db)
+        gconn.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, working_dir TEXT, "
+            "name TEXT, session_type TEXT, recipe_json TEXT, provider_name TEXT)"
+        )
+        gconn.execute(
+            "CREATE TABLE usage_ledger (id INTEGER PRIMARY KEY, session_id TEXT, created_timestamp INTEGER, "
+            "model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, "
+            "cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost REAL, cost_source TEXT)"
+        )
+        gconn.execute(
+            "INSERT INTO sessions VALUES ('20261130_1', NULL, '/home/dev/projects/em', 'g1', 'user', NULL, 'anthropic')"
+        )
+        gconn.execute(
+            "INSERT INTO usage_ledger VALUES (1, '20261130_1', ?, 'claude-opus-5-5', 10000, 1000, 11000, 8000, 1000, NULL, NULL)",
+            ((t1 + 60000) // 1000,),
+        )
+        gconn.commit()
+        gconn.close()
+
+        # Tag ses_a and goose:20261130_1
+        with oc_tags.open_store(self.tags_db) as tconn:
+            oc_tags.set_session_tag(tconn, "ses_a", "workstation")
+            oc_tags.set_session_tag(tconn, "goose:20261130_1", "eternal-machinery")
+
+        # lgtm ledger
+        with open(self.lgtm_ledger, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_ledger_row(
+                key="lgtm-1",
+                at="2026-11-30T10:30:00Z",
+                costUsd=0.75,
+                model="claude-sonnet-5-5",
+            )) + "\n")
+
+        # EM spend ledger: one Max agent (:4318) and one codex bench (:2455)
+        with open(os.path.join(self.em_dir, "spend-2026-11.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_em_row(
+                key="em-1",
+                at="2026-11-30T10:15:00Z",
+                spend="agents/warrior_f",
+                port=4318,
+                model="claude-sonnet-5-5",
+                input=100_000, output=10_000, cache_read=0, cache_write=0,
+            )) + "\n")
+            fh.write(json.dumps(_em_row(
+                key="em-2",
+                at="2026-11-30T11:15:00Z",
+                spend="bench/social_rig",
+                port=2455,
+                model="gpt-6-astra",
+                input=50_000, output=5_000, cache_read=0, cache_write=0,
+            )) + "\n")
+
+        rows, first_hour = oc_tags.export_hourly(
+            host="devbox",
+            since_ms=t0,
+            until_ms=t2,
+            db_path=self.db,
+            tags_db=self.tags_db,
+            goose_db=self.goose_db,
+            lgtm_ledger=self.lgtm_ledger,
+            em_ledger_dir=self.em_dir,
+        )
+        self.assertEqual(first_hour, "2026-11-30T10:00Z")
+
+        # Compare tag totals with aggregate() over the exact same window
+        with oc_tags.open_store(self.tags_db, readonly=True) as tconn:
+            session_tags = oc_tags.session_tags(tconn)
+        agg = oc_tags.aggregate(
+            self.db, t0, t2, "hour", session_tags,
+            now_ms=t2,
+            goose_db_path=self.goose_db,
+            lgtm_ledger_path=self.lgtm_ledger,
+            em_ledger_path=self.em_dir,
+        )
+        by_tag = {}
+        by_key = {}
+        for r in rows:
+            by_tag[r["tag"]] = by_tag.get(r["tag"], 0.0) + r["cost_usd"]
+            by_key[(r["tag"], r["backend"], r["model"])] = r
+
+        self.assertEqual(set(by_tag.keys()), set(agg.totals.keys()))
+        for tag, expected_usd in agg.totals.items():
+            self.assertAlmostEqual(by_tag[tag], expected_usd, places=5, msg=f"mismatch for tag {tag}")
+
+        # Backend classification checks
+        self.assertIn(("workstation", "max", "claude-opus-5-5"), by_key)
+        self.assertIn(("auto:eternal-machinery", "codex", "gpt-6-astra"), by_key)
+        self.assertIn(("eternal-machinery", "max", "claude-opus-5-5"), by_key)
+        self.assertIn(("lgtm-runs", "max", "claude-sonnet-5-5"), by_key)
+        self.assertIn(("em-agents:warrior_f", "max", "claude-sonnet-5-5"), by_key)
+        self.assertIn(("em-bench:social_rig", "codex", "gpt-6-astra"), by_key)
+
+    def test_cfp_mode_mac_includes_cfp_backends_codex_and_vertex_gemini_excess(self):
+        t0 = int(datetime.datetime(2026, 11, 30, 10, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        t1 = t0 + 3600 * 1000
+        cfp_path = os.path.join(self.tmp.name, "events.jsonl")
+
+        # opencode.db with a tagged session
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT)")
+        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        conn.execute("INSERT INTO session VALUES ('ses_mac', NULL, '/Users/dev/Code/workstation', 'mac')")
+        conn.execute(
+            "INSERT INTO message VALUES ('m_codex', 'ses_mac', ?, ?)",
+            (t0 + 10000, json.dumps({
+                "role": "assistant", "cost": 0.50, "modelID": "gpt-6-astra",
+                "providerID": "openai",
+                "tokens": {"input": 100, "output": 50, "cache": {"read": 0, "write": 0}},
+            })),
+        )
+        conn.commit()
+        conn.close()
+
+        # goose.db with a tagged session having agy + vertex-gemini fallback
+        gconn = sqlite3.connect(self.goose_db)
+        gconn.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, working_dir TEXT, "
+            "name TEXT, session_type TEXT, recipe_json TEXT, provider_name TEXT)"
+        )
+        gconn.execute(
+            "CREATE TABLE usage_ledger (id INTEGER PRIMARY KEY, session_id TEXT, created_timestamp INTEGER, "
+            "model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, "
+            "cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost REAL, cost_source TEXT)"
+        )
+        gconn.execute(
+            "INSERT INTO sessions VALUES ('20261130_2', NULL, '/Users/dev/Code/workstation', 'gm', 'user', NULL, 'gcp_vertex_ai')"
+        )
+        gconn.execute(
+            "INSERT INTO usage_ledger VALUES (1, '20261130_2', ?, 'gemini-4-neon', 1000, 500, 1500, 0, 0, 1.50, 'provider')",
+            ((t0 + 20000) // 1000,),
+        )
+        gconn.commit()
+        gconn.close()
+
+        with oc_tags.open_store(self.tags_db) as tconn:
+            oc_tags.set_session_tag(tconn, "ses_mac", "workstation")
+            oc_tags.set_session_tag(tconn, "goose:20261130_2", "workstation")
+
+        with open(cfp_path, "w", encoding="utf-8") as fh:
+            for ev in [
+                {"type": "route", "ts": t0 + 1000, "requestId": "r1", "sessionId": "ses_mac", "model": "claude-opus-5-5"},
+                {"type": "usage", "ts": t0 + 2000, "requestId": "r1", "backend": "vertex", "cost": 2.0,
+                 "usage": {"input": 100, "output": 50, "cacheRead": 0, "cacheWrite": 0}},
+                {"type": "route", "ts": t0 + 3000, "requestId": "r2", "sessionId": "20261130_2", "model": "gemini-4-neon"},
+                {"type": "usage", "ts": t0 + 4000, "requestId": "r2", "backend": "agy", "cost": 1.0,
+                 "usage": {"input": 500, "output": 200, "cacheRead": 0, "cacheWrite": 0}},
+            ]:
+                fh.write(json.dumps(ev) + "\n")
+
+        rows, first_hour = oc_tags.export_hourly(
+            host="mac",
+            since_ms=t0,
+            until_ms=t1,
+            db_path=self.db,
+            tags_db=self.tags_db,
+            goose_db=self.goose_db,
+            lgtm_ledger=self.lgtm_ledger,
+            em_ledger_dir=self.em_dir,
+            cfp_events=cfp_path,
+        )
+        self.assertEqual(first_hour, "2026-11-30T10:00Z")
+        by_backend = {r["backend"]: r for r in rows}
+        self.assertAlmostEqual(by_backend["vertex"]["cost_usd"], 2.0)
+        self.assertAlmostEqual(by_backend["agy"]["cost_usd"], 1.0)
+        self.assertAlmostEqual(by_backend["vertex-gemini"]["cost_usd"], 0.5)
+        self.assertAlmostEqual(by_backend["codex"]["cost_usd"], 0.5)
+        for r in rows:
+            self.assertEqual(r["tag"], "workstation")
+            self.assertEqual(r["host"], "mac")
+
+    def test_cli_export_hourly_writes_jsonl_and_meta(self):
+        meta_path = os.path.join(self.tmp.name, "meta.json")
+        with open(os.path.join(self.em_dir, "spend-2026-11.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_em_row(
+                key="cli-1",
+                at="2026-11-30T10:15:00Z",
+                spend="agents/healer_m",
+                port=4318,
+                model="claude-sonnet-5-5",
+                input=100_000, output=10_000, cache_read=0, cache_write=0,
+            )) + "\n")
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = oc_tags.main([
+                "export-hourly",
+                "--host", "devbox",
+                "--since", "2026-11-30T10:00:00Z",
+                "--until", "2026-11-30T11:00:00Z",
+                "--db", self.db,
+                "--tags-db", self.tags_db,
+                "--goose-db", self.goose_db,
+                "--lgtm-ledger", self.lgtm_ledger,
+                "--em-ledger-dir", self.em_dir,
+                "--meta-out", meta_path,
+            ])
+        self.assertEqual(rc, 0, err.getvalue())
+        lines = [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["tag"], "em-agents:healer_m")
+        self.assertEqual(lines[0]["backend"], "max")
+        with open(meta_path, "r", encoding="utf-8") as mf:
+            meta = json.load(mf)
+        self.assertEqual(meta["first_hour_utc"], "2026-11-30T10:00Z")
+
+    def test_cli_export_hourly_rejects_bad_timestamp(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = oc_tags.main([
+                "export-hourly", "--host", "devbox", "--since", "not-a-date", "--until", "2026-11-30T11:00:00Z",
+            ])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

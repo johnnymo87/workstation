@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS remote_hourly (
   requests INTEGER, input INTEGER, output INTEGER, cache_read INTEGER,
   cache_write_5m INTEGER, cache_write_1h INTEGER, cost_usd REAL,
   PRIMARY KEY (host, hour, account, backend, model));
+CREATE TABLE IF NOT EXISTS remote_program_hourly (
+  host TEXT NOT NULL, hour INTEGER NOT NULL, tag TEXT NOT NULL,
+  backend TEXT NOT NULL, model TEXT NOT NULL,
+  requests INTEGER, input INTEGER, output INTEGER, cache_read INTEGER,
+  cache_write INTEGER, cost_usd REAL,
+  PRIMARY KEY (host, hour, tag, backend, model));
+CREATE INDEX IF NOT EXISTS remote_program_hourly_tag ON remote_program_hourly(tag);
 CREATE TABLE IF NOT EXISTS backend_bucket (
   backend TEXT PRIMARY KEY, bucket TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS remote_hosts (
@@ -2004,6 +2011,39 @@ def ensure_fleet_objects(
     if not acct_row or acct_row[0] != acct_view_sql:
         conn.execute("DROP VIEW IF EXISTS fleet_account_hourly")
         conn.execute(acct_view_sql)
+
+    prog_view_sql = (
+        "CREATE VIEW fleet_program_hourly AS\n"
+        f"  SELECT h.hour, '{escaped_host}' AS host,\n"
+        "         COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') AS program,\n"
+        "         h.backend, h.model, h.n,\n"
+        "         h.input, h.output, h.cache_read, h.cache_write, h.cost_usd\n"
+        "  FROM hourly h\n"
+        "  LEFT JOIN session_program sp ON sp.attr_key = h.attr_key\n"
+        "  UNION ALL\n"
+        "  SELECT r.hour, r.host,\n"
+        "         CASE WHEN instr(r.tag,'/')>0 THEN substr(r.tag,1,instr(r.tag,'/')-1) ELSE r.tag END AS program,\n"
+        "         r.backend, r.model, r.requests AS n,\n"
+        "         r.input, r.output, r.cache_read, r.cache_write, r.cost_usd\n"
+        "  FROM remote_program_hourly r\n"
+        "  UNION ALL\n"
+        "  SELECT rh.hour, rh.host,\n"
+        "         'fleet:' || rh.host AS program,\n"
+        "         rh.backend, rh.model, rh.requests AS n,\n"
+        "         rh.input, rh.output, rh.cache_read, rh.cache_write_5m + rh.cache_write_1h AS cache_write, rh.cost_usd\n"
+        "  FROM remote_hourly rh\n"
+        "  WHERE NOT EXISTS (\n"
+        "    SELECT 1 FROM remote_program_hourly rp\n"
+        "    WHERE rp.host = rh.host AND rp.hour = rh.hour\n"
+        "  )"
+    )
+    prog_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name='fleet_program_hourly'"
+    ).fetchone()
+    if not prog_row or prog_row[0] != prog_view_sql:
+        conn.execute("DROP VIEW IF EXISTS fleet_program_hourly")
+        conn.execute(prog_view_sql)
+
     want_buckets = sorted(BACKEND_BUCKETS.items())
     have_buckets = sorted(conn.execute("SELECT backend, bucket FROM backend_bucket").fetchall())
     if have_buckets != want_buckets:
@@ -2080,6 +2120,7 @@ GEMINI_NON_GLOBAL_MULTIPLIER = 1.1
 # to Grafana as the backend_bucket table.
 BACKEND_BUCKETS: dict[str, str] = {
     "max": "max",
+    "codex": "codex",
     "vertex": "claude-vertex",
     "agy": "gcp-commitment",
     GATEWAY_BACKEND: "gcp-commitment",
@@ -3170,6 +3211,121 @@ def import_remote(
                                 "(hour, host, attr_key, agent_seconds) "
                                 "VALUES (?, ?, ?, ?)",
                                 act_rows,
+                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+                            (state_key, blob_id),
+                        )
+                    state[state_key] = blob_id
+                    total_files += 1
+
+                # Program week files: programs-YYYY-Www.jsonl
+                for fname in sorted(os.listdir(host_path)):
+                    pm = re.match(r"^programs-(\d{4})-W(\d{2})\.jsonl$", fname)
+                    if not pm:
+                        continue
+                    file_path = os.path.join(host_path, fname)
+                    if not os.path.isfile(file_path):
+                        continue
+                    has_week_files = True
+
+                    with open(file_path, "rb") as f:
+                        content = f.read()
+
+                    blob_id = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+                    state_key = f"remote_blob:{host}/{fname}"
+                    if state.get(state_key) == blob_id:
+                        continue
+
+                    year = int(pm.group(1))
+                    week = int(pm.group(2))
+                    try:
+                        monday = datetime.date.fromisocalendar(year, week, 1)
+                    except ValueError:
+                        continue
+                    start_dt = datetime.datetime(
+                        monday.year, monday.month, monday.day, 0, 0, 0, tzinfo=datetime.timezone.utc
+                    )
+                    week_start = int(start_dt.timestamp() * 1000)
+                    week_end = week_start + 7 * 86400 * 1000
+
+                    prog_rows = []
+                    non_blank_lines = 0
+                    file_malformed = 0
+
+                    for raw_line in content.splitlines():
+                        line_str = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line_str:
+                            continue
+                        non_blank_lines += 1
+                        try:
+                            obj = json.loads(line_str)
+                        except (ValueError, TypeError):
+                            file_malformed += 1
+                            continue
+                        if not isinstance(obj, dict):
+                            file_malformed += 1
+                            continue
+                        row_host = obj.get("host")
+                        if row_host is not None and row_host != host:
+                            file_malformed += 1
+                            continue
+                        hour = parse_iso_ts(obj.get("hour_utc"))
+                        if hour is None or hour < week_start or hour >= week_end:
+                            file_malformed += 1
+                            continue
+                        tag = obj.get("tag")
+                        if not isinstance(tag, str) or not tag:
+                            file_malformed += 1
+                            continue
+                        backend = obj.get("backend")
+                        if not isinstance(backend, str) or not backend:
+                            file_malformed += 1
+                            continue
+                        model = obj.get("model")
+                        if not isinstance(model, str) or not model:
+                            file_malformed += 1
+                            continue
+                        reqs = to_int(obj.get("requests")) or 0
+                        inp = to_int(obj.get("input")) or 0
+                        out = to_int(obj.get("output")) or 0
+                        cread = to_int(obj.get("cache_read")) or 0
+                        cwrite = to_int(obj.get("cache_write")) or 0
+                        cost_val = obj.get("cost_usd")
+                        if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool):
+                            cost_usd = float(cost_val)
+                        else:
+                            cost_usd = 0.0
+                        prog_rows.append((
+                            host, hour, tag, backend, model,
+                            reqs, inp, out, cread, cwrite, cost_usd,
+                        ))
+
+                    if non_blank_lines > 0 and (len(prog_rows) == 0 or file_malformed * 2 > non_blank_lines):
+                        total_malformed += file_malformed
+                        file_id = f"{host}/{fname}"
+                        rejected_files.append(file_id)
+                        sys.stderr.write(
+                            f"llm-ledger: rejected {file_id}: valid={len(prog_rows)} "
+                            f"malformed={file_malformed} of {non_blank_lines} non-blank lines "
+                            f"(>50% malformed or 0 valid rows); keeping previous rows\n"
+                        )
+                        continue
+
+                    total_rows += len(prog_rows)
+                    total_malformed += file_malformed
+
+                    with conn:
+                        conn.execute(
+                            "DELETE FROM remote_program_hourly WHERE host=? AND hour>=? AND hour<?",
+                            (host, week_start, week_end),
+                        )
+                        if prog_rows:
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO remote_program_hourly "
+                                "(host, hour, tag, backend, model, requests, input, output, cache_read, cache_write, cost_usd) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                prog_rows,
                             )
                         conn.execute(
                             "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",

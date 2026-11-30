@@ -325,6 +325,42 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
             _, ll_by_h = llm_ledger.compute_hourly_activity(events_by_sess, allowed_hours=None)
             self.assertEqual(qte_by_h, ll_by_h)
 
+    def test_aggregate_programs_parses_oc_tags_and_meta(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = os.path.join(td, "oc-tags")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "meta_out = args[args.index('--meta-out') + 1]\n"
+                    "with open(meta_out, 'w') as mf:\n"
+                    "    json.dump({'first_hour_utc': '2026-11-24T10:00Z'}, mf)\n"
+                    "print(json.dumps({'host': 'devbox', 'hour_utc': '2026-11-24T12:00Z', 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 3, 'input': 100, 'output': 50, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 1.25}))\n"
+                    "print(json.dumps({'host': 'devbox', 'hour_utc': '2026-11-24T15:00Z', 'tag': 'em-agents:warrior_f', 'backend': 'max', 'model': 'claude-sonnet-5-5', 'requests': 1, 'input': 10, 'output': 5, 'cache_read': 0, 'cache_write': 0, 'cost_usd': 0.1}))\n"
+                )
+            os.chmod(fake_bin, 0o755)
+            now = dt.datetime(2026, 11, 24, 15, 30, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, first_h = qte.aggregate_programs(fake_bin, "devbox", now, since)
+            self.assertEqual(first_h, dt.datetime(2026, 11, 24, 10, 0, tzinfo=dt.timezone.utc))
+            self.assertEqual(list(weeks.keys()), ["2026-W48"])
+            # Current incomplete hour 15:00Z is filtered out
+            self.assertEqual(len(weeks["2026-W48"]), 1)
+            self.assertEqual(weeks["2026-W48"][0]["tag"], "em-agents:warrior_f")
+
+    def test_aggregate_programs_failure_is_non_fatal(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad_bin = os.path.join(td, "oc-tags")
+            with open(bad_bin, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nimport sys; sys.exit(1)\n")
+            os.chmod(bad_bin, 0o755)
+            now = dt.datetime(2026, 11, 24, 15, 30, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, first_h = qte.aggregate_programs(bad_bin, "devbox", now, since)
+            self.assertEqual(weeks, {})
+            self.assertIsNone(first_h)
+
 
 if __name__ == "__main__":
     unittest.main()
