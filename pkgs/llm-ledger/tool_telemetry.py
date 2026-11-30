@@ -222,9 +222,11 @@ class _SessionAccumulator:
         self._prev_poll_key = None
         self._cur_streak = 0
 
-    def hourly_rows(self) -> list[tuple[Any, ...]]:
+    def hourly_rows(self, min_hour_ms: int | None = None) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = []
         for (hour_ms, tool), b in self.buckets.items():
+            if min_hour_ms is not None and hour_ms < min_hour_ms:
+                continue
             rows.append((
                 hour_ms,
                 self.harness,
@@ -235,9 +237,11 @@ class _SessionAccumulator:
             ))
         return rows
 
-    def polling_rows(self) -> list[tuple[Any, ...]]:
+    def polling_rows(self, min_last_ts_ms: int | None = None) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = []
         for (tool, cmd_norm), p in self._polls.items():
+            if min_last_ts_ms is not None and p[1] < min_last_ts_ms:
+                continue
             if p[2] >= POLL_MIN_TOTAL or p[3] >= POLL_MIN_STREAK:
                 rows.append((
                     self.harness,
@@ -270,6 +274,7 @@ def _extract_goose_text(tool_result: dict[str, Any]) -> str:
 def scan_goose_sessions(
     goose_db_path: str,
     since_s: int,
+    min_ts_ms: int | None = None,
 ) -> tuple[list[str], list[tuple[Any, ...]], list[tuple[Any, ...]], int | None]:
     """Scan goose sessions updated at or after `since_s` (epoch seconds).
 
@@ -360,8 +365,9 @@ def scan_goose_sessions(
                         text_out = _extract_goose_text(tr) if isinstance(tr, dict) else ""
                         acc.record_completed_call(ts_ms, tool_name, text_out, command=cmd)
 
-            hourly_rows.extend(acc.hourly_rows())
-            polling_rows.extend(acc.polling_rows())
+            min_hour_ms = (min_ts_ms // HOUR_MS) * HOUR_MS if min_ts_ms is not None else None
+            hourly_rows.extend(acc.hourly_rows(min_hour_ms=min_hour_ms))
+            polling_rows.extend(acc.polling_rows(min_last_ts_ms=min_ts_ms))
 
         return scanned_sids, hourly_rows, polling_rows, max_updated_s
     finally:
@@ -371,6 +377,7 @@ def scan_goose_sessions(
 def scan_opencode_sessions(
     opencode_db_path: str,
     since_ms: int,
+    min_ts_ms: int | None = None,
 ) -> tuple[list[str], list[tuple[Any, ...]], list[tuple[Any, ...]], int | None]:
     """Scan opencode sessions updated at or after `since_ms` (epoch ms).
 
@@ -441,8 +448,9 @@ def scan_opencode_sessions(
                 ts_ms = int(tc_ms) if isinstance(tc_ms, (int, float)) else 0
                 acc.record_completed_call(ts_ms, tool_name, text_out, command=cmd)
 
-            hourly_rows.extend(acc.hourly_rows())
-            polling_rows.extend(acc.polling_rows())
+            min_hour_ms = (min_ts_ms // HOUR_MS) * HOUR_MS if min_ts_ms is not None else None
+            hourly_rows.extend(acc.hourly_rows(min_hour_ms=min_hour_ms))
+            polling_rows.extend(acc.polling_rows(min_last_ts_ms=min_ts_ms))
 
         return scanned_sids, hourly_rows, polling_rows, max_updated_ms
     finally:
@@ -497,9 +505,20 @@ def sync_tool_telemetry(
         except ValueError:
             pass
 
+    floor_ms = backfill_since_ms
+    if "tool_telemetry_floor_ms" in state:
+        try:
+            floor_ms = int(state["tool_telemetry_floor_ms"])
+        except ValueError:
+            pass
+
     # Step 2: scan source DBs outside the ledger write lock.
-    g_sids, g_hourly, g_polls, g_max_s = scan_goose_sessions(actual_goose_db, goose_since_s)
-    o_sids, o_hourly, o_polls, o_max_ms = scan_opencode_sessions(actual_opencode_db, opencode_since_ms)
+    g_sids, g_hourly, g_polls, g_max_s = scan_goose_sessions(
+        actual_goose_db, goose_since_s, min_ts_ms=floor_ms
+    )
+    o_sids, o_hourly, o_polls, o_max_ms = scan_opencode_sessions(
+        actual_opencode_db, opencode_since_ms, min_ts_ms=floor_ms
+    )
 
     # Step 3: atomically replace scanned sessions' rows and advance cursors.
     lock_ctx = lock_cls(db_path, timeout_s=60.0) if take_lock else contextlib.nullcontext()
@@ -544,6 +563,12 @@ def sync_tool_telemetry(
                         "first_ts, last_ts, total_calls, max_streak, total_bytes) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         all_polls,
+                    )
+
+                if "tool_telemetry_floor_ms" not in state:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+                        ("tool_telemetry_floor_ms", str(floor_ms)),
                     )
 
                 if g_max_s is not None:

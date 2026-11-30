@@ -475,6 +475,48 @@ class TestToolTelemetryIngest(unittest.TestCase):
         )
         conn.close()
 
+    def test_floor_excludes_pre_backfill_tail_from_long_lived_session(self) -> None:
+        g = _create_goose_db(self.goose_db)
+        g.execute("INSERT INTO sessions VALUES ('20261130_long', '2026-11-30 11:30:00', NULL)")
+        old_ts = self.now_s - 30 * 86400  # 30 days ago (before 14d backfill floor)
+        # Old polling streak + old call
+        for i in range(3):
+            g.execute(
+                "INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('20261130_long', 'assistant', ?, ?)",
+                (json.dumps([_goose_req(f"old{i}", "shell", {"command": "sleep 60"})]), old_ts + i * 10),
+            )
+            g.execute(
+                "INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('20261130_long', 'user', ?, ?)",
+                (json.dumps([_goose_resp(f"old{i}", "old")]), old_ts + i * 10 + 1),
+            )
+        # Recent call inside 14d window
+        g.execute(
+            "INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('20261130_long', 'assistant', ?, ?)",
+            (json.dumps([_goose_req("new1", "shell", {"command": "echo hi"})]), self.t_call),
+        )
+        g.execute(
+            "INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('20261130_long', 'user', ?, ?)",
+            (json.dumps([_goose_resp("new1", "hi")]), self.t_call + 1),
+        )
+        g.commit()
+        g.close()
+
+        tool_telemetry.sync_tool_telemetry(
+            db_path=self.ledger_db,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=self.goose_db,
+            opencode_db=self.opencode_db,
+            days=14,
+            now_ms=self.now_ms,
+        )
+        conn = sqlite3.connect(self.ledger_db)
+        hourly = conn.execute("SELECT hour, calls FROM tool_session_hourly").fetchall()
+        polls = conn.execute("SELECT command_norm FROM tool_polling_streaks").fetchall()
+        conn.close()
+        self.assertEqual(hourly, [(self.hour_ms, 1)])
+        self.assertEqual(polls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
