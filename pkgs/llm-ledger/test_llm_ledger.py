@@ -4274,13 +4274,27 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row, ("owner/repo-a", 7, 600.0, 1))
 
-        # Second run should be incremental (updated:>=...)
+        # Second run should be incremental (updated:>=... with 2h overlap) PLUS is:open sweep
         queries_seen.clear()
         llm_ledger.sync_ci_wait(
             db_path=self.db_path, days=7, now_ms=now_ms + 1800_000, graphql_fn=fake_gql, take_lock=False
         )
-        self.assertEqual(len(queries_seen), 1)
-        self.assertIn("updated:>=2026-11-24T23:50:00Z", queries_seen[0])
+        self.assertEqual(len(queries_seen), 2)
+        self.assertIn("updated:>=2026-11-24T22:00:00Z", queries_seen[0])
+        self.assertIn("is:open", queries_seen[1])
+
+        # Truncated pagination must NOT advance ci_wait_last_sync_iso
+        prev_wm = llm_ledger.get_ingest_state(self.conn)["ci_wait_last_sync_iso"]
+        def trunc_gql(query: str, variables: dict):
+            if "viewer" in query:
+                return {"viewer": {"login": "tester"}}
+            return {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": []}}
+        res_trunc = llm_ledger.sync_ci_wait(
+            db_path=self.db_path, days=7, max_pages_per_window=1,
+            now_ms=now_ms + 7200_000, graphql_fn=trunc_gql, take_lock=False,
+        )
+        self.assertEqual(res_trunc["truncated"], 1)
+        self.assertEqual(llm_ledger.get_ingest_state(self.conn)["ci_wait_last_sync_iso"], prev_wm)
 
 
 if __name__ == "__main__":

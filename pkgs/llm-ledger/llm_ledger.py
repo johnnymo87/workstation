@@ -3530,33 +3530,39 @@ def sync_ci_wait(
         finally:
             conn.close()
 
-    # Build search windows: incremental if already populated, else 7-day slices over `days`
-    # so we never hit GitHub Search's 1,000-result cap on initial backfill.
-    windows: list[tuple[str, str | None]] = []
+    # Build search queries:
+    # 1) Incremental updated window (with 2h overlap so recently-closed/merged PRs
+    #    whose checks finished shortly after merge are re-read), or 7-day backfill
+    #    slices over `days` on initial run so we never hit GitHub Search's 1,000 cap.
+    # 2) Always include `is:pr author:<login> is:open` because completing a check
+    #    does not bump PR `updatedAt` — without this, open PRs with long CI runs
+    #    would be missed until something else touched them.
+    search_queries: list[str] = []
     if last_sync_iso and has_rows:
         last_ms = parse_iso_ts(last_sync_iso)
         if last_ms is not None:
             since_dt = datetime.datetime.fromtimestamp(
-                max(0, last_ms - 10 * 60 * 1000) / 1000.0, tz=datetime.timezone.utc
+                max(0, last_ms - 2 * 3600 * 1000) / 1000.0, tz=datetime.timezone.utc
             )
-            windows.append((since_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), None))
-    if not windows:
+            search_queries.append(
+                f"is:pr author:{login} updated:>={since_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            )
+    if not search_queries:
         start_dt = now_dt - datetime.timedelta(days=days)
         cur = start_dt
         while cur < now_dt:
             nxt = min(cur + datetime.timedelta(days=7), now_dt)
-            windows.append((
-                cur.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                nxt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            ))
+            search_queries.append(
+                f"is:pr author:{login} updated:{cur.strftime('%Y-%m-%dT%H:%M:%SZ')}..{nxt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            )
             cur = nxt
+    search_queries.append(f"is:pr author:{login} is:open")
 
     rows_to_upsert: dict[tuple[str, int], dict[str, Any]] = {}
     pages_fetched = 0
     prs_seen = 0
-    for w_start, w_end in windows:
-        date_expr = f"{w_start}..{w_end}" if w_end else f">={w_start}"
-        search_q = f"is:pr author:{login} updated:{date_expr}"
+    truncated = False
+    for search_q in search_queries:
         cursor = None
         for _ in range(max_pages_per_window):
             data = gql(_GH_CI_WAIT_QUERY, {"q": search_q, "cursor": cursor})
@@ -3574,6 +3580,9 @@ def sync_ci_wait(
             if not pi.get("hasNextPage") or not pi.get("endCursor"):
                 break
             cursor = pi["endCursor"]
+        else:
+            # Loop exhausted max_pages_per_window without seeing hasNextPage=False
+            truncated = True
 
     sync_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     with lock_ctx:
@@ -3595,10 +3604,11 @@ def sync_ci_wait(
                             for r in rows_to_upsert.values()
                         ],
                     )
-                conn.execute(
-                    "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
-                    ("ci_wait_last_sync_iso", sync_iso),
-                )
+                if not truncated:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+                        ("ci_wait_last_sync_iso", sync_iso),
+                    )
         finally:
             conn.close()
 
@@ -3606,6 +3616,7 @@ def sync_ci_wait(
         "pages": pages_fetched,
         "prs_seen": prs_seen,
         "prs_written": len(rows_to_upsert),
+        "truncated": int(truncated),
     }
 
 

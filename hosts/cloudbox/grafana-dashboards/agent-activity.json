@@ -555,7 +555,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or later re-runs count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -714,7 +714,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or later re-runs count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -784,7 +784,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "CI wait totals, PR count, and average wait per PR grouped by repo over the selected range. Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or later re-runs count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "description": "CI wait totals, PR count, and average wait per PR grouped by repo over the selected range. Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -920,7 +920,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "Per-PR CI wait breakdown ordered by longest CI wait first (top 100 in range). Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or later re-runs count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "description": "Per-PR CI wait breakdown ordered by longest CI wait first (top 100 in range). Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
