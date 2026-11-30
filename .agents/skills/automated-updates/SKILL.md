@@ -1,19 +1,28 @@
 ---
 name: automated-updates
-description: How NixOS hosts (devbox, cloudbox) automatically update self-packaged dependencies (currently just `beads`) via GitHub Actions and apply the resulting flake-locked changes via a systemd timer. Use when debugging update failures or understanding the update flow.
+description: How NixOS hosts (devbox, cloudbox) automatically update stable `flake.lock` inputs (weekly) and self-packaged dependencies via GitHub Actions and apply the resulting flake-locked home-manager changes via a systemd timer. Use when debugging update failures or understanding the update flow.
 ---
 
 # Automated Updates
 
-The devbox keeps dependencies up to date via GitHub Actions workflows and a systemd timer.
+The NixOS hosts (devbox, cloudbox) keep dependencies up to date via GitHub Actions workflows and a `pull-workstation.timer` systemd user timer.
 
 ## What Gets Updated
 
+### Stable `flake.lock` inputs (weekly, Mondays 07:00 UTC)
+
+- **`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`** (excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`)
+
+Updated by `.github/workflows/update-flake-lock.yml` (`auto/update-flake-lock`). Opens/updates a PR with **auto-merge enabled** (`--auto --squash`) on green CI.
+- Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`.
+- System updates (`nixos-rebuild` / `darwin-switch`) remain **manual** (stage devbox first, then cloudbox in a quiet window).
+- `aarch64-darwin` is not yet built by required CI; verify on the Mac if Darwin-sensitive packages moved.
+
 ### Local packages (daily)
 
-- **beads**: Distributed issue tracker for AI workflows
+- **beads**: Distributed issue tracker for AI workflows (human-merged, no auto-merge — `bd` upgrades can trigger cross-clone Dolt schema migrations per `migrating-beads-schema`)
 
-Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package definitions live in `pkgs/<name>/default.nix`.
+Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package definitions live in `pkgs/<name>/default.nix`. Other updaters (`update-gws.yml`, `update-bb.yml`, `update-goose.yml`, `update-opencode-patched.yml`, `update-claude-failover-proxy.yml`) also open PRs with auto-merge enabled.
 
 ## How It Works
 
@@ -21,8 +30,11 @@ Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package d
 ┌─────────────────────────────────────────────────────────────┐
 │ GitHub Actions                                              │
 │                                                             │
-│  Local packages (daily):                                    │
-│    update-packages.yml → nix-update → PR → auto-merge       │
+│  Weekly flake.lock (Mondays 07:00 UTC):                     │
+│    update-flake-lock.yml → nix flake update → PR → auto-merge│
+│                                                             │
+│  Local packages / tools (daily / 8-hourly):                 │
+│    update-*.yml → PR → auto-merge (beads is human-merged)   │
 │                                                             │
 │  CI (ci.yml) runs nix flake check on each PR                │
 │  ↓                                                          │
@@ -30,12 +42,14 @@ Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package d
 └─────────────────────────────────────────────────────────────┘
                            ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ Devbox (systemd timer, every 4 hours)                       │
+│ Devbox / Cloudbox (systemd timer, every 4 hours)            │
 │                                                             │
 │  1. pull-workstation.timer triggers                         │
 │  2. Fetches origin/main                                     │
 │  3. If updates: git pull --ff-only                          │
-│  4. Runs: home-manager switch --flake .#dev                 │
+│  4. Runs: home-manager switch (pinned to flake's HM)        │
+│                                                             │
+│  System updates (nixos-rebuild / darwin-switch) stay manual │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -44,7 +58,8 @@ Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package d
 | Component | Location | Purpose |
 |-----------|----------|---------|
 | `ci.yml` | `.github/workflows/` | Runs `nix flake check` on PRs |
-| `update-packages.yml` | `.github/workflows/` | Updates local packages via nix-update |
+| `update-flake-lock.yml` | `.github/workflows/` | Updates stable `flake.lock` inputs weekly (auto-merge) |
+| `update-packages.yml` | `.github/workflows/` | Updates local packages via `nix-update` (`beads` is human-merged) |
 | `UPDATE_TOKEN` | GitHub Secrets | PAT for PR creation + CI triggers |
 | `pull-workstation` | `~/.local/bin/` | Script to pull + apply home-manager |
 | `pull-workstation.timer` | systemd user | Triggers every 4h + 10min after boot |
