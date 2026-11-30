@@ -26,6 +26,7 @@ import threading
 MAX_OUTPUT = 24_576
 HEAD_BYTES = 12_288
 TAIL_BYTES = 12_288
+MAX_SPILL_BYTES = 10 * 1024 * 1024
 DEFAULT_TIMEOUT = 300
 # Goose extension timeout is 600s (gen_goose_roles.py ro_extensions).
 # Clamp tool timeout to at most 540s so commands timeout before goose aborts the extension.
@@ -37,9 +38,6 @@ try:
 except Exception:
     _SCRATCH_DIR = None
 
-_SPILL_COUNTER = 0
-_SPILL_LOCK = threading.Lock()
-
 
 def _truncate_and_spill(text: str) -> str:
     """If text exceeds MAX_OUTPUT UTF-8 bytes, keep head+tail and spill full output to _SCRATCH_DIR."""
@@ -48,31 +46,45 @@ def _truncate_and_spill(text: str) -> str:
     if total_bytes <= MAX_OUTPUT:
         return text
 
-    global _SPILL_COUNTER
     total_lines = text.count("\n") + (0 if text.endswith("\n") else 1)
     head = encoded[:HEAD_BYTES].decode("utf-8", "ignore")
     tail = encoded[-TAIL_BYTES:].decode("utf-8", "ignore")
 
     spill_path = None
     spill_err = None
+    spill_capped = False
     try:
-        with _SPILL_LOCK:
-            idx = _SPILL_COUNTER
-            _SPILL_COUNTER += 1
-        spill_dir = _SCRATCH_DIR if (_SCRATCH_DIR and os.path.isdir(_SCRATCH_DIR)) else tempfile.gettempdir()
-        spill_path = os.path.join(spill_dir, f"output-{idx}.txt")
-        with open(spill_path, "wb") as fh:
-            fh.write(encoded)
+        if not _SCRATCH_DIR:
+            raise OSError("scratch directory unavailable")
+        os.makedirs(_SCRATCH_DIR, mode=0o700, exist_ok=True)
+        fd, spill_path = tempfile.mkstemp(dir=_SCRATCH_DIR, prefix="output-", suffix=".txt")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                if total_bytes > MAX_SPILL_BYTES:
+                    fh.write(encoded[:MAX_SPILL_BYTES])
+                    fh.write(
+                        f"\n[ro-shell: spill truncated at {MAX_SPILL_BYTES} of {total_bytes} bytes]\n".encode("utf-8")
+                    )
+                    spill_capped = True
+                else:
+                    fh.write(encoded)
+        except Exception:
+            try:
+                os.unlink(spill_path)
+            except OSError:
+                pass
+            raise
     except OSError as exc:
         spill_path = None
         spill_err = exc
 
     if spill_path:
+        cap_note = f" (capped at {MAX_SPILL_BYTES} bytes)" if spill_capped else ""
         notice = (
             f"\n[ro-shell: output exceeded {MAX_OUTPUT} byte limit "
             f"({total_bytes} bytes, {total_lines} lines total; "
             f"showing first {HEAD_BYTES} + last {TAIL_BYTES} bytes). "
-            f"Full output saved to {spill_path}. "
+            f"Full output saved to {spill_path}{cap_note}. "
             f"Read it with `head`, `tail`, or `sed -n '100,200p'`.]\n"
         )
     else:

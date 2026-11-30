@@ -605,6 +605,23 @@ class OutputTruncationSpillTests(unittest.TestCase):
             self.ro_shell._SCRATCH_DIR = prev
             shutil.rmtree(scratch, ignore_errors=True)
 
+    def test_deleted_scratch_dir_is_recreated_with_private_mode(self):
+        import re, stat
+        scratch = tempfile.mkdtemp(prefix="ro-shell-recreate-")
+        os.rmdir(scratch)
+        prev = self.ro_shell._SCRATCH_DIR
+        self.ro_shell._SCRATCH_DIR = scratch
+        try:
+            res = self.ro_shell._truncate_and_spill("B" * 40_000)
+            m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
+            self.assertIsNotNone(m)
+            spill_path = m.group(1).rstrip(".,;:")
+            self.assertTrue(spill_path.startswith(scratch + os.sep))
+            self.assertEqual(stat.S_IMODE(os.stat(spill_path).st_mode), 0o600)
+        finally:
+            self.ro_shell._SCRATCH_DIR = prev
+            shutil.rmtree(scratch, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
