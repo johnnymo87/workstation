@@ -108,6 +108,10 @@
       bb = p.callPackage ./pkgs/bb { };
       pressure-sampler = p.callPackage ./pkgs/pressure-sampler { };
       beads = p.callPackage ./pkgs/beads { };
+      beads-sync = p.callPackage ./pkgs/beads-sync {
+        beads = p.callPackage ./pkgs/beads { };
+        driftAlert = p.callPackage ./pkgs/opencode-drift-alert { };
+      };
       claude-failover-proxy = cfp;
       cfp-shaper = cfp.shaper;
       # Seeds the PRIVATE cfp release asset into the store on macOS, where no
@@ -656,7 +660,7 @@
       # Failover reconciler (devbox em-ci-failover, bead eternal-machinery-0oycj.5).
       # Pinned assertion count; see hosts/devbox/test-em-ci-failover.sh.
       em-ci-failover-tests = devboxPkgs.runCommand "em-ci-failover-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq ];
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.findutils ];
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
@@ -2835,6 +2839,17 @@
           || { echo "FAIL: ${host} goose-serve does not stop $slice.slice on stop"; exit 1; }
         echo "ok ${host}: GOOSE_SHELL --slice=$slice matches a capped $slice.slice"
       '') pairs + "touch $out\n");
+
+      # beads-sync: periodic bd sync + drift alert (eng-agent-platform-sdl.94).
+      # Count pinned, following checks.goose-link.
+      beads-sync = devboxPkgs.runCommand "beads-sync-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.findutils ];
+      } ''
+        bash ${self}/pkgs/beads-sync/test.sh | tee "$TMPDIR/out.txt"
+        grep -q '^beads-sync: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 25 beads-sync assertions." >&2; exit 1; }
+        touch $out
+      '';
 
       # goose-serve + honkd wedge canary (workstation-6w7i.7).
       goose-canary = devboxPkgs.runCommand "goose-canary-tests" {

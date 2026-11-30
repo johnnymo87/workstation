@@ -287,6 +287,9 @@ Before ending or if context is long:
 - [ ] Discovered work captured as new issues
 - [ ] Blockers documented in issue notes
 - [ ] Run `bd dolt push` if configured with a remote to sync database changes to the cloud
+  (the `beads-sync` timer also runs `bd sync` every 15 min on cloudbox, devbox
+  and macOS and alerts when a DB cannot sync, but push anyway: a turn's writes
+  should not wait up to 15 minutes to reach other hosts)
 
 ## Git Hook Policy (workstation-specific)
 
@@ -403,7 +406,11 @@ DBs). Concrete facts learned wiring this up:
 - **GOTCHA — `bd dolt remote add` commits to git even under `no-git-ops`.**
   Adding a remote / changing `sync.remote` writes `.beads/config.yaml` and
   makes a `bd: update sync.remote` commit on the host repo despite stealth
-  mode. Expect it and push it (or revert if unwanted).
+  mode (`remote remove origin` makes a `bd: clear sync.remote` one), on
+  whatever branch the checkout is on. In a primary checkout that strands
+  commits on a local `main`. To repoint without any commit, run from a
+  non-repo directory, then restore the file:
+  `cp <repo>/.beads/config.yaml /tmp/c.yaml; cd /tmp; BEADS_DIR=<repo>/.beads GIT_DIR=/nonexistent bd dolt remote remove origin; BEADS_DIR=<repo>/.beads GIT_DIR=/nonexistent bd dolt remote add origin <url>; cp /tmp/c.yaml <repo>/.beads/config.yaml`.
 - **Verify a backup.** Count issues straight off DoltHub via the REST API and
   compare to `bd stats`:
   ```
