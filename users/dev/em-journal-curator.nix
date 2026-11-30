@@ -27,7 +27,9 @@
 #
 # GUARDS (each skips with exit 0 and a status.json outcome, no model call):
 # busy, held (circuit breaker), fetch-failed, stale-root (agentos/, agent_spec/,
-# bin/journal-curator or scripts/tec/history_shell.py differ from origin/main),
+# bin/journal-curator or scripts/tec/history_shell.py differ from origin/main
+# after the run's own fast-forward of the root, which refuses on local commits or
+# edits in the way),
 # stack-down (DB, proxy or the history shell socket).
 #
 # CIRCUIT BREAKER. After a run that may have spent and left something to look
@@ -153,6 +155,24 @@ lib.mkIf isDevbox {
         log "SKIP: git fetch origin main failed in $ROOT; cannot tell whether the root is current."
         write_status 0 "fetch-failed" "git fetch origin main failed"
         exit 0
+      fi
+      # Keep the root current (Jonathan, 2026-11-30: "the curator fix proposal
+      # sounds good to me"): a merge under agentos/ or agent_spec/ after the
+      # last hand fast-forward otherwise skipped the night. Only a fast-forward
+      # of main, with no hooks. It refuses on local commits, or on local edits
+      # the merge would touch, and then the stale check below decides. Nothing
+      # is reset, stashed or cleaned. A running BEAM or AgentOS keeps the code
+      # it loaded, so no restart follows.
+      if [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
+        before="$(git -C "$ROOT" rev-parse --short HEAD)"
+        if git -C "$ROOT" -c core.hooksPath=/dev/null merge --ff-only --quiet origin/main >/dev/null 2>&1 9>&-; then
+          after="$(git -C "$ROOT" rev-parse --short HEAD)"
+          [ "$before" = "$after" ] || log "root fast-forwarded: $before to $after."
+        else
+          log "WARN: the root could not be fast-forwarded (local commits or edits in the way)."
+        fi
+      else
+        log "WARN: the root is not on main, so it is not fast-forwarded."
       fi
       if ! git -C "$ROOT" diff --quiet HEAD origin/main -- "''${WATCHED[@]}" \
          || [ -n "$(git -C "$ROOT" status --porcelain -- "''${WATCHED[@]}")" ]; then
