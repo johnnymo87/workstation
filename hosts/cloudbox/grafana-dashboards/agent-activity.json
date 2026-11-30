@@ -549,6 +549,533 @@
       ],
       "title": "Agent-Hours by Program & Host (selected range)",
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total CI Wait Hours"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PRs with CI"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg CI Wait / PR (min)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "yellow",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total CI Cycles"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed Checks"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "vertical",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  ROUND(COALESCE(SUM(ci_wait_s), 0.0) / 3600.0, 1) AS \"Total CI Wait Hours\",\n  COUNT(*) AS \"PRs with CI\",\n  ROUND(COALESCE(AVG(ci_wait_s), 0.0) / 60.0, 1) AS \"Avg CI Wait / PR (min)\",\n  COALESCE(SUM(ci_cycles), 0) AS \"Total CI Cycles\",\n  COALESCE(SUM(failed_checks), 0) AS \"Failed Checks\"\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  ROUND(COALESCE(SUM(ci_wait_s), 0.0) / 3600.0, 1) AS \"Total CI Wait Hours\",\n  COUNT(*) AS \"PRs with CI\",\n  ROUND(COALESCE(AVG(ci_wait_s), 0.0) / 60.0, 1) AS \"Avg CI Wait / PR (min)\",\n  COALESCE(SUM(ci_cycles), 0) AS \"Total CI Cycles\",\n  COALESCE(SUM(failed_checks), 0) AS \"Failed Checks\"\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "CI Wait Overview (selected range)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "CI wait hours / week",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 1,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 36
+      },
+      "id": 8,
+      "interval": "7d",
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  ((created_at - 345600000) / 604800000) * 604800 + 345600 AS time,\n  repo,\n  ROUND(SUM(ci_wait_s) / 3600.0, 2) AS Value\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  ((created_at - 345600000) / 604800000) * 604800 + 345600 AS time,\n  repo,\n  ROUND(SUM(ci_wait_s) / 3600.0, 2) AS Value\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Weekly CI Wait Hours by Repo (ISO weeks, UTC)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "CI wait totals, PR count, and average wait per PR grouped by repo over the selected range. Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "repo"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Repo"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "prs"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PRs"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ci_wait_hours"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI Wait Hours"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_wait_min"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Avg Min / PR"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ci_cycles"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI Cycles"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed_checks"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Failed Checks"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 36
+      },
+      "id": 9,
+      "options": {
+        "footer": {
+          "enablePagination": false,
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  repo AS repo,\n  COUNT(*) AS prs,\n  ROUND(SUM(ci_wait_s) / 3600.0, 2) AS ci_wait_hours,\n  ROUND(AVG(ci_wait_s) / 60.0, 1) AS avg_wait_min,\n  SUM(ci_cycles) AS ci_cycles,\n  SUM(failed_checks) AS failed_checks\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nGROUP BY repo\nORDER BY ci_wait_hours DESC",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  repo AS repo,\n  COUNT(*) AS prs,\n  ROUND(SUM(ci_wait_s) / 3600.0, 2) AS ci_wait_hours,\n  ROUND(AVG(ci_wait_s) / 60.0, 1) AS avg_wait_min,\n  SUM(ci_cycles) AS ci_cycles,\n  SUM(failed_checks) AS failed_checks\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nGROUP BY repo\nORDER BY ci_wait_hours DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "CI Wait by Repo (selected range)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Per-PR CI wait breakdown ordered by longest CI wait first (top 100 in range). Definition: Wall-clock CI wait time per authored PR across all commits (last 25 commits/PR) from GitHub CheckRun [startedAt, completedAt] (excluding NEUTRAL/SKIPPED) and legacy StatusContext completion timestamps. Overlapping checks or gaps <= 5 min merge into one CI cycle; separate pushes or check runs separated by > 5 min count as additional cycles. Weekly rollups group by PR creation ISO week (Mon 00:00 UTC).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "repo"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Repo"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pr_number"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PR #"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "title"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Title"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "State"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ci_wait_min"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI Wait (min)"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ci_cycles"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Cycles"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed_checks"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Failed Checks"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created_at"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PR Created"
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "id": 10,
+      "options": {
+        "footer": {
+          "enablePagination": false,
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  repo AS repo,\n  pr_number AS pr_number,\n  title AS title,\n  state AS state,\n  ROUND(ci_wait_s / 60.0, 1) AS ci_wait_min,\n  ci_cycles AS ci_cycles,\n  failed_checks AS failed_checks,\n  created_at / 1000 AS created_at\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nORDER BY ci_wait_s DESC\nLIMIT 100",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  repo AS repo,\n  pr_number AS pr_number,\n  title AS title,\n  state AS state,\n  ROUND(ci_wait_s / 60.0, 1) AS ci_wait_min,\n  ci_cycles AS ci_cycles,\n  failed_checks AS failed_checks,\n  created_at / 1000 AS created_at\nFROM pr_ci_wait\nWHERE created_at >= $__from AND created_at < $__to\n  AND repo IN (${repo:sqlstring})\nORDER BY ci_wait_s DESC\nLIMIT 100",
+          "refId": "A",
+          "timeColumns": [
+            "created_at"
+          ]
+        }
+      ],
+      "title": "CI Wait per PR (top 100 in range)",
+      "type": "table"
     }
   ],
   "refresh": "5m",
@@ -611,6 +1138,35 @@
         "name": "program",
         "options": [],
         "query": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "llm-ledger"
+        },
+        "definition": "SELECT DISTINCT repo FROM pr_ci_wait ORDER BY repo",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Repo (CI Wait)",
+        "multi": true,
+        "name": "repo",
+        "options": [],
+        "query": "SELECT DISTINCT repo FROM pr_ci_wait ORDER BY repo",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,

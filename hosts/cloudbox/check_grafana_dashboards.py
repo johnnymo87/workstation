@@ -125,7 +125,7 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             # Every query reading bounded tables/views must have $__from/${__from} and $__to/${__to}
             reads_bounded_tables = bool(
                 re.search(
-                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|remote_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly)\b",
+                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|remote_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait)\b",
                     sql,
                     re.IGNORECASE,
                 )
@@ -316,6 +316,14 @@ def build_fixture_db() -> sqlite3.Connection:
           (?, 'devbox', 3600.0, 1.0, 3, 4)
         """,
         (t_now, t_now),
+    )
+    conn.execute(
+        """
+        INSERT INTO pr_ci_wait (repo, pr_number, title, state, created_at, merged_at, updated_at, ci_wait_s, ci_cycles, failed_checks) VALUES
+          ('owner/repo-a', 101, 'Fix widget', 'MERGED', ?, ?, ?, 900.0, 2, 1),
+          ('owner/repo-b', 202, 'Add check', 'OPEN', ?, NULL, ?, 420.0, 1, 0)
+        """,
+        (t_now, t_now + 1800000, t_now + 1800000, t_now, t_now + 600000),
     )
     llm_ledger.ensure_fleet_objects(conn, "cloudbox")
 

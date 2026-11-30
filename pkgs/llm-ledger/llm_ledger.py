@@ -18,6 +18,8 @@ import socket
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.request
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
@@ -132,6 +134,20 @@ CREATE TABLE IF NOT EXISTS host_concurrency_hourly (
   max_concurrent INTEGER NOT NULL,
   active_sessions INTEGER NOT NULL,
   PRIMARY KEY (hour, host));
+
+CREATE TABLE IF NOT EXISTS pr_ci_wait (
+  repo TEXT NOT NULL,
+  pr_number INTEGER NOT NULL,
+  title TEXT,
+  state TEXT,
+  created_at INTEGER NOT NULL,
+  merged_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  ci_wait_s REAL NOT NULL,
+  ci_cycles INTEGER NOT NULL,
+  failed_checks INTEGER NOT NULL,
+  PRIMARY KEY (repo, pr_number));
+CREATE INDEX IF NOT EXISTS pr_ci_wait_created ON pr_ci_wait(created_at, repo);
 """ + QUOTA_WATCH_SCHEMA_SQL
 
 # Source: claude-failover-proxy src/price.ts (standard tier, 2026-11-23).
@@ -3328,6 +3344,282 @@ def build_outlook_publish_payload(
     return res
 
 
+# CI wait calculation parameters:
+# Completed CheckRuns (excluding NEUTRAL/SKIPPED) and legacy StatusContexts on
+# each PR's commits produce [start, end] intervals; intervals within 5 minutes
+# merge into one CI cycle so parallel checks don't double-count and later
+# manual re-runs count as separate cycles rather than inflating wall time.
+CI_WAIT_GAP_MS = 5 * 60 * 1000
+CI_WAIT_MAX_RUN_MS = 4 * 3600 * 1000
+
+_GH_CI_WAIT_QUERY = """
+query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 25, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        repository { nameWithOwner }
+        number title state createdAt mergedAt closedAt updatedAt
+        commits(last: 25) {
+          nodes {
+            commit {
+              oid committedDate
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion startedAt completedAt }
+                    ... on StatusContext { context state createdAt }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def compute_pr_ci_wait(pr_node: dict[str, Any]) -> dict[str, Any] | None:
+    """Compute CI wait wall-clock seconds, cycle count, and failure count for one PR node.
+
+    Returns a dict ready for insertion into `pr_ci_wait`, or None if the PR has
+    no completed CI check spans.
+    """
+    if not isinstance(pr_node, dict):
+        return None
+    repo_obj = pr_node.get("repository") or {}
+    repo = repo_obj.get("nameWithOwner")
+    number = pr_node.get("number")
+    created_ms = parse_iso_ts(pr_node.get("createdAt"))
+    updated_ms = parse_iso_ts(pr_node.get("updatedAt"))
+    if not repo or not isinstance(number, int) or created_ms is None or updated_ms is None:
+        return None
+
+    spans: list[tuple[int, int]] = []
+    failed_checks = 0
+
+    commits_nodes = ((pr_node.get("commits") or {}).get("nodes")) or []
+    for cn in commits_nodes:
+        if not isinstance(cn, dict):
+            continue
+        cm = cn.get("commit") or {}
+        rollup = cm.get("statusCheckRollup") or {}
+        ctxs = ((rollup.get("contexts") or {}).get("nodes")) or []
+        commit_starts: list[int] = []
+        status_ends: list[int] = []
+        for c in ctxs:
+            if not isinstance(c, dict):
+                continue
+            ctype = c.get("__typename")
+            if ctype == "CheckRun":
+                conc = c.get("conclusion")
+                if conc in ("NEUTRAL", "SKIPPED"):
+                    continue
+                if conc in ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED"):
+                    failed_checks += 1
+                s = parse_iso_ts(c.get("startedAt"))
+                e = parse_iso_ts(c.get("completedAt"))
+                if s is not None and e is not None and 0 < (e - s) <= CI_WAIT_MAX_RUN_MS:
+                    spans.append((s, e))
+                    commit_starts.append(s)
+            elif ctype == "StatusContext":
+                st = c.get("state")
+                if st in ("FAILURE", "ERROR"):
+                    failed_checks += 1
+                if st in ("SUCCESS", "FAILURE", "ERROR"):
+                    ce = parse_iso_ts(c.get("createdAt"))
+                    if ce is not None:
+                        status_ends.append(ce)
+        if status_ends:
+            s0 = min(commit_starts) if commit_starts else parse_iso_ts(cm.get("committedDate"))
+            e0 = max(status_ends)
+            if s0 is not None and e0 is not None and 0 < (e0 - s0) <= CI_WAIT_MAX_RUN_MS:
+                spans.append((s0, e0))
+
+    if not spans:
+        return None
+
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    cur_s, cur_e = spans[0]
+    for s, e in spans[1:]:
+        if s <= cur_e + CI_WAIT_GAP_MS:
+            if e > cur_e:
+                cur_e = e
+        else:
+            merged.append((cur_s, cur_e))
+            cur_s, cur_e = s, e
+    merged.append((cur_s, cur_e))
+
+    ci_wait_s = round(sum(e - s for s, e in merged) / 1000.0, 2)
+    return {
+        "repo": repo,
+        "pr_number": number,
+        "title": (pr_node.get("title") or "")[:200],
+        "state": pr_node.get("state") or "",
+        "created_at": created_ms,
+        "merged_at": parse_iso_ts(pr_node.get("mergedAt")),
+        "updated_at": updated_ms,
+        "ci_wait_s": ci_wait_s,
+        "ci_cycles": len(merged),
+        "failed_checks": failed_checks,
+    }
+
+
+def _gh_graphql(
+    query: str,
+    variables: dict[str, Any] | None,
+    token: str,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    body = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "llm-ledger-ci-wait",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if data.get("errors"):
+        raise RuntimeError(f"GitHub GraphQL error: {data['errors'][0]}")
+    return data.get("data") or {}
+
+
+def sync_ci_wait(
+    db_path: str = DEFAULT_DB,
+    token: str | None = None,
+    days: int = 30,
+    max_pages_per_window: int = 20,
+    now_ms: int | None = None,
+    graphql_fn: Any = None,
+    take_lock: bool = True,
+) -> dict[str, int]:
+    """Fetch PR CI check timestamps for the authenticated GitHub user into `pr_ci_wait`."""
+    tok = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not tok and graphql_fn is None:
+        raise RuntimeError("GH_TOKEN / GITHUB_TOKEN not set")
+
+    gql = graphql_fn or (lambda q, v: _gh_graphql(q, v, tok))
+    now_dt = (
+        datetime.datetime.fromtimestamp(now_ms / 1000.0, tz=datetime.timezone.utc)
+        if now_ms is not None
+        else datetime.datetime.now(datetime.timezone.utc)
+    )
+
+    viewer = gql("query { viewer { login } }", {})
+    login = ((viewer.get("viewer") or {}).get("login")) or ""
+    if not login:
+        raise RuntimeError("Could not resolve GitHub viewer login")
+
+    lock_ctx: Any = LedgerLock(db_path, timeout_s=60.0) if take_lock else contextlib.nullcontext()
+    with lock_ctx:
+        conn = open_ledger_db(db_path)
+        try:
+            state = get_ingest_state(conn)
+            last_sync_iso = state.get("ci_wait_last_sync_iso")
+            has_rows = conn.execute("SELECT 1 FROM pr_ci_wait LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
+
+    # Build search queries:
+    # 1) Incremental updated window (with 2h overlap so recently-closed/merged PRs
+    #    whose checks finished shortly after merge are re-read), or 7-day backfill
+    #    slices over `days` on initial run so we never hit GitHub Search's 1,000 cap.
+    # 2) Always include `is:pr author:<login> is:open` because completing a check
+    #    does not bump PR `updatedAt` — without this, open PRs with long CI runs
+    #    would be missed until something else touched them.
+    search_queries: list[str] = []
+    if last_sync_iso and has_rows:
+        last_ms = parse_iso_ts(last_sync_iso)
+        if last_ms is not None:
+            since_dt = datetime.datetime.fromtimestamp(
+                max(0, last_ms - 2 * 3600 * 1000) / 1000.0, tz=datetime.timezone.utc
+            )
+            search_queries.append(
+                f"is:pr author:{login} updated:>={since_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            )
+    if not search_queries:
+        start_dt = now_dt - datetime.timedelta(days=days)
+        cur = start_dt
+        while cur < now_dt:
+            nxt = min(cur + datetime.timedelta(days=7), now_dt)
+            search_queries.append(
+                f"is:pr author:{login} updated:{cur.strftime('%Y-%m-%dT%H:%M:%SZ')}..{nxt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            )
+            cur = nxt
+    search_queries.append(f"is:pr author:{login} is:open")
+
+    rows_to_upsert: dict[tuple[str, int], dict[str, Any]] = {}
+    pages_fetched = 0
+    prs_seen = 0
+    truncated = False
+    for search_q in search_queries:
+        cursor = None
+        for _ in range(max_pages_per_window):
+            data = gql(_GH_CI_WAIT_QUERY, {"q": search_q, "cursor": cursor})
+            pages_fetched += 1
+            search = data.get("search") or {}
+            nodes = search.get("nodes") or []
+            for node in nodes:
+                if not node:
+                    continue
+                prs_seen += 1
+                rec = compute_pr_ci_wait(node)
+                if rec is not None:
+                    rows_to_upsert[(rec["repo"], rec["pr_number"])] = rec
+            pi = search.get("pageInfo") or {}
+            if not pi.get("hasNextPage") or not pi.get("endCursor"):
+                break
+            cursor = pi["endCursor"]
+        else:
+            # Loop exhausted max_pages_per_window without seeing hasNextPage=False
+            truncated = True
+
+    sync_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    with lock_ctx:
+        conn = open_ledger_db(db_path)
+        try:
+            with conn:
+                if rows_to_upsert:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO pr_ci_wait "
+                        "(repo, pr_number, title, state, created_at, merged_at, updated_at, "
+                        "ci_wait_s, ci_cycles, failed_checks) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            (
+                                r["repo"], r["pr_number"], r["title"], r["state"],
+                                r["created_at"], r["merged_at"], r["updated_at"],
+                                r["ci_wait_s"], r["ci_cycles"], r["failed_checks"],
+                            )
+                            for r in rows_to_upsert.values()
+                        ],
+                    )
+                if not truncated:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+                        ("ci_wait_last_sync_iso", sync_iso),
+                    )
+        finally:
+            conn.close()
+
+    return {
+        "pages": pages_fetched,
+        "prs_seen": prs_seen,
+        "prs_written": len(rows_to_upsert),
+        "truncated": int(truncated),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="llm-ledger")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -3414,6 +3706,12 @@ def main(argv: list[str] | None = None) -> int:
     opj_parser = subparsers.add_parser("outlook-publish-json")
     opj_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB")
     opj_parser.add_argument("--host", default=socket.gethostname(), help="Source host name")
+
+    # sync-ci-wait subcommand
+    ciw_parser = subparsers.add_parser("sync-ci-wait")
+    ciw_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB")
+    ciw_parser.add_argument("--days", type=int, default=30, help="Initial backfill lookback days")
+    ciw_parser.add_argument("--max-pages", type=int, default=20, help="Max GraphQL pages per window")
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
@@ -3630,6 +3928,22 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.command == "rebuild-hourly":
         counts = rebuild_hourly(db_path=args.db)
+    elif args.command == "sync-ci-wait":
+        try:
+            res = sync_ci_wait(
+                db_path=args.db,
+                days=args.days,
+                max_pages_per_window=args.max_pages,
+            )
+            print(
+                f"sync-ci-wait pages={res['pages']} "
+                f"prs_seen={res['prs_seen']} "
+                f"prs_written={res['prs_written']}"
+            )
+            return 0
+        except Exception as e:
+            sys.stderr.write(f"llm-ledger: sync-ci-wait failed: {e}\n")
+            return 1
     else:
         return 1
 
