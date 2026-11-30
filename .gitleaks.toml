@@ -1,0 +1,15 @@
+title = "workstation gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Known test fixtures and CLI documentation examples"
+regexes = [
+  '''b3BlbmNvZGU6bXlzZWNyZXRwYXNzd29yZA==''',
+  '''tok-SECRET-123''',
+  '''opencode:\\?\$\(cat /run/secrets/opencode_server_password\)''',
+  '''opencode:<password>''',
+  '''copilot/reasoning''',
+  '''empty/garbage/missing''',
+]
