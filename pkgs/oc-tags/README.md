@@ -1,13 +1,12 @@
 # session-tags
 
-Session tagging and stacked-area consumption visualization for OpenCode.
+Session tagging and spend reporting CLI for OpenCode and Goose. (Visual charts live in Grafana on cloudbox; the standalone HTTP/SVG `serve` subcommand was retired.)
 
-1. **List price, not money billed**: The chart axis represents list price consumed, not money billed.
-2. **Cap and routing artifact**: Real spend is capped near $210/day by two $100 ceilings in claude-failover-proxy (`CFP_BUDGET_DOLLARS`, `CFP_ENTERPRISE_BUDGET_DOLLARS`), past which traffic spills to a flat-rate subscription at $0 marginal cost. Per-tag metered dollars would be a routing artifact, which is why the chart plots list price and draws metered only as a thin reference line.
+1. **List price, not money billed**: Reported dollars represent list price consumed, not money billed.
+2. **Cap and routing artifact**: Real spend is capped near $210/day by two $100 ceilings in claude-failover-proxy (`CFP_BUDGET_DOLLARS`, `CFP_ENTERPRISE_BUDGET_DOLLARS`), past which traffic spills to a flat-rate subscription at $0 marginal cost.
 3. **Stored cost**: The dollar figure is opencode's stored `$.cost`, not a recomputation against a rate book; `oc-cost --reconcile` is where rate-book disagreement gets surfaced.
-4. **One tag per session**: Each session has at most one tag, because a stacked area's top edge must equal the total.
-5. **Coverage comparison**: The coverage footer compares list price against CFP's notional Vertex cost over the days CFP has notional data for — the current day is always excluded, because `spend.json` carries no notional field. Measured agreement on a like-for-like window is ~100.4%.
-6. **Usage**:
+4. **One tag per session**: Each session has at most one tag.
+5. **Usage**:
 
 ```bash
 session-tags top --days 7            # find what to tag
@@ -16,17 +15,13 @@ session-tags which ses_abc123        # tag / source / root-id / kind, tab-separa
                                 # (kind = session|auto; source stays manual|auto)
 session-tags sessions billing        # root session ids carrying a tag, one per line
 session-tags report --days 7
-session-tags serve                   # then, from the Mac, just open
-                                # http://127.0.0.1:4710 (cloudbox) or :4711 (devbox)
-                                # -- the socket-activated *-chart-tunnel
-                                # LaunchAgents connect on demand
 ```
 
 ### Claude Max only: `--provider`, `--backend`, `--account-weeks`
 
 To see consumption of the Claude Max subscription pool alone, in account-weeks (the unit its quota is budgeted in), per program tag.
 
-- **`--provider <id>[,<id>...]`** (`report`, `top`, `serve`): keep only opencode messages whose `providerID` is listed, and goose sessions whose `provider_name` is listed. The lgtm and eternal-machinery ledgers have no provider field, so they are **excluded** whenever `--provider` is given. On `serve` the filter shapes the bands only; the cfp coverage, drift and cap-marker inputs stay all-provider, since they are compared with cfp's all-provider totals.
+- **`--provider <id>[,<id>...]`** (`report`, `top`): keep only opencode messages whose `providerID` is listed, and goose sessions whose `provider_name` is listed. The lgtm and eternal-machinery ledgers have no provider field, so they are **excluded** whenever `--provider` is given.
 - **`--backend max|vertex`** (`report`): cloudbox's opencode reports `google-vertex-anthropic` for both Vertex and Max, so the split exists only in claude-failover-proxy's events. This builds the report **only** from `/var/lib/claude-failover-proxy/events.jsonl` (override with `--cfp-events`), joining each `usage` event (`backend`, notional `cost`) to its `route` event on `requestId` for the session. `ses_*` sessions resolve to their opencode root and tag, `YYYYMMDD_N` sessions to `goose:<id>`; a usage event with no route lands under `cfp:unrouted`. lgtm's goose runs use private goose roots whose ids can collide with goose-serve's, and the lgtm ledger records no goose session id, so a goose-shaped id is attributed to the nearest lgtm ledger row (within a day) unless goose-serve's own `usage_ledger` has a row for it within 10 minutes of the request; goose-shaped ids in no known ledger land under `cfp:goose-unknown`. Usage events with tokens but no positive `cost` are listed under "Unpriced models" (keyed by the route's model). If the events file starts after the window start (its retention is shorter), a warning is printed and the rate line counts from the file's first event. Dollars are the event's `cost`; opencode/goose/ledger rows are not read (they would double count). Cannot be combined with `--provider`.
 - **`--account-weeks [DOLLARS]`** (`report`): adds an `acct-wk` column and a rate line (account-weeks per week over the elapsed window). The numerator is each row's **tokens priced at opus-5-5 list** ($4 input, $0.20 cache read, $5 cache write, $20 output per Mtok), divided by `DOLLARS`, since that is how the divisor was calibrated; the `total` column stays the row's own list-price dollars. On cloudbox it includes any usage-billed seat traffic, which draws no Max quota (the report says so under the table). The lgtm/EM ledgers do not feed it. The default divisor is `ACCOUNT_WEEK_USD` = 1520 list-price dollars (opus-5-5 rates) per Claude Max 20x account-week, calibrated in `docs/research/2026-11-23-claude-max-quota-budget.md` and refit by `workstation-ynoq.2`. Only meaningful with `--provider` or `--backend`; it warns on stderr otherwise.
 
@@ -58,7 +53,7 @@ session-tags set alpha-runs --goose-dir /path/to/dir1 --goose-dir /path/to/dir2 
 
 ### lgtm goose spend source
 
-lgtm's goose review turns and goose gather runs each run in a private `GOOSE_PATH_ROOT` that lgtm later deletes, so none of that spend is in any `sessions.db` above. lgtm records it in an append-only ledger, `~/.local/state/lgtm/goose-usage.jsonl` (override with `--lgtm-ledger`; schema in lgtm's `src/gooseUsageLedger.ts`), and `session-tags` counts it in both `report` and the chart.
+lgtm's goose review turns and goose gather runs each run in a private `GOOSE_PATH_ROOT` that lgtm later deletes, so none of that spend is in any `sessions.db` above. lgtm records it in an append-only ledger, `~/.local/state/lgtm/goose-usage.jsonl` (override with `--lgtm-ledger`; schema in lgtm's `src/gooseUsageLedger.ts`), and `session-tags` counts it in `report`.
 
 - **Tag**: `lgtm-runs`, the same tag lgtm's opencode reviews carry, unless `tags.db` names the root. Roots are `lgtm-goose:<review session>` and `lgtm-goose:gather:<repo>#<pr>`.
 - **Dedupe**: rows are deduped on `key`, first wins. File order is not time order: lgtm backfills old rows late, and windowing uses each row's `at`.
@@ -76,9 +71,8 @@ eternal-machinery (EM) runtime agent spend (port 4318) and benchmark spend (port
 - **Dedupe**: rows are deduped on `key`, first wins.
 - **Streaming**: streams line by line over only the monthly shards touched by the requested window.
 - **Cost**: calculated from model rates with goose cache semantics (`input + cache_read + cache_write` as inclusive input). Zero-token rows (`http_error`, `proxy_error`) cost $0 and do not show as unpriced. Unknown models appear under "Unpriced models".
-- **Footer**: displays EM proxy error count and per-port ledger freshness (`EM ledger: last row Nh ago (:4318), Nd ago (:4319)`).
-- **Missing directory**: by default, an absent ledger directory is silently ignored (normal on cloudbox). When `OC_TAGS_EM_LEDGER_EXPECTED=1` is set (enabled on devbox via `oc-tags-serve.nix`), a missing directory renders a footer line `EM ledger: <dir> missing` to expose a missing proxy or mount.
-- **Chart folding**: `fold=<prefix>[,<prefix>]` query parameter (or `--fold` in `report`) sums `<prefix>:*` tags into a single band before ranking (e.g. `fold=em-agents,em-bench`).
+- **Missing directory**: by default, an absent ledger directory is silently ignored (normal on cloudbox). When `OC_TAGS_EM_LEDGER_EXPECTED=1` is set, a missing directory is recorded on the aggregate to expose a missing proxy or mount.
+- **Tag folding**: `--fold <prefix>[,<prefix>]` in `report` sums `<prefix>:*` tags into a single row before ranking (e.g. `--fold em-agents,em-bench`).
 - **Claude cap/coverage**: EM rows do not enter `claude_day` or cfp coverage calculations.
 
 ### Directory rules (removed)

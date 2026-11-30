@@ -28,6 +28,21 @@ for pkg_dir in [repo_root / "pkgs" / "llm-ledger", repo_root / "pkgs" / "oc-tags
 import llm_ledger  # type: ignore  # noqa: E402
 
 
+def parse_custom_var_query(query: str) -> list[str]:
+    """Parse Grafana custom variable query ('label : value, ...') into option values."""
+    vals: list[str] = []
+    for raw_part in query.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if " : " in part:
+            _, val = part.split(" : ", 1)
+            vals.append(val.strip())
+        else:
+            vals.append(part)
+    return vals
+
+
 def collect_panels(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten panel list, recursing into nested panel['panels'] (row panels)."""
     res: list[dict[str, Any]] = []
@@ -83,6 +98,19 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             if isinstance(v_query, str):
                 if re.search(r"\baccount\s*(!=|<>|=|IN\b|LIKE\b)", v_query, re.IGNORECASE):
                     errors.append(f"{path}: variable '{vname}' SQL contains forbidden account filter: {v_query}")
+        elif var.get("type") == "custom":
+            v_query = var.get("query", "")
+            opts = [
+                str(opt["value"])
+                for opt in var.get("options", [])
+                if isinstance(opt, dict) and opt.get("value") is not None
+            ]
+            if isinstance(v_query, str) and v_query.strip() and opts:
+                q_vals = parse_custom_var_query(v_query)
+                if q_vals != opts:
+                    errors.append(
+                        f"{path}: custom variable '{vname}' query values {q_vals!r} do not match options {opts!r}"
+                    )
 
     # 5. Panel & target linting (recursing into nested row panels)
     panels = collect_panels(data.get("panels", []))
@@ -413,6 +441,7 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
     # Execute variable queries and gather their values
     templating = data.get("templating", {})
     var_list = templating.get("list", [])
+    custom_var_choices: list[tuple[str, list[str]]] = []
     for var in var_list:
         vname = var.get("name")
         vquery = var.get("query")
@@ -423,6 +452,26 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
             # Format as SQL comma-separated quoted list with doubled single quotes
             quoted = ",".join(quote_sql_str(v) for v in vals) if vals else "'__none__'"
             sub_params[vname] = quoted
+        elif var.get("type") == "custom" and isinstance(vname, str):
+            opts = [
+                str(opt["value"])
+                for opt in var.get("options", [])
+                if isinstance(opt, dict) and opt.get("value") is not None
+            ]
+            if not opts and isinstance(vquery, str) and vquery.strip():
+                opts = parse_custom_var_query(vquery)
+            if not opts:
+                cur_val = (var.get("current") or {}).get("value")
+                if cur_val is not None:
+                    opts = [str(cur_val)]
+            if opts:
+                custom_var_choices.append((vname, opts))
+
+    # Build parameter sets across all custom variable option combinations
+    custom_var_names = {vn for vn, _ in custom_var_choices}
+    param_sets: list[dict[str, Any]] = [sub_params]
+    for vname, opts in custom_var_choices:
+        param_sets = [{**ps, vname: opt} for ps in param_sets for opt in opts]
 
     # Execute panel queries (recursing into nested row panels)
     for p_idx, panel in enumerate(collect_panels(data.get("panels", []))):
@@ -434,48 +483,54 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
             if not raw_sql:
                 continue
 
-            substituted_sql = substitute_query(raw_sql, sub_params)
-            try:
-                cur = conn.execute(substituted_sql)
-                rows = cur.fetchall()
-            except Exception as e:
-                raise RuntimeError(
-                    f"{dash_path}: panel '{p_title}' target '{t_ref}' SQL execution failed:\n"
-                    f"Query: {substituted_sql}\nError: {e}"
-                ) from e
+            for ps in param_sets:
+                substituted_sql = substitute_query(raw_sql, ps)
+                try:
+                    cur = conn.execute(substituted_sql)
+                    rows = cur.fetchall()
+                except Exception as e:
+                    raise RuntimeError(
+                        f"{dash_path}: panel '{p_title}' target '{t_ref}' SQL execution failed:\n"
+                        f"Query: {substituted_sql}\nError: {e}"
+                    ) from e
 
-            col_names = [d[0] for d in cur.description] if cur.description else []
-            if target.get("queryType") == "time series":
-                if "time" not in col_names:
-                    raise AssertionError(
-                        f"{dash_path}: panel '{p_title}' target '{t_ref}' is time series but returns no 'time' column (got {col_names}):\n"
-                        f"{substituted_sql}"
-                    )
-                interval_s = sub_params["__interval_ms"] / 1000.0
-                min_time_s = sub_params["__from"] / 1000.0 - interval_s
-                max_time_s = sub_params["__to"] / 1000.0
-                time_cols = target.get("timeColumns", [])
-                for tcol in time_cols:
-                    if tcol not in col_names:
+                col_names = [d[0] for d in cur.description] if cur.description else []
+                if target.get("queryType") == "time series":
+                    if "time" not in col_names:
                         raise AssertionError(
-                            f"{dash_path}: panel '{p_title}' target '{t_ref}' timeColumn '{tcol}' not in returned columns {col_names}"
+                            f"{dash_path}: panel '{p_title}' target '{t_ref}' is time series but returns no 'time' column (got {col_names}):\n"
+                            f"{substituted_sql}"
                         )
-                    c_idx = col_names.index(tcol)
-                    for row in rows:
-                        val = row[c_idx]
-                        if val is not None:
-                            try:
-                                val_f = float(val)
-                            except (ValueError, TypeError):
-                                raise AssertionError(
-                                    f"{dash_path}: panel '{p_title}' target '{t_ref}' column '{tcol}' value {val!r} is not numeric"
-                                )
-                            if not (min_time_s <= val_f <= max_time_s):
-                                raise AssertionError(
-                                    f"{dash_path}: panel '{p_title}' target '{t_ref}' column '{tcol}' value {val_f} "
-                                    f"out of bounds [{min_time_s}, {max_time_s}] (seconds, not ms):\n"
-                                    f"{substituted_sql}"
-                                )
+                    bucket_ms = ps["__interval_ms"]
+                    for vn in custom_var_names:
+                        raw_v = str(ps.get(vn, ""))
+                        if raw_v.isdigit():
+                            bucket_ms = max(bucket_ms, int(raw_v))
+                    interval_s = bucket_ms / 1000.0
+                    min_time_s = ps["__from"] / 1000.0 - interval_s
+                    max_time_s = ps["__to"] / 1000.0
+                    time_cols = target.get("timeColumns", [])
+                    for tcol in time_cols:
+                        if tcol not in col_names:
+                            raise AssertionError(
+                                f"{dash_path}: panel '{p_title}' target '{t_ref}' timeColumn '{tcol}' not in returned columns {col_names}"
+                            )
+                        c_idx = col_names.index(tcol)
+                        for row in rows:
+                            val = row[c_idx]
+                            if val is not None:
+                                try:
+                                    val_f = float(val)
+                                except (ValueError, TypeError):
+                                    raise AssertionError(
+                                        f"{dash_path}: panel '{p_title}' target '{t_ref}' column '{tcol}' value {val!r} is not numeric"
+                                    )
+                                if not (min_time_s <= val_f <= max_time_s):
+                                    raise AssertionError(
+                                        f"{dash_path}: panel '{p_title}' target '{t_ref}' column '{tcol}' value {val_f} "
+                                        f"out of bounds [{min_time_s}, {max_time_s}] (seconds, not ms):\n"
+                                        f"{substituted_sql}"
+                                    )
 
 
 def run_self_tests() -> None:
@@ -553,6 +608,17 @@ def run_self_tests() -> None:
     d6b["templating"]["list"][0]["includeAll"] = True
     d6b["templating"]["list"][0]["current"] = {}
     planted_cases.append(("includeAll missing $__all current", json.dumps(d6b), d6b, set()))
+
+    # 6c. custom variable query/options drift
+    d6c = copy.deepcopy(base_valid)
+    d6c["templating"]["list"].append({
+        "name": "rate",
+        "type": "custom",
+        "query": "$/h : 3600000, $/d : 86400000",
+        "options": [{"selected": True, "text": "$/h", "value": "3600000"}],
+        "current": {"selected": True, "text": "$/h", "value": "3600000"},
+    })
+    planted_cases.append(("custom variable query/options drift", json.dumps(d6c), d6c, set()))
 
     # 7. rawQueryText != queryText
     d7 = copy.deepcopy(base_valid)
@@ -824,7 +890,30 @@ def run_self_tests() -> None:
     d_good_quote["panels"][0]["targets"][0]["queryText"] = good_quote_sql
     execute_dashboard_queries(dummy_path, d_good_quote, conn)
 
-    print(f"check_grafana_dashboards: {len(planted_cases) + 3} self-test cases verified successfully")
+    # Verified execution tests every option of a custom variable
+    d_custom_bad = copy.deepcopy(base_valid)
+    d_custom_bad["templating"]["list"].append({
+        "name": "rate",
+        "type": "custom",
+        "options": [
+            {"selected": True, "text": "$/h", "value": "3600000"},
+            {"selected": False, "text": "bad", "value": "NOT_VALID_SQL!!"},
+        ],
+        "current": {"selected": True, "text": "$/h", "value": "3600000"},
+    })
+    custom_sql = (
+        "SELECT (hour / MAX($__interval_ms, ${rate})) * MAX($__interval_ms, ${rate}) / 1000 AS time "
+        "FROM hourly WHERE hour >= $__from AND hour < $__to"
+    )
+    d_custom_bad["panels"][0]["targets"][0]["rawQueryText"] = custom_sql
+    d_custom_bad["panels"][0]["targets"][0]["queryText"] = custom_sql
+    try:
+        execute_dashboard_queries(dummy_path, d_custom_bad, conn)
+        raise AssertionError("SELF-TEST FAILURE: broken custom variable option was not caught!")
+    except RuntimeError:
+        pass  # Expected
+
+    print(f"check_grafana_dashboards: {len(planted_cases) + 4} self-test cases verified successfully")
 
 
 def main() -> None:

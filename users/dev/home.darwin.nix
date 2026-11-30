@@ -78,10 +78,11 @@ let
   # Hence also the notification: a tunnel that is down and not coming back should
   # say so rather than retry into an unwatched log forever.
   # Socket-activated forward over the `cloudbox-chart` ssh host block, used by
-  # cloudbox-chart-tunnel (:4710) and cloudbox-grafana-tunnel (:3001). Both share
-  # one ControlMaster (ControlPath ~/.ssh/cm-chart-*), created out of band here;
-  # see cloudbox-chart-tunnel's comments for why it must not be created by the
-  # forwarding ssh itself. That ControlPath is deliberately NOT shared with the
+  # cloudbox-grafana-tunnel (:3001). The ControlMaster (ControlPath
+  # ~/.ssh/cm-chart-*) is created out of band here rather than by the forwarding
+  # ssh itself: under inetd, the forwarding ssh's stdio IS the browser's socket,
+  # and a ControlPersist master forked from it inherits that socket and wedges
+  # cold page loads. That ControlPath is deliberately NOT shared with the
   # always-on cloudbox-tunnel: coupling them made a stale leftover able to take
   # the tunnel's multiplexing down with it.
   #
@@ -1028,112 +1029,24 @@ lib.mkIf isDarwin {
       };
     };
 
-    # `oc-tags serve` chart, at http://127.0.0.1:4710 on this Mac.
-    #
-    # SOCKET-ACTIVATED, unlike the two tunnels above -- launchd owns :4710 and
-    # spawns one `ssh -W` per accepted connection, so nothing is connected while
-    # nobody is looking at the chart. The persistent-tunnel shape was built and
-    # measured first; the numbers are in the commit message. Summary: this costs
-    # ~+0.5s on a page load that is otherwise ~0.5s, and buys the removal of an
-    # idle connection, a keepalive loop, and the failure mode below.
-    #
-    # Why not just add `LocalForward 4710` to the `cloudbox-tunnel` block above?
-    # Not because that block is remote-only -- it already carries
-    # `LocalForward 3334`, and devbox-tunnel carries six -- but because :4710
-    # has plausible LOCAL colliders where 3334 has none: a muscle-memory
-    # `ssh -N cloudbox-chart`, or an `oc-tags serve` started on this Mac. That
-    # block runs under ExitOnForwardFailure=yes, where one bind clash aborts the
-    # whole ssh process and takes gclpr (2850), chatgpt-relay (3033) and the
-    # Jenkins forward (8443) down with the chart. Same hazard as LocalForward
-    # 1455, which update-ssh-config.sh gives exclusively to devbox-tunnel.
-    #
-    # Socket activation also improves how a collision fails. A keepalive agent
-    # would lose the bind and then reconnect to a public-IP VM every ~10s
-    # forever, into an unrotated log, while whatever holds the port kept serving
-    # the browser well enough that nothing looked wrong. launchd instead fails
-    # the bind once, at load, and stops.
-    #
-    # The tradeoff is that it does NOT come back by itself: where the keepalive
-    # loop would reclaim :4710 on its next retry once the collider exited, this
-    # stays down until re-bootstrapped (bootout + bootstrap, or another
-    # switch). troubleshooting-nixos-host/SKILL.md carries the recovery command.
-    #
-    # `-W` implies ClearAllForwardings, so the `LocalForward 4710` in the
-    # cloudbox-chart ssh block is ignored here and cannot fight launchd for the
-    # port. That block stays as the manual fallback (`ssh -N cloudbox-chart`).
-    #
-    # SockNodeName pins the listener to loopback -- omitting it would bind every
-    # interface and publish the chart to the network. It is IPv4-literal because
-    # every path we document (README, skills, this file) says 127.0.0.1.
-    # `localhost` still works: it may try ::1 first and get refused, but clients
-    # fall back to 127.0.0.1 (measured: 200, just slower for the wasted attempt).
-    #
-    # The far end need not be up. The remote dial happens per-connection, so a
-    # stopped `oc-tags serve` shows as a reset / empty response, NOT connection
-    # refused -- refused would mean this listener itself is gone.
-    cloudbox-chart-tunnel = {
-      enable = true;
-      config = {
-        # Ensure a multiplexing master exists, THEN forward this connection over
-        # it. Both halves are necessary and the order matters.
-        #
-        # Why a master at all: the IAP cutover turned each accepted connection
-        # from a 0.32s TCP dial into a gcloud process (~2-3s). A page load opens
-        # several at once, and six concurrent ones ALL failed at the old 10s
-        # budget with "timed out during banner exchange" where one alone took
-        # 3s. They also leaked: three gcloud processes were left reparented to
-        # launchd after the ssh that spawned them was killed.
-        #
-        # Why the master is created HERE and not by ssh itself: under inetd this
-        # process's stdin/stdout IS the browser's socket, and a ControlPersist
-        # master forked by the forwarding ssh inherits that socket and wedges
-        # the request that created it -- cold page loads hung and returned
-        # nothing, while the same page was instant once a master already
-        # existed. Creating it as a separate, fully redirected command is what
-        # keeps the browser's socket out of the master's hands.
-        #
-        # -O check is cheap and idempotent, so this costs one extra process on
-        # a warm path and pays for itself many times over on a cold one.
-        #
-        # The script is cloudboxChartForward (top of this file), shared with
-        # cloudbox-grafana-tunnel, which rides the same master.
-        ProgramArguments = [ "/bin/sh" "-c" (cloudboxChartForward 4710) ];
-        inetdCompatibility = { Wait = false; };
-        Sockets = {
-          Listeners = {
-            SockNodeName = "127.0.0.1";
-            SockServiceName = "4710";
-            SockType = "stream";
-            SockFamily = "IPv4";
-          };
-        };
-        # No RunAtLoad/KeepAlive/ThrottleInterval: launchd runs this on demand,
-        # and each instance is meant to exit when its connection closes.
-        #
-        # StandardErrorPath is load-bearing, not logging garnish. In nowait
-        # inetd mode launchd hands the accepted socket to stdin, stdout AND
-        # stderr, so without this redirect ssh's own chatter ("Connection reset
-        # by peer", host-key warnings) would be written into the HTTP response
-        # and corrupt the chart. Deliberately no StandardOutPath: stdout must
-        # stay the socket, which is how the reply reaches the browser.
-        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/cloudbox-chart-tunnel.err.log";
-      };
-    };
-
     # Grafana OSS on cloudbox, reachable at http://127.0.0.1:3001 on this Mac.
     #
-    # SOCKET-ACTIVATED (same shape as cloudbox-chart-tunnel above; see its
-    # comments for the inetd, stderr redirect and out-of-band ControlMaster rationale).
+    # SOCKET-ACTIVATED: launchd owns :3001 and spawns one `ssh -W` per accepted
+    # connection, so nothing is connected while nobody is looking at Grafana.
     #
     # Grafana on cloudbox listens on 127.0.0.1:3000 only (hosts/cloudbox/grafana.nix).
     # Mac port 3001 avoids colliding with any local service on 3000.
     # Grafana's server.root_url is configured as http://127.0.0.1:3001/, so links
     # it generates (and quota-watch alert payloads) assume this local port.
     #
-    # Reuses the `cloudbox-chart` ssh host block and its dedicated ControlMaster/
-    # ControlPath: `-W` ignores the block's LocalForward 4710, and sharing the
-    # multiplexed connection avoids paying the ~2-3s IAP handshake on cold requests
-    # without needing any update-ssh-config.sh changes on the Mac.
+    # Uses the `cloudbox-chart` ssh host block and its dedicated ControlMaster/
+    # ControlPath (`cloudboxChartForward` above) to avoid paying the ~2-3s IAP
+    # handshake on concurrent cold browser requests.
+    #
+    # StandardErrorPath is load-bearing, not logging garnish. In nowait inetd
+    # mode launchd hands the accepted socket to stdin, stdout AND stderr, so
+    # without this redirect ssh's own chatter would be written into the HTTP
+    # response. Deliberately no StandardOutPath: stdout must stay the socket.
     cloudbox-grafana-tunnel = {
       enable = true;
       config = {
@@ -1148,52 +1061,6 @@ lib.mkIf isDarwin {
           };
         };
         StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/cloudbox-grafana-tunnel.err.log";
-      };
-    };
-
-    # `oc-tags serve` chart, at http://127.0.0.1:4711 on this Mac (devbox twin of
-    # cloudbox-chart-tunnel on :4710).
-    #
-    # SOCKET-ACTIVATED: launchd owns :4711 and spawns one `ssh -W` per accepted
-    # connection, so nothing is connected while nobody is looking at the chart.
-    #
-    # Plain ssh to devbox is ~0.3s (direct Hetzner connection without gcloud/IAP
-    # ProxyCommand startup overhead), so unlike cloudbox-chart-tunnel this drops
-    # the ControlMaster/IAP dance. One direct `ssh -W` per connection is fast
-    # enough and needs no background master process.
-    #
-    # `-W` implies ClearAllForwardings, so the `LocalForward 4711` in the
-    # devbox-chart ssh block is ignored here and cannot fight launchd for the
-    # port. That block stays as the manual fallback (`ssh -N devbox-chart`).
-    #
-    # StandardErrorPath is load-bearing: in nowait inetd mode launchd hands the
-    # accepted socket to stdin, stdout AND stderr, so without this redirect ssh's
-    # chatter would corrupt the HTTP response stream.
-    devbox-chart-tunnel = {
-      enable = true;
-      config = {
-        ProgramArguments = [
-          "${pkgs.openssh}/bin/ssh"
-          "-o"
-          "BatchMode=yes"
-          "-o"
-          "ConnectTimeout=30"
-          "-o"
-          "IgnoreUnknown=UseKeychain"
-          "-W"
-          "127.0.0.1:4710"
-          "devbox-chart"
-        ];
-        inetdCompatibility = { Wait = false; };
-        Sockets = {
-          Listeners = {
-            SockNodeName = "127.0.0.1";
-            SockServiceName = "4711";
-            SockType = "stream";
-            SockFamily = "IPv4";
-          };
-        };
-        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/devbox-chart-tunnel.err.log";
       };
     };
 
@@ -2121,10 +1988,10 @@ EOF
     rm -f ~/.bazelrc 2>/dev/null || true
   '';
 
-  # cloudbox-chart-tunnel and devbox-chart-tunnel are deliberately NOT in this
-  # list: they are socket-activated, so launchd starts them when something
-  # connects to :4710 / :4711. Kick-starting them would force-run an `ssh -W`
-  # with no accepted socket on stdin, which just exits.
+  # cloudbox-grafana-tunnel is deliberately NOT in this list: it is
+  # socket-activated, so launchd starts it when something connects to :3001.
+  # Kick-starting it would force-run an `ssh -W` with no accepted socket on
+  # stdin, which just exits.
   #
   # Plain `kickstart`, NOT `kickstart -k`. This block exists to start a tunnel
   # that is not running; without -k that is exactly what it does, and on a
