@@ -1296,6 +1296,7 @@ def step_hourly_rollup(
 # Consecutive LLM requests from the same session separated by <= 3 minutes are
 # merged into a continuous busy interval (covering LLM wait + tool execution);
 # gaps > 3 minutes end the busy interval (session idle).
+# Keep in sync with ACTIVITY_* in assets/scripts/quota-telemetry-export.py.
 ACTIVITY_IDLE_GAP_MS = 180_000
 ACTIVITY_MIN_DUR_MS = 1_000
 ACTIVITY_DEFAULT_DUR_MS = 5_000
@@ -1320,6 +1321,7 @@ def compute_hourly_activity(
           per_hour_host[hour] = (agent_seconds, avg_concurrent, max_concurrent, active_sessions)
     """
     hour_sess_ms: dict[tuple[int, str], int] = collections.defaultdict(int)
+    hour_total_ms: dict[int, int] = collections.defaultdict(int)
     hour_events: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
     hour_sessions: dict[int, set[str]] = collections.defaultdict(set)
 
@@ -1349,7 +1351,9 @@ def compute_hourly_activity(
                     cs = max(s, h)
                     ce = min(e, h + 3_600_000)
                     if ce > cs:
-                        hour_sess_ms[(h, attr_key)] += ce - cs
+                        dur_ms = ce - cs
+                        hour_sess_ms[(h, attr_key)] += dur_ms
+                        hour_total_ms[h] += dur_ms
                         hour_events[h].append((cs, 1))
                         hour_events[h].append((ce, -1))
                         hour_sessions[h].add(attr_key)
@@ -1369,8 +1373,7 @@ def compute_hourly_activity(
             cur += delta
             if cur > mx:
                 mx = cur
-        total_ms = sum(ms for (hh, _), ms in hour_sess_ms.items() if hh == h)
-        secs = round(total_ms / 1000.0, 3)
+        secs = round(hour_total_ms[h] / 1000.0, 3)
         per_hour_host[h] = (secs, round(secs / 3600.0, 4), mx, len(hour_sessions[h]))
 
     return per_session_secs, per_hour_host
@@ -1379,9 +1382,10 @@ def compute_hourly_activity(
 def step_agent_activity_rollup(
     conn: sqlite3.Connection,
     touched_hours: set[int] | None = None,
-    local_host: str = "cloudbox",
+    local_host: str | None = None,
 ) -> int:
     """Rebuild agent_activity_hourly and host_concurrency_hourly for local_host."""
+    local_host = local_host or socket.gethostname()
     has_activity = conn.execute(
         "SELECT 1 FROM host_concurrency_hourly WHERE host = ? LIMIT 1",
         (local_host,),
@@ -1393,8 +1397,8 @@ def step_agent_activity_rollup(
     is_fresh = (not has_activity) and has_requests
 
     def _span_from_row(ts: int, backend: str | None, dur_raw: int | None) -> tuple[int, int]:
-        if isinstance(dur_raw, int) and 0 < dur_raw <= ACTIVITY_MAX_DUR_MS:
-            dur = max(dur_raw, ACTIVITY_MIN_DUR_MS)
+        if isinstance(dur_raw, int) and dur_raw > 0:
+            dur = min(max(dur_raw, ACTIVITY_MIN_DUR_MS), ACTIVITY_MAX_DUR_MS)
         else:
             dur = ACTIVITY_DEFAULT_DUR_MS
         if backend == GATEWAY_BACKEND:
@@ -2639,7 +2643,7 @@ def run_ingest(
 
             hours_rebuilt = step_hourly_rollup(conn=conn, touched_hours=touched_hours)
             counts["hours_rebuilt"] = hours_rebuilt
-            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours)
+            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours, local_host=host)
 
             snapshot_rows = step_session_program_snapshot(
                 conn=conn,
@@ -2677,6 +2681,7 @@ def run_ingest(
 def rebuild_hourly(
     db_path: str = DEFAULT_DB,
     take_lock: bool = True,
+    host: str | None = None,
 ) -> dict[str, Any]:
     """Rebuild all hourly rollup rows under blocking lock."""
     lock_ctx: Any = LedgerLock(db_path, blocking=True) if take_lock else contextlib.nullcontext()
@@ -2685,7 +2690,7 @@ def rebuild_hourly(
         try:
             hours_rebuilt = step_hourly_rollup(conn, touched_hours=None)
             step_teamclaude_hourly_rollup(conn, touched_hours=None)
-            step_agent_activity_rollup(conn, touched_hours=None)
+            step_agent_activity_rollup(conn, touched_hours=None, local_host=host or socket.gethostname())
             return {
                 "new_routes": 0,
                 "new_requests": 0,
@@ -2802,7 +2807,7 @@ def import_events(
 
             # Step 5: rollup for touched hours
             hours_rebuilt = step_hourly_rollup(conn=conn, touched_hours=touched_hours)
-            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours)
+            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours, local_host=host)
 
             # Step 6: snapshot
             snapshot_rows = 0

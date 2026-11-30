@@ -4080,7 +4080,7 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
             ],
         )
         self.conn.commit()
-        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours=None)
+        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours=None, local_host="cloudbox")
 
         conc = {
             r[0]: r[1:]
@@ -4099,7 +4099,7 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
         self.assertEqual(conc[h1][2], 1)
 
         # Incremental rebuild on just h1 must match full rebuild
-        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours={h1})
+        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours={h1}, local_host="cloudbox")
         conc2 = self.conn.execute(
             "SELECT agent_seconds, max_concurrent FROM host_concurrency_hourly WHERE host='cloudbox' AND hour=?",
             (h1,),
@@ -4133,6 +4133,48 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
             "SELECT attr_key, agent_seconds FROM agent_activity_hourly WHERE host='devbox'"
         ).fetchone()
         self.assertEqual(act_row, ("fleet:devbox", 5400.0))
+
+    def test_agent_activity_custom_host_and_incremental_parity(self):
+        import random
+        rng = random.Random(42)
+        base_h = 1795521600000
+        rows = []
+        for i in range(120):
+            sid = f"ses_{rng.randint(1, 8)}"
+            ts = base_h + rng.randint(0, 6 * 3_600_000)
+            dur = rng.randint(1_000, 90_000)
+            rows.append((f"r{i}", ts, "custom-host", sid, sid, "max", "claude-opus-5-5", 10, 5, 0, 0, 0.1, 200, dur))
+        self.conn.executemany(
+            "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, "
+            "input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        self.conn.commit()
+        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours=None, local_host="custom-host")
+        full_conc = self.conn.execute(
+            "SELECT hour, agent_seconds, avg_concurrent, max_concurrent, active_sessions "
+            "FROM host_concurrency_hourly WHERE host='custom-host' ORDER BY hour"
+        ).fetchall()
+        full_act = self.conn.execute(
+            "SELECT hour, attr_key, agent_seconds "
+            "FROM agent_activity_hourly WHERE host='custom-host' ORDER BY hour, attr_key"
+        ).fetchall()
+        self.assertTrue(len(full_conc) > 0)
+
+        for _ in range(5):
+            touched = {base_h + rng.randint(0, 6) * 3_600_000 for _ in range(2)}
+            llm_ledger.step_agent_activity_rollup(self.conn, touched_hours=touched, local_host="custom-host")
+            inc_conc = self.conn.execute(
+                "SELECT hour, agent_seconds, avg_concurrent, max_concurrent, active_sessions "
+                "FROM host_concurrency_hourly WHERE host='custom-host' ORDER BY hour"
+            ).fetchall()
+            inc_act = self.conn.execute(
+                "SELECT hour, attr_key, agent_seconds "
+                "FROM agent_activity_hourly WHERE host='custom-host' ORDER BY hour, attr_key"
+            ).fetchall()
+            self.assertEqual(inc_conc, full_conc)
+            self.assertEqual(inc_act, full_act)
 
 
 if __name__ == "__main__":

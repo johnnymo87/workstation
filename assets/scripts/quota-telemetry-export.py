@@ -285,6 +285,7 @@ def aggregate_goose_vertex_gemini(
     return weeks, first_hour
 
 
+# Keep in sync with ACTIVITY_* in pkgs/llm-ledger/llm_ledger.py.
 ACTIVITY_IDLE_GAP_MS = 180_000
 ACTIVITY_MIN_DUR_MS = 1_000
 ACTIVITY_DEFAULT_DUR_MS = 5_000
@@ -350,8 +351,9 @@ def aggregate_activity(
                 if not isinstance(sid, str) or not sid:
                     continue
                 req_ms = _parse_iso_ms(r.get("req_ts"))
-                if req_ms is not None and 0 < (end_ms - req_ms) <= ACTIVITY_MAX_DUR_MS:
-                    start_ms = min(req_ms, end_ms - ACTIVITY_MIN_DUR_MS)
+                if req_ms is not None and end_ms > req_ms:
+                    dur = min(max(end_ms - req_ms, ACTIVITY_MIN_DUR_MS), ACTIVITY_MAX_DUR_MS)
+                    start_ms = end_ms - dur
                 else:
                     start_ms = end_ms - ACTIVITY_DEFAULT_DUR_MS
                 events_by_sess[sid].append((start_ms, end_ms))
@@ -395,8 +397,8 @@ def aggregate_activity(
             if not isinstance(sid, str) or not sid:
                 continue
             dur_raw = r.get("durationMs")
-            if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool) and 0 < dur_raw <= ACTIVITY_MAX_DUR_MS:
-                dur = max(int(dur_raw), ACTIVITY_MIN_DUR_MS)
+            if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool) and dur_raw > 0:
+                dur = min(max(int(dur_raw), ACTIVITY_MIN_DUR_MS), ACTIVITY_MAX_DUR_MS)
             else:
                 dur = ACTIVITY_DEFAULT_DUR_MS
             events_by_sess[sid].append((ts_ms - dur, ts_ms))

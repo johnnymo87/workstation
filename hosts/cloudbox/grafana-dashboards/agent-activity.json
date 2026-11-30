@@ -73,7 +73,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Peak Concurrent Busy"
+              "options": "Max Single-Host Peak"
             },
             "properties": [
               {
@@ -138,9 +138,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Peak Concurrent Busy\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
+          "queryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Max Single-Host Peak\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Peak Concurrent Busy\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
+          "rawQueryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Max Single-Host Peak\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
           "refId": "A",
           "timeColumns": []
         }
@@ -163,6 +163,7 @@
             "axisLabel": "agents",
             "drawStyle": "line",
             "fillOpacity": 15,
+            "insertNulls": 3600000,
             "lineInterpolation": "stepAfter",
             "lineWidth": 2,
             "pointSize": 4,
@@ -236,6 +237,7 @@
             "axisLabel": "avg agents",
             "drawStyle": "line",
             "fillOpacity": 20,
+            "insertNulls": 3600000,
             "lineInterpolation": "linear",
             "lineWidth": 2,
             "showPoints": "never",

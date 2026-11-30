@@ -281,6 +281,50 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
             self.assertEqual(rows[0]["max_concurrent"], 2)
             self.assertEqual(rows[0]["active_sessions"], 2)
 
+    def test_aggregate_activity_parity_with_llm_ledger(self):
+        import pathlib
+        ledger_dir = str(pathlib.Path(__file__).resolve().parents[2] / "pkgs" / "llm-ledger")
+        oc_tags_dir = str(pathlib.Path(__file__).resolve().parents[2] / "pkgs" / "oc-tags")
+        for d in (ledger_dir, oc_tags_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import llm_ledger
+
+        base_dt = dt.datetime(2026, 11, 24, 12, 0, 0, tzinfo=dt.timezone.utc)
+        base_ms = int(base_dt.timestamp() * 1000)
+        # (session, start_offset_s, end_offset_s) spanning across hour boundary + gap bridging + overlap
+        raw_spans = [
+            ("s1", 10, 25),
+            ("s1", 150, 170),       # gap 125s <= 180s -> bridges with [10,25]
+            ("s1", 3580, 3640),     # crosses 13:00 boundary (20s in 12h, 40s in 13h)
+            ("s2", 40, 200),        # overlaps s1 in 12h -> peak 2
+            ("s3", 100, 160),       # overlaps s1 & s2 in 12h -> peak 3
+        ]
+        events_by_sess = {}
+        with tempfile.TemporaryDirectory() as td:
+            ledger = os.path.join(td, "usage.jsonl")
+            with open(ledger, "w", encoding="utf-8") as f:
+                for sid, s_off, e_off in raw_spans:
+                    s_ms = base_ms + s_off * 1000
+                    e_ms = base_ms + e_off * 1000
+                    events_by_sess.setdefault(sid, []).append((s_ms, e_ms))
+                    f.write(json.dumps({
+                        "session": sid,
+                        "req_ts": dt.datetime.fromtimestamp(s_ms / 1000, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "ts": dt.datetime.fromtimestamp(e_ms / 1000, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    }) + "\n")
+            now = dt.datetime(2026, 11, 24, 15, 0, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, _ = qte.aggregate_activity(ledger, None, None, "devbox", now, since)
+            qte_by_h = {
+                int(dt.datetime.fromisoformat(r["hour_utc"].replace("Z", "+00:00")).timestamp() * 1000): (
+                    r["agent_seconds"], r["avg_concurrent"], r["max_concurrent"], r["active_sessions"]
+                )
+                for w in weeks.values() for r in w
+            }
+            _, ll_by_h = llm_ledger.compute_hourly_activity(events_by_sess, allowed_hours=None)
+            self.assertEqual(qte_by_h, ll_by_h)
+
 
 if __name__ == "__main__":
     unittest.main()
