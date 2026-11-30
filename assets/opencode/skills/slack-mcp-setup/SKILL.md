@@ -282,18 +282,11 @@ If you do need to refresh:
 
 ## Using Slack
 
-Grant the server to a session. This is the default way to use Slack. Prefer the read-only
-`slack-ro`; grant `slack` only when the session has to post or upload:
-
-```bash
-oc-mcp-enable <session-id> slack-ro   # grant to an ALREADY-RUNNING session (read-only)
-opencode-launch --mcp slack-ro ...    # launch a new session with it
-oc-mcp-enable <session-id> slack      # read + write: only when it must post or upload
-```
-
-There is no slack *agent*. Don't flip `mcp.slack.enabled` in `~/.config/opencode/opencode.json`
-by hand either: the global `slack_*: false` tools gate still hides the tools, and the next
-home-manager switch rewrites the file.
+Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose;
+`oc-mcp-enable` or `opencode-launch --mcp` in opencode). Prefer the read-only `slack-ro`;
+grant `slack` (`slack!` in goose) only when the session must post or upload. Do not flip
+`mcp.slack.enabled` in `~/.config/opencode/opencode.json` by hand — the global `slack_*: false`
+gate still hides the tools, and the next home-manager switch rewrites the file.
 
 **Available tools:**
 - `slack_channels_list` - List channels

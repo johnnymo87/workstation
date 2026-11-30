@@ -67,15 +67,10 @@ else using the same person's PATs, draws on it.
 
 ## Using it
 
-The entry is `enabled: false`. Grant it to a session:
-
-```bash
-oc-mcp-enable <session-id> figma        # an already-running session
-opencode-launch --mcp figma ...         # a new session
-```
-
-The grant is per session and is lost when the serve restarts (nightly reset
-included). Re-run `oc-mcp-enable` if the tools disappear.
+The entry is `enabled: false`. Enable per-session via the `enabling-mcp-servers` skill
+(`swarm__mcp_enable` in goose; `oc-mcp-enable` or `opencode-launch --mcp` in opencode).
+In opencode, the grant is lost when the serve restarts (nightly reset included); re-enable
+if the tools disappear.
 
 ## Get a token
 
