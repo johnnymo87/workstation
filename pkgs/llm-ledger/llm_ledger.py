@@ -10,6 +10,7 @@ import datetime
 import fcntl
 import gzip
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -3354,18 +3355,18 @@ CI_WAIT_MAX_RUN_MS = 4 * 3600 * 1000
 
 _GH_CI_WAIT_QUERY = """
 query($q: String!, $cursor: String) {
-  search(query: $q, type: ISSUE, first: 25, after: $cursor) {
+  search(query: $q, type: ISSUE, first: 15, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
         repository { nameWithOwner }
         number title state createdAt mergedAt closedAt updatedAt
-        commits(last: 25) {
+        commits(last: 15) {
           nodes {
             commit {
               oid committedDate
               statusCheckRollup {
-                contexts(first: 100) {
+                contexts(first: 60) {
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion startedAt completedAt }
@@ -3475,30 +3476,52 @@ def _gh_graphql(
     variables: dict[str, Any] | None,
     token: str,
     timeout_s: float = 30.0,
+    retries: int = 3,
 ) -> dict[str, Any]:
     body = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.github.com/graphql",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "llm-ledger-ci-wait",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    if data.get("errors"):
-        raise RuntimeError(f"GitHub GraphQL error: {data['errors'][0]}")
-    return data.get("data") or {}
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        req = urllib.request.Request(
+            "https://api.github.com/graphql",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "User-Agent": "llm-ledger-ci-wait",
+                "Connection": "close",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if data.get("errors"):
+                raise RuntimeError(f"GitHub GraphQL error: {data['errors'][0]}")
+            return data.get("data") or {}
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt + 1 >= retries:
+                raise
+            last_err = e
+        except (
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+            http.client.HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+        ) as e:
+            if attempt + 1 >= retries:
+                raise
+            last_err = e
+        time.sleep(2.0 * (attempt + 1))
+    raise RuntimeError(f"GitHub GraphQL failed after {retries} retries: {last_err}")
 
 
 def sync_ci_wait(
     db_path: str = DEFAULT_DB,
     token: str | None = None,
     days: int = 30,
-    max_pages_per_window: int = 20,
+    max_pages_per_window: int = 40,
     now_ms: int | None = None,
     graphql_fn: Any = None,
     take_lock: bool = True,
@@ -3711,7 +3734,7 @@ def main(argv: list[str] | None = None) -> int:
     ciw_parser = subparsers.add_parser("sync-ci-wait")
     ciw_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB")
     ciw_parser.add_argument("--days", type=int, default=30, help="Initial backfill lookback days")
-    ciw_parser.add_argument("--max-pages", type=int, default=20, help="Max GraphQL pages per window")
+    ciw_parser.add_argument("--max-pages", type=int, default=40, help="Max GraphQL pages per window")
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
