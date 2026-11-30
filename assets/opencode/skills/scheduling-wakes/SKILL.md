@@ -123,6 +123,25 @@ so on cloudbox its timed wake is `agent-wait add --at`.
   directory-deleted failure described below. Past 24h absence is ambiguous:
   search your transcript for the `msg_id` instead.
 
+## Cache-aware delays
+
+Prompt-cache TTL is measured from the **end of your last LLM call** to the
+**start of the wake's first LLM call**, not from when you called
+`swarm_schedule`:
+
+- **Short waits on a 5m Claude cache:** use `after: "4m"` or `"4m30s"`, not
+  `"5m"`. The 5m cache drops sharply between `5m00s` and `5m15s` (~95% warm up
+  to `5m00s` → ~64% at `5m00–5m15` → ~4% past `5m15s`), so any delivery retry,
+  busy queue, or turn overhead turns `"5m"` into a cold rewrite.
+- **Waits longer than 5m:** once a 5m cache will expire anyway, do not pick
+  `"6m"` or `"7m"` hoping to stay warm — wait as long as the work actually
+  needs (e.g. `"15m"`, `"30m"`) so you do not pay multiple cold turns.
+  (Sessions with recurring 5–60m gaps on cloudbox/devbox are upgraded to a 1h
+  cache TTL automatically by the proxy.)
+- **Gemini implicit caches** decay much faster (~2m half-life, ~15% warm by
+  4–5m) — neither `4m30s` nor `5m` stays warm reliably, so pick the delay the
+  task needs.
+
 ## Write the payload for a reader with amnesia
 
 Payloads under 40 characters are rejected, but that floor only catches the
