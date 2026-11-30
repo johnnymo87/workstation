@@ -129,7 +129,11 @@ let
       # X64 on gamebox) plus this one. ci.yml currently asks for
       # ["self-hosted","em-ci","ARM64"] and is moving to request
       # ["self-hosted","em-ci"] (docs/plans/2026-10-11-em-ci-gamebox-design.md §5).
-      extraLabels = [ "em-ci" ];
+      # em-ci-light (eternal-machinery bead bq50q): ci.yml's light jobs (lint,
+      # conformance, agno, frontend) ask for it and the Elixir job for em-ci,
+      # so devbox's failover reconciler (hosts/devbox/em-ci-failover.sh) can
+      # give devbox the light jobs alone during overflow.
+      extraLabels = [ "em-ci" "em-ci-light" ];
       # A config or token change re-registers under the same name.
       replace = true;
       ephemeral = false;

@@ -15,6 +15,14 @@
 # not been saturated for EM_CI_TICKS passes. A busy gamebox with nothing queued
 # costs nothing: a label only lets an idle runner take a job that is waiting.
 # Overflow never changes the failover state (`desired`) and sends no Slack message.
+#
+# LIGHT LABEL (eternal-machinery bead bq50q): with EM_CI_LIGHT_LABEL set, ci.yml's
+# light jobs (lint, conformance, agno, frontend) ask for that label and the
+# Elixir job for EM_CI_LABEL; every runner is registered with both. Failover
+# gives devbox's runners both; overflow gives them the light label ONLY, since
+# on aarch64 the light jobs lose under 3 min and the Elixir job 13 (38 vs 25), so
+# an Elixir job does better waiting for gamebox. Unset, overflow adds
+# EM_CI_LABEL as before.
 
 cred() { cat "${CREDENTIALS_DIRECTORY:?}/$1"; }
 now=${EM_CI_NOW:-$(date +%s)}
@@ -101,30 +109,43 @@ mem_kb=$(awk '/^MemAvailable:/ {print $2}' "${EM_CI_MEMINFO:-/proc/meminfo}" 2>/
 mem_ok=0
 [ -n "$mem_kb" ] && [ "$mem_kb" -ge $((EM_CI_OVERFLOW_MIN_MEM_GB * 1024 * 1024)) ] && mem_ok=1
 
-want=$desired
+light=${EM_CI_LIGHT_LABEL:-}
+want=$desired          # EM_CI_LABEL
+want_light=$desired    # EM_CI_LIGHT_LABEL, when set
 if [ "$overflow" = 1 ]; then
-  if [ "$mem_ok" = 1 ]; then want=present; else echo "em-ci overflow: held back, devbox MemAvailable ${mem_kb:-unknown} kB is under $EM_CI_OVERFLOW_MIN_MEM_GB GB."; fi
+  if [ "$mem_ok" = 1 ]; then
+    if [ -n "$light" ]; then want_light=present; else want=present; fi
+  else
+    echo "em-ci overflow: held back, devbox MemAvailable ${mem_kb:-unknown} kB is under $EM_CI_OVERFLOW_MIN_MEM_GB GB."
+  fi
 fi
 
 write_failed=0
-for name in $EM_CI_FALLBACK_RUNNERS; do
-  row=$(jq -c --arg n "$name" --arg l "$EM_CI_LABEL" \
+reconcile() { # $1 runner name, $2 label, $3 present|absent
+  local row id has
+  row=$(jq -c --arg n "$1" --arg l "$2" \
     '[.runners[] | select(.name == $n) | {id, has: ([.labels[].name] | index($l) != null)}][0] // empty' <<<"$runners")
-  [ -n "$row" ] || continue   # missing runner: em-ci-monitor reports it
+  [ -n "$row" ] || return 0   # missing runner: em-ci-monitor reports it
   id=$(jq -r .id <<<"$row"); has=$(jq -r .has <<<"$row")
-  if [ "$want" = present ] && [ "$has" = false ]; then
-    gh_api POST "/repos/$EM_CI_REPO/actions/runners/$id/labels" "{\"labels\":[\"$EM_CI_LABEL\"]}" >/dev/null || write_failed=1
-  elif [ "$want" = absent ] && [ "$has" = true ]; then
-    gh_api DELETE "/repos/$EM_CI_REPO/actions/runners/$id/labels/$EM_CI_LABEL" >/dev/null || write_failed=1
+  if [ "$3" = present ] && [ "$has" = false ]; then
+    gh_api POST "/repos/$EM_CI_REPO/actions/runners/$id/labels" "{\"labels\":[\"$2\"]}" >/dev/null || write_failed=1
+  elif [ "$3" = absent ] && [ "$has" = true ]; then
+    gh_api DELETE "/repos/$EM_CI_REPO/actions/runners/$id/labels/$2" >/dev/null || write_failed=1
   fi
+}
+for name in $EM_CI_FALLBACK_RUNNERS; do
+  reconcile "$name" "$EM_CI_LABEL" "$want"
+  [ -z "$light" ] || reconcile "$name" "$light" "$want_light"
 done
 
 # A failed write is retried next pass (drift is recomputed from the GET), but a
 # persistent one would leave devbox's label wrong forever, so count passes.
 if [ "$write_failed" = 1 ]; then
+  want_desc="$EM_CI_LABEL $want"
+  [ -z "$light" ] || want_desc="$want_desc, $light $want_light"
   write_errors=$((write_errors + 1))
   [ "$write_errors" -ne "$EM_CI_ERROR_ALERT" ] ||
-    send "em-ci failover (devbox): label writes on devbox runners have failed for $write_errors passes; devbox labels do not match '$want'." || true
+    send "em-ci failover (devbox): label writes on devbox runners have failed for $write_errors passes; devbox labels do not match '$want_desc'." || true
 else
   write_errors=0
 fi

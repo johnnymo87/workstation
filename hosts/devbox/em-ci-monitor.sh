@@ -13,6 +13,7 @@
 # Configuration (environment, set by the unit):
 #   EM_CI_REPO, EM_CI_RUNNERS (space-separated runner names),
 #   EM_CI_CONTAINERS (space-separated container names), EM_CI_LABEL,
+#   EM_CI_LIGHT_LABEL (optional: the light jobs' label, eternal-machinery bq50q),
 #   EM_CI_FAILOVER_STALE_MIN, EM_CI_QUEUE_MAX_MIN, EM_CI_BACKLOG_MAX_MIN,
 #   EM_CI_SETUP_WINDOW_MIN, EM_CI_ROOT_MIN_GB, EM_CI_VOLUME,
 #   EM_CI_VOLUME_MIN_GB, EM_CI_REMIND_H, EM_CI_RUNBOOK, STATE_DIRECTORY,
@@ -67,24 +68,28 @@ add() { keys+=("$1"); problems+=("$2"); } # $1: stable key, $2: text
 now=$(date +%s)
 since_iso=$(date -u -d "@$(( now - 3 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ)
 
-# Counts only runners carrying $EM_CI_LABEL, so label-stripped devbox runners
-# correctly stop counting as idle.
-idle_em_ci_runners() { # $1: runners JSON. Prints the count; fails on bad JSON.
-  jq -e --arg l "$EM_CI_LABEL" \
+# Counts only runners carrying the label ($2, default $EM_CI_LABEL), so
+# label-stripped devbox runners correctly stop counting as idle. The light label
+# is counted on its own: an idle devbox runner holding only em-ci-light (overflow)
+# can take a queued light job but not a queued Elixir job.
+light=${EM_CI_LIGHT_LABEL:-}
+idle_em_ci_runners() { # $1: runners JSON, [$2: label]. Prints the count; fails on bad JSON.
+  jq -e --arg l "${2:-$EM_CI_LABEL}" \
     '[.runners[] | select(.status == "online" and (.busy | not) and ([.labels[].name] | index($l)))] | length' \
     <<<"$1"
 }
 
 # --- GitHub: runners online (first snapshot) ------------------------------------
-idle1=0
+idle1=0; idle1l=0
 if runners_json=$(gh_api "/repos/$EM_CI_REPO/actions/runners?per_page=100") &&
-   idle1=$(idle_em_ci_runners "$runners_json"); then
+   idle1=$(idle_em_ci_runners "$runners_json") &&
+   { [ -z "$light" ] || idle1l=$(idle_em_ci_runners "$runners_json" "$light"); }; then
   for r in $EM_CI_RUNNERS; do
     status=$(jq -r --arg n "$r" '[.runners[] | select(.name == $n) | .status][0] // "missing"' <<<"$runners_json")
     [ "$status" = online ] || add "runner:$r:$status" "runner $r is $status"
   done
 else
-  idle1=0
+  idle1=0; idle1l=0
   add "gh:runners" "cannot list runners via the GitHub API (token expired or lacks Administration:read?)"
 fi
 
@@ -116,11 +121,11 @@ while read -r run_id; do
   [ -n "$run_id" ] || continue
   if jobs_json=$(gh_api "/repos/$EM_CI_REPO/actions/runs/$run_id/jobs?filter=latest&per_page=100") &&
      jq -e '.jobs | type == "array"' >/dev/null <<<"$jobs_json" &&
-     lines=$(jq -r --arg l "$EM_CI_LABEL" --argjson now "$now" --argjson win "$EM_CI_SETUP_WINDOW_MIN" '
+     lines=$(jq -r --arg l "$EM_CI_LABEL" --arg ll "$light" --argjson now "$now" --argjson win "$EM_CI_SETUP_WINDOW_MIN" '
        .jobs[]
-       | select(.labels | index($l))
+       | select((.labels | index($l)) or ($ll != "" and (.labels | index($ll))))
        | if .status == "queued" then
-           ["Q", ((($now - (.created_at | fromdateiso8601)) / 60) | floor | tostring), "\(.name): \(.html_url)"]
+           [(if (.labels | index($l)) then "Q" else "QL" end), ((($now - (.created_at | fromdateiso8601)) / 60) | floor | tostring), "\(.name): \(.html_url)"]
          elif .status == "completed" and .conclusion == "failure" and .completed_at != null
               and ((.steps // []) | any(.name == "Run ./.github/ci/setup" and .conclusion == "failure"))
               and (($now - (.completed_at | fromdateiso8601)) / 60) < $win then
@@ -139,20 +144,25 @@ done < <(sort -u <<<"$run_ids")
 # queued past 20 minutes. "Stuck" means queued >= EM_CI_QUEUE_MAX_MIN while an
 # em-ci runner is idle in BOTH snapshots (taken the job scan apart, so a runner
 # between two jobs does not count), or queued >= EM_CI_BACKLOG_MAX_MIN anyway.
-idle2=0
+idle2=0; idle2l=0
 if runners_json2=$(gh_api "/repos/$EM_CI_REPO/actions/runners?per_page=100"); then
   idle2=$(idle_em_ci_runners "$runners_json2") || idle2=0
+  [ -z "$light" ] || idle2l=$(idle_em_ci_runners "$runners_json2" "$light") || idle2l=0
 fi
 idle=$(( idle1 < idle2 ? idle1 : idle2 ))
+idlel=$(( idle1l < idle2l ? idle1l : idle2l ))
 limit_min=$EM_CI_BACKLOG_MAX_MIN
 [ "$idle" -gt 0 ] && limit_min=$EM_CI_QUEUE_MAX_MIN
+limit_l=$EM_CI_BACKLOG_MAX_MIN
+[ "$idlel" -gt 0 ] && limit_l=$EM_CI_QUEUE_MAX_MIN
 
 stuck_n=0; stuck_oldest=0; stuck_links=()
 setup_n=0; setup_links=()
 while IFS=$'\t' read -r kind age_min what; do
   case "$kind" in
-    Q)
-      if [ "$age_min" -ge "$limit_min" ]; then
+    Q|QL)
+      lim=$limit_min; [ "$kind" = Q ] || lim=$limit_l
+      if [ "$age_min" -ge "$lim" ]; then
         stuck_n=$(( stuck_n + 1 ))
         [ "$age_min" -le "$stuck_oldest" ] || stuck_oldest=$age_min
         [ "${#stuck_links[@]}" -ge 3 ] || stuck_links+=("$what")
@@ -164,7 +174,8 @@ while IFS=$'\t' read -r kind age_min what; do
 done <<<"$job_lines"
 
 if [ "$stuck_n" -gt 0 ]; then
-  add "queue" "$stuck_n em-ci job(s) queued >= $limit_min min (oldest $stuck_oldest min; idle em-ci runners: $idle). E.g. $(printf '%s; ' "${stuck_links[@]}")"
+  idle_desc="idle em-ci runners: $idle"; [ -z "$light" ] || idle_desc="$idle_desc, idle $light runners: $idlel"
+  add "queue" "$stuck_n em-ci job(s) queued >= $limit_min min (oldest $stuck_oldest min; $idle_desc). E.g. $(printf '%s; ' "${stuck_links[@]}")"
 fi
 if [ "$setup_n" -gt 0 ]; then
   add "setup" "$setup_n em-ci job(s) failed in ./.github/ci/setup in the last $EM_CI_SETUP_WINDOW_MIN min (runner dirty, a disk floor, or devenv). E.g. $(printf '%s; ' "${setup_links[@]}")"

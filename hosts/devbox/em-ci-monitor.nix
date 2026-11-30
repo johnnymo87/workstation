@@ -53,6 +53,7 @@ let
       EM_CI_RUNNERS = lib.concatMapStringsSep " " (c: "devbox-${c}") containers;
       EM_CI_CONTAINERS = lib.concatStringsSep " " containers;
       EM_CI_LABEL = "em-ci";
+      EM_CI_LIGHT_LABEL = "em-ci-light";  # bq50q: ci.yml light jobs ask for this one
       EM_CI_FAILOVER_STALE_MIN = "5";
       EM_CI_QUEUE_MAX_MIN = "20";
       EM_CI_SETUP_WINDOW_MIN = "20";

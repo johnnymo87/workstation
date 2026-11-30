@@ -165,6 +165,29 @@ check "overflow resumes when memory is back" 'grep -q "POST /repos/o/r/actions/r
 setup; echo "MemAvailable:   8000000 kB" >"$S/meminfo"; runners offline '[]'; tick
 check "failover ignores the memory guard" 'grep -q "POST /repos/o/r/actions/runners/11/labels" <<<"$(writes)"'
 
+# 20. A light label (eternal-machinery bead bq50q): overflow gives devbox ONLY the light label (lint,
+#     conformance, agno: under 3 min slower on aarch64, where Elixir is 13 min slower); failover gives
+#     both; normal operation strips both.
+lightpost() { grep -q "POST /repos/o/r/actions/runners/$1/labels {\"labels\":\[\"em-ci-light\"\]}" <<<"$(writes)"; }
+heavypost() { grep -q "POST /repos/o/r/actions/runners/$1/labels {\"labels\":\[\"em-ci\"\]}" <<<"$(writes)"; }
+setup; export EM_CI_LIGHT_LABEL=em-ci-light
+runners online '["em-ci","em-ci-light"]'; tick; tick; tick
+check "light: normal strips em-ci" 'grep -q "DELETE /repos/o/r/actions/runners/11/labels/em-ci$" <<<"$(writes)"'
+check "light: normal strips em-ci-light" 'grep -q "DELETE /repos/o/r/actions/runners/11/labels/em-ci-light$" <<<"$(writes)"'
+: >"$S/writes"; runners online '[]' true; tick; tick
+check "light: overflow adds the light label on 11 and 12" 'lightpost 11 && lightpost 12'
+check "light: overflow does not add em-ci" '! heavypost 11 && ! heavypost 12'
+: >"$S/writes"; runners online '["em-ci-light"]' true; tick
+check "light: no writes once converged in overflow" '[ -z "$(writes)" ]'
+runners online '["em-ci-light"]' false; tick; tick; tick
+check "light: overflow end strips the light label" 'grep -q "DELETE /repos/o/r/actions/runners/11/labels/em-ci-light$" <<<"$(writes)"'
+setup; export EM_CI_LIGHT_LABEL=em-ci-light; runners offline '[]'; tick
+check "light: failover adds both labels" 'heavypost 11 && lightpost 11 && heavypost 12 && lightpost 12'
+setup; export EM_CI_LIGHT_LABEL=em-ci-light; runners online '[]'; tick; tick; tick; : >"$S/writes"
+echo "MemAvailable:   8000000 kB" >"$S/meminfo"; runners online '[]' true; tick; tick
+check "light: overflow light label held back on low memory" '[ -z "$(writes)" ]'
+unset EM_CI_LIGHT_LABEL
+
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
 setup; unset EM_CI_SLACK_STUB; export EM_SLACK_OWNER_ID=U0OWNER1
 mkdir -p "$S/bin"; printf '#!%s\nprintf "%%s\\n" "$*" >>"%s/curl.args"\ncat >>"%s/curl.in"\n' "$bash_bin" "$S" "$S" >"$S/bin/curl"
