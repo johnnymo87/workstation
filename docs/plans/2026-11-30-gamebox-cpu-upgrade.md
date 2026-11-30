@@ -138,53 +138,80 @@ on the rear I/O. Both restore 2133.
 
 ### Hands-free option: userspace memtester over SSH (agent can run this)
 
-After the BIOS change, an agent can do the rest over SSH:
+After the BIOS change, an agent can do the rest over SSH. Nobody may start a
+Sunshine stream during the test: a stream ending runs
+`stop em-ci-pause.service`, which brings the runners back on top of the
+locked memory.
 
 ```bash
 ssh gamebox
 # confirm XMP took: expect "Configured Memory Speed: 3200 MT/s"
 D=$(nix build --no-link --print-out-paths nixpkgs#dmidecode)/bin/dmidecode
 sudo $D -t 17 | grep -E 'Locator:|Configured Memory Speed'
-
-# pause the runners: wait until all three are idle first, because this
-# stops the containers immediately
-sudo systemctl start em-ci-pause.service      # 8 h ceiling, then auto-resumes
-
-# 4 parallel instances x 3 GiB = 12 GiB locked; must be root, or mlock
-# silently shrinks the test to a few MB (seen 2026-11-30 as non-root)
 M=$(nix build --no-link --print-out-paths nixpkgs#memtester)/bin/memtester
-for i in 1 2 3 4; do sudo $M 3G 3 > /tmp/memtester-$i.log 2>&1 & done; wait
-grep -iE 'FAIL|locked' /tmp/memtester-*.log
 
+# pause the runners. This stops the containers at once and kills running
+# jobs, so wait until all three are idle first. The stop is --no-block:
+# wait until none is active before locking memory.
+sudo systemctl start em-ci-pause.service      # 8 h ceiling, then auto-resumes
+systemctl is-active 'container@em-ci-*'       # repeat until none says active
+
+# size from what is actually free, leaving 2 GiB for the desktop, Sunshine
+# and the NVIDIA driver (zram swap costs RAM too); 4 instances, since
+# memtester is single-threaded
+avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
+per=$(( (avail - 2) / 4 )); echo "testing 4 x ${per}G"
+
+# transient units, so the test survives the SSH session ending; must be
+# root, or mlock silently shrinks the region to a few MB
+for i in 1 2 3 4; do
+  sudo systemd-run --unit=memtest-$i --collect -p MemorySwapMax=0 \
+    $M ${per}G 3
+done
+```
+
+Check later (1-2 h):
+
+```bash
+for i in 1 2 3 4; do systemctl show -p ActiveState,Result,ExecMainStatus memtest-$i; done
+journalctl -u 'memtest-*' | grep -E 'locked|FAILURE'
 sudo systemctl stop em-ci-pause.service       # resume the runners
 ```
 
-- Coverage: ~12 of 16 GiB. The rest is held by the kernel, nix-daemon,
-  Plasma/Sunshine and page cache and cannot be locked. Free memory is ~13 GiB
-  with the runners stopped.
+- **Pass** only if every unit finished with `Result=success` and
+  `ExecMainStatus=0`, every `got ... locked` line shows the full size
+  requested, and there is no `FAILURE` line. A unit killed by the OOM killer
+  or a shrunk region writes no `FAILURE` line, so a clean grep alone is not a
+  pass. (`--collect` drops the unit's state once it stops; read the journal
+  if `systemctl show` finds nothing, and look for a `Main process exited`
+  line with a non-zero status.)
+- Coverage: roughly 11 of 16 GiB. The rest is held by the kernel,
+  nix-daemon, Plasma/Sunshine and page cache and cannot be locked.
 - Time: 1 GiB, one loop, took 5 min at `nice 19` with CI running (load ~8.7,
-  2026-11-30). With the runners paused, expect very roughly 1-2 h for 3 loops
-  over 12 GiB. Not measured on an idle box.
+  2026-11-30). With the runners paused, expect very roughly 1-2 h for 3 loops.
+  Not measured on an idle box.
 - What it misses compared to Memtest86+: the memory the OS holds (any
   physical page under the kernel is never tested), physical-address-aware
   patterns (it sees virtual addresses), and Memtest86+'s refresh/hammer and
   bit-fade tests. It still exercises the bus at the new speed, which is where
   an unstable XMP profile usually shows up.
-- Any `FAILURE` line is a fail. Follow it with a soak: a normal day of CI with
+- Follow it with a soak: a normal day of CI with
   `journalctl -k | grep -iE 'mce|machine check|edac'` clean and no new class
   of test crashes.
 
 ### Thorough option: Memtest86+ (needs the monitor for a second visit)
 
 This PR adds `boot.loader.systemd-boot.memtest86.enable = true;`
-(`hosts/gamebox/hardware.nix`), so after a gamebox switch:
+(`hosts/gamebox/hardware.nix`), so after a gamebox switch, **with a person and
+a monitor at the box** (Memtest86+ loops until reset; nothing remote brings
+gamebox back, and it is the primary CI pool):
 
-1. Pause the runners as above.
+1. Wait until the runners are idle (the reboot kills running jobs).
 2. `sudo systemctl reboot --boot-loader-entry=memtest86.conf` (one-shot; the
    next boot returns to NixOS).
 3. Let it run **4 passes** (~20-30 min per pass for 16 GB, ~1.5-2 h). Results
    show only on the monitor; any error is a fail.
-4. Reboot into NixOS and stop `em-ci-pause.service`.
+4. Reset the machine. NixOS boots and the runners start on their own.
 
 The cheapest combination: plug in the monitor once, set XMP, and pick
 Memtest86+ from the boot menu in the same visit; come back two hours later to
@@ -215,8 +242,15 @@ read the screen.
    already copes). Re-check the
    `performance` governor choice on `amd_pstate`. UEFI boot entry may need
    re-registering (`canTouchEfiVariables` handles it on switch).
-7. The 5900X has no iGPU: display stays on the 1080 Ti (dummy plug).
-8. Re-measure, then grow: 3 runners → 4 runners at `cpus = 4`, then a
+7. Network: gamebox is reached over Wi-Fi through the add-in **AX210** PCIe
+   card (`wlp3s0`); its NetworkManager profile is not in this repo. Move the
+   AX210 to the new board, and on the mATX MSI check a slot is still free
+   below the 1080 Ti. Before unplugging the monitor: `nmcli` shows the
+   network up and `tailscale ping gamebox` answers from another host.
+   First boot on a new board has no NVRAM entry and uses the fallback
+   `\EFI\BOOT\BOOTX64.EFI` (present on the ESP, checked 2026-11-30).
+8. The 5900X has no iGPU: display stays on the 1080 Ti (dummy plug).
+9. Re-measure, then grow: 3 runners → 4 runners at `cpus = 4`, then a
    five-shard trial, tracking retry rate as in bq50q. Consider 32 GB RAM only
    if 4+ runners show memory pressure.
-9. Keep the old CPU and board for a week of real CI before selling them.
+10. Keep the old CPU and board for a week of real CI before selling them.
