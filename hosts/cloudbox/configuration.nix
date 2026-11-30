@@ -1808,8 +1808,6 @@ in
     };
   };
 
-  };
-
   # Rollout config drift guard (lgtm-jbcr; follow-up B of lgtm-3woq). The
   # shepherd's rollout watcher classifies a mono merge using
   # ~/.config/lgtm/rollout.yml, whose per-service triggers are HAND-COPIED from
