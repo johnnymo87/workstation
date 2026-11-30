@@ -10,7 +10,7 @@
 #     is not installed)
 #   - No R2/OpenAI secrets (not needed here)
 #   - Pigeon uses CCR_MACHINE_ID=cloudbox
-#   - Firewall disabled (google-compute-config defers to GCP firewall)
+#   - Host firewall enabled (SSH TCP 22, Mosh UDP 60000-61000, plus DOCKER-USER eth0 drop)
 { config, pkgs, lib, ... }:
 
 let
@@ -6895,8 +6895,51 @@ EOF
     ClientAliveCountMax = 3;
   };
 
-  # Firewall: disabled by google-compute-config.nix (defers to GCP firewall rules)
-  # If you need to re-enable: networking.firewall.enable = true;
+  # Host firewall (overrides google-compute-config.nix's default-off setting).
+  # Defence-in-depth alongside GCP VPC ingress rules: only SSH (TCP 22, opened
+  # by services.openssh.openFirewall = true) and Mosh (UDP 60000-61000) are
+  # accepted on eth0. Loopback (`lo`) is unconditionally accepted by nixos-fw,
+  # so all localhost services and SSH RemoteForwards (CDP 9222, gclpr 2850,
+  # chatgpt-relay 3033, Jenkins 8443/443) are unaffected.
+  networking.firewall.enable = true;
+  networking.firewall.allowedUDPPortRanges = [{ from = 60000; to = 61000; }];
+
+  # Layer 2 for Docker published ports (mirrors hosts/devbox/configuration.nix):
+  # Docker DNATs published ports in nat PREROUTING before INPUT/nixos-fw, so an
+  # explicit `-p 0.0.0.0:x:y` bypasses networking.firewall. Dropping unsolicited
+  # eth0-originated forwarded traffic in DOCKER-USER closes that gap while
+  # keeping outbound container networking working (RELATED,ESTABLISHED returns)
+  # and leaving lgtm-container-network.nix's bridge-scoped rules untouched.
+  #
+  # Every command is guarded so a failure here can never abort firewall-start
+  # before `ip46tables -A INPUT -j nixos-fw` runs.
+  networking.firewall.extraCommands = ''
+    { iptables -w -N nixos-fw-docker-ext 2>/dev/null || true; } \
+      && iptables -w -F nixos-fw-docker-ext \
+      && iptables -w -A nixos-fw-docker-ext -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN \
+      && iptables -w -A nixos-fw-docker-ext -j DROP \
+      && { iptables -w -N DOCKER-USER 2>/dev/null || true; } \
+      && { iptables -w -C DOCKER-USER -i eth0 -j nixos-fw-docker-ext 2>/dev/null \
+           || iptables -w -I DOCKER-USER 1 -i eth0 -j nixos-fw-docker-ext; } \
+      || {
+        echo "WARNING: docker external-ingress rules failed to apply; attempting fail-closed recovery" >&2 || true
+        iptables -w -N nixos-fw-docker-ext 2>/dev/null || true
+        iptables -w -C nixos-fw-docker-ext -j DROP 2>/dev/null \
+          || iptables -w -A nixos-fw-docker-ext -j DROP || true
+        iptables -w -N DOCKER-USER 2>/dev/null || true
+        iptables -w -C DOCKER-USER -i eth0 -j nixos-fw-docker-ext 2>/dev/null \
+          || iptables -w -I DOCKER-USER 1 -i eth0 -j nixos-fw-docker-ext || true
+        { iptables -w -C nixos-fw-docker-ext -j DROP 2>/dev/null \
+            && iptables -w -C DOCKER-USER -i eth0 -j nixos-fw-docker-ext 2>/dev/null; } \
+          || echo "CRITICAL: docker external-ingress recovery FAILED; published container ports may be reachable on eth0" >&2 || true
+      }
+  '';
+
+  networking.firewall.extraStopCommands = ''
+    iptables -w -D DOCKER-USER -i eth0 -j nixos-fw-docker-ext 2>/dev/null || true
+    iptables -w -F nixos-fw-docker-ext 2>/dev/null || true
+    iptables -w -X nixos-fw-docker-ext 2>/dev/null || true
+  '';
 
   # Directories for state (no /persist — all on root disk)
   systemd.tmpfiles.rules = [

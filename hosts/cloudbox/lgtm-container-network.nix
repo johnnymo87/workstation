@@ -59,11 +59,11 @@ in
         ensure "$ipt" INPUT -i ${bridge} -j DROP
         ensure "$ip6t" INPUT -i ${bridge} -j DROP
 
-        # 2. Metadata HTTP, for all forwarded container traffic. dockerd creates
-        #    DOCKER-USER on start; its absence means docker is not up, which is a
-        #    failure, not something to paper over.
-        if ! "$ipt" -w -n -L DOCKER-USER >/dev/null 2>&1; then
-          echo "DOCKER-USER chain missing; is dockerd running with iptables on?" >&2
+        # 2. Metadata HTTP, for all forwarded container traffic. Check that
+        #    FORWARD actually jumps to DOCKER-USER (not merely that the chain
+        #    exists, since firewall-start may pre-create it before dockerd).
+        if ! "$ipt" -w -C FORWARD -j DOCKER-USER >/dev/null 2>&1; then
+          echo "FORWARD -> DOCKER-USER jump missing; is dockerd running with iptables on?" >&2
           exit 1
         fi
         ensure "$ipt" DOCKER-USER -d ${metadata}/32 -p tcp ! --dport 53 \

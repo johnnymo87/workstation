@@ -905,6 +905,39 @@
         '';
 
       # cloudbox Grafana loopback exposure and security wiring (workstation-4si2.3).
+      # Guard cloudbox host firewall: enabled, SSH (TCP 22) + Mosh (UDP 60000-61000)
+      # only, loopback-only trustedInterfaces, no per-interface overrides, reverse-path
+      # filter on, iptables backend (matches lgtm-container-network.nix), and
+      # DOCKER-USER eth0 drop in extraCommands.
+      cloudbox-host-firewall = let
+        cfg = self.nixosConfigurations.cloudbox.config;
+        fw = cfg.networking.firewall;
+        lib = devboxPkgs.lib;
+        checks = {
+          "firewall enabled" = fw.enable == true;
+          "nftables disabled (iptables backend)" = cfg.networking.nftables.enable == false;
+          "trustedInterfaces is [ \"lo\" ] only" = fw.trustedInterfaces == [ "lo" ];
+          "per-interface firewall overrides empty" = fw.interfaces == { };
+          "reverse-path filter enabled" = fw.checkReversePath != false;
+          "allowedTCPPorts is [ 22 ] only" = fw.allowedTCPPorts == [ 22 ];
+          "allowedTCPPortRanges is empty" = fw.allowedTCPPortRanges == [ ];
+          "allowedUDPPorts is empty" = fw.allowedUDPPorts == [ ];
+          "allowedUDPPortRanges is Mosh 60000-61000" =
+            fw.allowedUDPPortRanges == [ { from = 60000; to = 61000; } ];
+          "DOCKER-USER eth0 drop present in extraCommands" =
+            lib.hasInfix "DOCKER-USER -i eth0 -j nixos-fw-docker-ext" fw.extraCommands;
+          "DOCKER-USER eth0 cleanup present in extraStopCommands" =
+            lib.hasInfix "DOCKER-USER -i eth0 -j nixos-fw-docker-ext" fw.extraStopCommands;
+        };
+        failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        if failed != [ ] then
+          throw "cloudbox-host-firewall failed: ${lib.concatStringsSep ", " failed}"
+        else
+          devboxPkgs.runCommand "cloudbox-host-firewall" { } ''
+            touch "$out"
+          '';
+
       # Loopback bind on 127.0.0.1:3000 is explicit and guarded because cloudbox
       # has a public IP and no NixOS firewall. Eval half: module options, secrets,
       # datasources, and env override immunity. Build half: greps the rendered
