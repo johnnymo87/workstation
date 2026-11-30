@@ -1,0 +1,497 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Tool-call output text bytes (excluding goose structuredContent duplication), size tail distribution (>=10K/16K/24K/32K/50K), spill-file re-read rates, and repeated polling-loop streaks across goose and opencode.",
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Headline tool-call output volume, spill re-read rate, and polling-streak summary for the selected window, harness, and program.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total Text (MB)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "purple",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Spill Re-read %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 25
+                    },
+                    {
+                      "color": "red",
+                      "value": 50
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  COALESCE(SUM(t.calls), 0) AS \"Total Calls\",\n  ROUND(COALESCE(SUM(t.text_bytes), 0) / 1000000.0, 2) AS \"Total Text (MB)\",\n  COALESCE(SUM(t.over_16k), 0) AS \"Calls >=16KB\",\n  COALESCE(SUM(t.spills), 0) AS \"Spill Events\",\n  CASE WHEN COALESCE(SUM(t.spills), 0) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Spill Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  COALESCE(SUM(t.calls), 0) AS \"Total Calls\",\n  ROUND(COALESCE(SUM(t.text_bytes), 0) / 1000000.0, 2) AS \"Total Text (MB)\",\n  COALESCE(SUM(t.over_16k), 0) AS \"Calls >=16KB\",\n  COALESCE(SUM(t.spills), 0) AS \"Spill Events\",\n  CASE WHEN COALESCE(SUM(t.spills), 0) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Spill Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Tool-Call Telemetry Summary",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Actual UTF-8 text output MB over time by harness:tool (top 8 tools by bytes in the selected window).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 1,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "unit": "decmbytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "WITH top_tools AS (\n  SELECT t.harness || ':' || t.tool AS ht\n  FROM tool_session_hourly t\n  LEFT JOIN session_program sp ON sp.attr_key = t.attr_key\n  WHERE t.hour >= $__from AND t.hour < $__to\n    AND t.harness IN (${harness:sqlstring})\n    AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\n  GROUP BY 1\n  ORDER BY SUM(t.text_bytes) DESC\n  LIMIT 8\n)\nSELECT\n  (t.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  CASE WHEN (t.harness || ':' || t.tool) IN (SELECT ht FROM top_tools)\n       THEN (t.harness || ':' || t.tool) ELSE 'other' END AS series,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 3) AS Value\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "WITH top_tools AS (\n  SELECT t.harness || ':' || t.tool AS ht\n  FROM tool_session_hourly t\n  LEFT JOIN session_program sp ON sp.attr_key = t.attr_key\n  WHERE t.hour >= $__from AND t.hour < $__to\n    AND t.harness IN (${harness:sqlstring})\n    AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\n  GROUP BY 1\n  ORDER BY SUM(t.text_bytes) DESC\n  LIMIT 8\n)\nSELECT\n  (t.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  CASE WHEN (t.harness || ':' || t.tool) IN (SELECT ht FROM top_tools)\n       THEN (t.harness || ':' || t.tool) ELSE 'other' END AS series,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 3) AS Value\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Tool Output Text Volume Over Time (by Tool)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Actual UTF-8 text output MB over time by program tag (top 8 programs in the selected window).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 1,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "unit": "decmbytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "WITH tagged AS (\n  SELECT\n    t.hour,\n    t.text_bytes,\n    COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') AS prog\n  FROM tool_session_hourly t\n  LEFT JOIN session_program sp ON sp.attr_key = t.attr_key\n  WHERE t.hour >= $__from AND t.hour < $__to\n    AND t.harness IN (${harness:sqlstring})\n    AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\n),\ntop_progs AS (\n  SELECT prog FROM tagged GROUP BY 1 ORDER BY SUM(text_bytes) DESC LIMIT 8\n)\nSELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  CASE WHEN prog IN (SELECT prog FROM top_progs) THEN prog ELSE 'other' END AS series,\n  ROUND(SUM(text_bytes) / 1000000.0, 3) AS Value\nFROM tagged\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "WITH tagged AS (\n  SELECT\n    t.hour,\n    t.text_bytes,\n    COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') AS prog\n  FROM tool_session_hourly t\n  LEFT JOIN session_program sp ON sp.attr_key = t.attr_key\n  WHERE t.hour >= $__from AND t.hour < $__to\n    AND t.harness IN (${harness:sqlstring})\n    AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\n),\ntop_progs AS (\n  SELECT prog FROM tagged GROUP BY 1 ORDER BY SUM(text_bytes) DESC LIMIT 8\n)\nSELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  CASE WHEN prog IN (SELECT prog FROM top_progs) THEN prog ELSE 'other' END AS series,\n  ROUND(SUM(text_bytes) / 1000000.0, 3) AS Value\nFROM tagged\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Tool Output Text Volume Over Time (by Program)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Size tail distribution (>=10K/16K/24K/32K/50K bytes) and spill re-read rates for shell tools (supports Idea #3 truncation-knee tuning).",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "id": 4,
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  t.harness AS Harness,\n  t.tool AS Tool,\n  SUM(t.calls) AS Calls,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 2) AS \"Text MB\",\n  SUM(t.over_10k) AS \">=10KB\",\n  SUM(t.over_16k) AS \">=16KB\",\n  SUM(t.over_24k) AS \">=24KB\",\n  SUM(t.over_32k) AS \">=32KB\",\n  SUM(t.over_50k) AS \">=50KB\",\n  ROUND(MAX(t.max_bytes) / 1024.0, 1) AS \"Max KB\",\n  SUM(t.spills) AS Spills,\n  SUM(t.spill_rereads) AS \"Re-reads\",\n  CASE WHEN SUM(t.spills) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND t.tool IN ('shell', 'ro-shell__shell', 'bash')\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY t.harness, t.tool\nORDER BY SUM(t.text_bytes) DESC",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  t.harness AS Harness,\n  t.tool AS Tool,\n  SUM(t.calls) AS Calls,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 2) AS \"Text MB\",\n  SUM(t.over_10k) AS \">=10KB\",\n  SUM(t.over_16k) AS \">=16KB\",\n  SUM(t.over_24k) AS \">=24KB\",\n  SUM(t.over_32k) AS \">=32KB\",\n  SUM(t.over_50k) AS \">=50KB\",\n  ROUND(MAX(t.max_bytes) / 1024.0, 1) AS \"Max KB\",\n  SUM(t.spills) AS Spills,\n  SUM(t.spill_rereads) AS \"Re-reads\",\n  CASE WHEN SUM(t.spills) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND t.tool IN ('shell', 'ro-shell__shell', 'bash')\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY t.harness, t.tool\nORDER BY SUM(t.text_bytes) DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Shell & ro-shell Output Tail Distribution",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Spill-file events and subsequent within-session spill re-reads over time.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  (t.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  SUM(t.spills) AS \"Spills\",\n  SUM(t.spill_rereads) AS \"Spill Re-reads\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  (t.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  SUM(t.spills) AS \"Spills\",\n  SUM(t.spill_rereads) AS \"Spill Re-reads\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Spill Events & Within-Session Re-reads Over Time",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "All tools ranked by actual UTF-8 text output bytes in the selected window.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
+      "id": 6,
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  t.harness AS Harness,\n  t.tool AS Tool,\n  SUM(t.calls) AS Calls,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 2) AS \"Text MB\",\n  SUM(t.over_16k) AS \">=16KB\",\n  SUM(t.over_32k) AS \">=32KB\",\n  SUM(t.spills) AS Spills,\n  CASE WHEN SUM(t.spills) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY t.harness, t.tool\nORDER BY SUM(t.text_bytes) DESC\nLIMIT 25",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  t.harness AS Harness,\n  t.tool AS Tool,\n  SUM(t.calls) AS Calls,\n  ROUND(SUM(t.text_bytes) / 1000000.0, 2) AS \"Text MB\",\n  SUM(t.over_16k) AS \">=16KB\",\n  SUM(t.over_32k) AS \">=32KB\",\n  SUM(t.spills) AS Spills,\n  CASE WHEN SUM(t.spills) > 0\n       THEN ROUND(100.0 * SUM(t.spill_rereads) / SUM(t.spills), 1)\n       ELSE 0.0 END AS \"Re-read %\"\nFROM tool_session_hourly t\nLEFT JOIN session_program sp ON sp.attr_key = t.attr_key\nWHERE t.hour >= $__from AND t.hour < $__to\n  AND t.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY t.harness, t.tool\nORDER BY SUM(t.text_bytes) DESC\nLIMIT 25",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Top Tools by Text Output Volume",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Most-repeated shell/bash polling commands within sessions (normalized whitespace, >=3 total calls or >=2 consecutive calls per session).",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "id": 7,
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  p.harness AS Harness,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') AS Program,\n  p.command_norm AS Command,\n  SUM(p.total_calls) AS \"Total Calls\",\n  MAX(p.max_streak) AS \"Max Streak\",\n  COUNT(DISTINCT p.session_id) AS Sessions,\n  ROUND(SUM(p.total_bytes) / 1024.0, 1) AS \"Total KB\",\n  datetime(MAX(p.last_ts) / 1000, 'unixepoch') AS \"Last Seen (UTC)\"\nFROM tool_polling_streaks p\nLEFT JOIN session_program sp ON sp.attr_key = p.attr_key\nWHERE p.last_ts >= $__from AND p.last_ts < $__to\n  AND p.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY p.harness, Program, p.command_norm\nORDER BY SUM(p.total_calls) DESC\nLIMIT 30",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  p.harness AS Harness,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') AS Program,\n  p.command_norm AS Command,\n  SUM(p.total_calls) AS \"Total Calls\",\n  MAX(p.max_streak) AS \"Max Streak\",\n  COUNT(DISTINCT p.session_id) AS Sessions,\n  ROUND(SUM(p.total_bytes) / 1024.0, 1) AS \"Total KB\",\n  datetime(MAX(p.last_ts) / 1000, 'unixepoch') AS \"Last Seen (UTC)\"\nFROM tool_polling_streaks p\nLEFT JOIN session_program sp ON sp.attr_key = p.attr_key\nWHERE p.last_ts >= $__from AND p.last_ts < $__to\n  AND p.harness IN (${harness:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, 'unresolved') IN (${program:sqlstring})\nGROUP BY p.harness, Program, p.command_norm\nORDER BY SUM(p.total_calls) DESC\nLIMIT 30",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Top Repeated Polling Streaks",
+      "type": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": [
+    "llm",
+    "tools",
+    "telemetry"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "llm-ledger"
+        },
+        "definition": "SELECT DISTINCT harness FROM tool_session_hourly ORDER BY harness",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Harness",
+        "multi": true,
+        "name": "harness",
+        "options": [],
+        "query": "SELECT DISTINCT harness FROM tool_session_hourly ORDER BY harness",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "llm-ledger"
+        },
+        "definition": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Program",
+        "multi": true,
+        "name": "program",
+        "options": [],
+        "query": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Tool-Call & Polling Telemetry",
+  "uid": "tool-telemetry",
+  "version": 1
+}

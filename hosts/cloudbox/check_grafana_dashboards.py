@@ -153,7 +153,7 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             # Every query reading bounded tables/views must have $__from/${__from} and $__to/${__to}
             reads_bounded_tables = bool(
                 re.search(
-                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|fleet_program_hourly|remote_hourly|remote_program_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait)\b",
+                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|fleet_program_hourly|remote_hourly|remote_program_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait|tool_session_hourly|tool_polling_streaks)\b",
                     sql,
                     re.IGNORECASE,
                 )
@@ -360,6 +360,30 @@ def build_fixture_db() -> sqlite3.Connection:
           ('owner/repo-b', 202, 'Add check', 'OPEN', ?, NULL, ?, 420.0, 1, 0)
         """,
         (t_now, t_now + 1800000, t_now + 1800000, t_now, t_now + 600000),
+    )
+    conn.execute(
+        """
+        INSERT INTO tool_session_hourly (
+          hour, harness, session_id, attr_key, tool, calls, text_bytes,
+          over_10k, over_16k, over_24k, over_32k, over_50k, max_bytes,
+          spills, spill_rereads, spill_reread_calls
+        ) VALUES
+          (?, 'goose', '20261124_1', 'goose:20261124_1', 'shell', 20, 400000, 5, 3, 2, 1, 1, 52000, 2, 1, 2),
+          (?, 'goose', '20261124_1', 'goose:20261124_1', 'ro-shell__shell', 8, 220000, 4, 2, 2, 1, 0, 40000, 0, 0, 0),
+          (?, 'opencode', 'ses_1', 'ses_1', 'bash', 15, 300000, 3, 2, 1, 0, 0, 28000, 1, 0, 0)
+        """,
+        (t_now, t_now, t_now),
+    )
+    conn.execute(
+        """
+        INSERT INTO tool_polling_streaks (
+          harness, session_id, attr_key, tool, command_norm,
+          first_ts, last_ts, total_calls, max_streak, total_bytes
+        ) VALUES
+          ('goose', '20261124_1', 'goose:20261124_1', 'shell', 'sleep 60', ?, ?, 5, 5, 100),
+          ('opencode', 'ses_1', 'ses_1', 'bash', 'git status', ?, ?, 4, 2, 800)
+        """,
+        (t_now, t_now + 60_000, t_now, t_now + 30_000),
     )
     llm_ledger.ensure_fleet_objects(conn, "cloudbox")
 
