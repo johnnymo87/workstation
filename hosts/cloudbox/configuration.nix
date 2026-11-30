@@ -1745,7 +1745,7 @@ in
     };
   };
 
-  # Every 4-6 minutes (:03, :07, :13, :17, ...), around the clock. Evaluation
+  # Every 4-6 minutes (:04, :08, :14, :18, ...), around the clock. Evaluation
   # is free and must keep running overnight so a state change is observed when
   # it happens. There is no quiet window: lgtm removed its 21:00-09:00
   # America/New_York delivery gate (src/shepherdRun.ts), so quiet hours are
@@ -1757,52 +1757,58 @@ in
   #
   # WHY 4-6 MINUTES, NOT 10 (lgtm-0q1b.48). Prompt caches expire 5 minutes
   # after a session's last call. A merge notice reaches its session one sweep
-  # (plus ~100s of sweep) after the merge, and at a 10-minute period that put
-  # it past the cache, so the session re-read its whole context at full price.
-  # The fleet audit (eng-agent-platform docs/research/2026-11-29-timer-cache-
-  # alignment) measured 30 of 31 shepherd wakes landing 5-10 minutes idle as
-  # cold. Replaying 14 days of merge notices against this schedule moves 7 of
-  # 82 under the 5-minute line, and halves the mean wait for every signal
+  # (plus ~100s of sweep) after the merge, and at a 10-minute period that often
+  # put it past the cache, so the session re-read its whole context at full
+  # price. The fleet audit (eng-agent-platform docs/research/2026-11-29-timer-
+  # cache-alignment) measured 30 of 31 shepherd wakes landing 5-10 minutes idle
+  # as cold. Replaying 14 days of merge notices against this schedule moves 7
+  # of 82 under the 5-minute line, and the mean wait for every signal halves
   # (about 5 minutes to about 2.6). Agent wakes for review threads, red CI and
   # conflicts do NOT get warmer from this: lgtm holds them until the session
   # has been idle MIN_WAKE_IDLE_MS (5 min), so they land past the cache at any
   # cadence. That rule is a separate decision (lgtm-0q1b.49).
   #
   # Rules lgtm used to count in sweeps (red-CI confirmation, judging a wake's
-  # outcome) are timed since lgtm-0q1b.48, so twice the sweeps do not make
-  # them fire sooner. Per-sweep caps (2 agent wakes, 5 human lines) are burst
-  # limits and stay per sweep; the per-PR spacing (10 min), busy override
-  # (15 min), re-wake (30 min) and wake budgets are time or wake counts.
+  # outcome, the per-PR rollout tooling alarm) are timed since lgtm-0q1b.48,
+  # so twice the sweeps do not make them fire sooner. Per-sweep caps (2 agent
+  # wakes, 5 human lines) are burst limits and stay per sweep, so their hourly
+  # ceilings double; the per-PR spacing (10 min), busy override (15 min),
+  # re-wake (30 min) and wake budgets are time or wake counts.
   #
   # GitHub cost, measured on the live token 2026-11-29: a sweep spends ~36
   # core REST requests, ~24 GraphQL points and 6 searches, so 12 sweeps an
-  # hour are ~430 core and ~290 GraphQL of the 5,000/h each. Type=oneshot means
-  # a sweep longer than the gap (the 480s rollout budget, or the attribution
-  # scan's 690s record) makes systemd skip the next tick; it never overlaps.
+  # hour are ~430 core and ~290 GraphQL of the 5,000/h each (the shared token
+  # was at ~3,100 core that hour). Sweeps since 2026-11-21: p50 79s, p99 181s,
+  # max 222s. Type=oneshot means a sweep longer than the gap (the 480s rollout
+  # budget, or a slow attribution scan -- 1352s on 2026-11-19) makes systemd
+  # skip the next tick; it never overlaps.
   #
-  # FIXED SLOTS, NO JITTER, CLEAR OF lgtm-run. THE OFFSET IS LOAD-BEARING
-  # (lgtm-0re).
+  # FIXED SLOTS, NO JITTER, CLEAR OF lgtm-run'S SEARCHES. THE OFFSET IS
+  # LOAD-BEARING (lgtm-0re).
   #
-  # lgtm-run fires at :00/:10 against the SAME GitHub user and issues 8 `gh
-  # search` calls per cycle (6 at its start, 2 about two minutes in); the
-  # shepherd issues 6 of its own (3 owners x 2 discovery legs) in its first
-  # ~10 seconds. Measured on the live timer 2026-09-15, a shepherd 45 seconds
-  # behind lgtm-run got HTTP 403 secondary rate limit on 5 of 6 discovery legs,
+  # lgtm-run fires at :00/:10 as the SAME GitHub user and issues 8 `gh search`
+  # calls per cycle: 6 a few seconds in, then 2 ("Tier 1") at 1:30-3:00 into
+  # the cycle in 92% of cycles over 14 days (6% later, 2% after 3:30). The
+  # shepherd issues 6 (3 owners x 2 discovery legs) in its first ~10 seconds.
+  # Measured on the live timer 2026-09-15, a shepherd 45 seconds BEHIND
+  # lgtm-run got HTTP 403 secondary rate limit on 5 of 6 discovery legs,
   # silently -- discovery fails soft per leg, so the sweep reports `errors 0`.
-  # A manual run four minutes clear had all six legs succeed. :03 and :07 keep
-  # three minutes from lgtm-run's start on both sides.
+  # A manual run four minutes clear had all six legs succeed. :04 runs after
+  # lgtm-run's Tier 1 batch in ~98% of cycles (:03 would have landed within a
+  # minute of it about half the time); :08 runs two minutes AHEAD of the next
+  # lgtm-run. devbox's shepherd (*:7/10, +60s) searches 2 legs as the same
+  # user around :07-:08, so the :08 slot shares a minute with it: 8 searches,
+  # against lgtm-run's own 6 at once. Fallback if 403s show up in either unit
+  # (journalctl -u lgtm-shepherd -u lgtm-run | grep 'secondary rate limit',
+  # grouped by minute within the cycle): :04/:07.
   #
   # RandomizedDelaySec is gone and AccuracySec pinned, because jitter was the
   # cache leak's other half: the default 1-minute accuracy plus 60s of jitter
-  # stretched a 10-minute gap to as much as 12. devbox's shepherd (*:7/10,
-  # +60s) searches 2 legs as the same user around :07-:08; overlapping that
-  # minute is 8 searches against lgtm-run's own 6-at-once, so it is accepted
-  # rather than designed around. Do not reintroduce jitter, and do not move a
-  # slot within three minutes of :00 without re-measuring.
+  # stretched a 10-minute gap to as much as 12. Do not reintroduce jitter.
   systemd.timers.lgtm-shepherd = lib.mkIf enableLgtmShepherd {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = [ "*:03/10" "*:07/10" ];
+      OnCalendar = [ "*:04/10" "*:08/10" ];
       Persistent = false;
       AccuracySec = "1s";
     };
@@ -1880,7 +1886,7 @@ in
 
   # Daily at 10:17 America/New_York (the host's zone): inside working hours so
   # a page lands when someone can act, and off lgtm-run's :x0 and the
-  # shepherd's :x5 minutes. Persistent=true: unlike a shepherd sweep, a missed
+  # shepherd's :x4/:x8 minutes. Persistent=true: unlike a shepherd sweep, a missed
   # day is worth catching up -- the drift it would have found is still there.
   systemd.timers.lgtm-rollout-validate = lib.mkIf enableLgtmShepherd {
     wantedBy = [ "timers.target" ];
