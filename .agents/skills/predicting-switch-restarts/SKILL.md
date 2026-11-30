@@ -76,7 +76,7 @@ chose.
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default. goose's Anthropic route is goose → `:3457` cfp-shaper → `:3456` teamclaude. |
 | `teamclaude` | user | **stopped and started** (about 1 s) | no keep-old. Both goose (through cfp-shaper) and opencode reach Anthropic through it. |
 | `pigeon-daemon` | system | restarted | default |
-| `codex-lb`, `oc-tags-serve`, `tmux-main`, `tec-codex-bot*` | user | restarted | no keep-old |
+| `codex-lb`, `tmux-main`, `tec-codex-bot*` | user | restarted | no keep-old |
 
 goose-serve's dependency on cfp-shaper is `wants` + `after`, not `requires` or
 `bindsTo`, so stopping cfp-shaper does not stop goose. Neither switch stops goose

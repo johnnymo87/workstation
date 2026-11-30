@@ -311,7 +311,7 @@ Slugs must be unique per repo (a taken slug fails loudly). v1 requires repos wit
 ## Tagging the Session for Cost Reporting (`--tag`)
 
 `--tag <tag>` records what the session was launched to **do**, so `session-tags`
-(`session-tags top`, `session-tags report`, the chart) can attribute its list-price
+(`session-tags top`, `session-tags report`, Grafana) can attribute its list-price
 consumption to that work.
 
 ```bash

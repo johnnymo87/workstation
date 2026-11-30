@@ -5,10 +5,10 @@ description: Policy and commands for session-tags, which attributes opencode and
 
 # Tagging Sessions
 
-`session-tags` was called `oc-tags`; the old name still works, and its DB path and `oc-tags-serve` unit keep the old name.
+`session-tags` was called `oc-tags`; the old name still works, and its DB path keeps the old name.
 
 `session-tags` attributes each root session's list-price LLM spend to a tag, and
-`session-tags report` / `session-tags serve` chart it. The report is only as good as the
+`session-tags report` and Grafana chart it. The report is only as good as the
 tag vocabulary, and that vocabulary decays unless it is maintained. This skill
 is the policy; **the actual tag list — which names internal programs and ticket
 keys — is in `INTERNAL.md` beside this file**, fetched from Confluence at

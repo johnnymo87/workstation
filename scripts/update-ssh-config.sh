@@ -93,33 +93,6 @@ Host devbox-tunnel
     RemoteForward 3033 localhost:3033
     # gclpr clipboard (remote copy/paste to macOS)
     RemoteForward 2850 127.0.0.1:2850
-
-# Chart tunnel: reaches devbox's loopback 4710, where \`oc-tags serve\` runs.
-# Reached on the Mac at http://127.0.0.1:4711. The socket-activated
-# \`devbox-chart-tunnel\` LaunchAgent (users/dev/home.darwin.nix) owns that
-# port and runs \`ssh -W\` through THIS host block on demand. Since \`-W\`
-# implies ClearAllForwardings, the LocalForward below is ignored on that
-# path; it is what makes the manual \`ssh -N devbox-chart\` fallback still work.
-#
-# Deliberately NOT a forward on the always-on \`devbox-tunnel\` block above --
-# not because that block is remote-only (it already has LocalForward 4000 etc.),
-# but because :4711 has plausible local colliders: a muscle-memory
-# \`ssh -N devbox-chart\` or another local forward. That block runs under
-# ExitOnForwardFailure=yes, so a bind clash there would kill the whole tunnel,
-# taking gclpr (2850), chatgpt-relay (3033), and the development forwards with it.
-# A separate agent contains the blast radius to the chart.
-#
-# No ForwardAgent here: this host exists only to carry the forward, and
-# omitting it means an interactive \`ssh devbox-chart\` run while debugging does
-# not hand this Mac's SSH agent to a remote VM.
-Host devbox-chart
-    HostName $DEVBOX_IP
-    User dev
-    ServerAliveInterval 60
-    ServerAliveCountMax 3
-    ControlMaster no
-    ControlPath ~/.ssh/cm-devbox-chart-%r@%h:%p
-    LocalForward 4711 127.0.0.1:4710
 $DEVBOX_MARKER_END
 EOF
 
@@ -322,36 +295,13 @@ $IAP_PROXY
     HostKeyAlias $CLOUDBOX_IP
     RemoteForward 2222 127.0.0.1:22
 
-# Chart tunnel: reaches cloudbox's loopback 4710, where \`oc-tags serve\` runs.
-# No manual \`ssh -N\` is needed -- just open http://127.0.0.1:4710. The
-# socket-activated \`cloudbox-chart-tunnel\` LaunchAgent
-# (users/dev/home.darwin.nix) owns that port and runs \`ssh -W\` through THIS
-# host block on demand. Since \`-W\` implies ClearAllForwardings, the
-# LocalForward below is ignored on that path; it is what makes the manual
-# \`ssh -N cloudbox-chart\` fallback still work.
+# On-demand tunnel host for socket-activated forwards to cloudbox (used by
+# \`cloudbox-grafana-tunnel\` in users/dev/home.darwin.nix to reach cloudbox's
+# loopback :3000 via \`ssh -W\` at http://127.0.0.1:3001 on the Mac).
 #
-# Deliberately NOT a forward on the always-on \`cloudbox-tunnel\` block above --
-# not because that block is remote-only (it already has LocalForward 3334), but
-# because :4710 has plausible local colliders that 3334 does not: a
-# muscle-memory \`ssh -N cloudbox-chart\`, or an \`oc-tags serve\` running on this
-# Mac. That block runs under ExitOnForwardFailure=yes, so a bind clash there
-# kills the whole tunnel, taking gclpr (2850), chatgpt-relay (3033) and the
-# Jenkins :8443 forward with it -- the same reason LocalForward 1455 is owned
-# exclusively by devbox-tunnel (see the note above). A separate agent contains
-# the blast radius to the chart.
-#
-# No ForwardAgent here: this host exists only to carry the forward, and the
-# LaunchAgent's \`ssh -N\` opens no session channel to forward an agent over
-# anyway. Omitting it means an interactive \`ssh cloudbox-chart\` run while
-# debugging does not hand this Mac's SSH agent to a public-IP VM.
-#
-# This path pays the IAP ProxyCommand's startup (a gcloud process per
-# connection) on top of the ~0.5s the socket-activated \`ssh -W\` already costs,
-# because launchd spawns one ssh per accepted connection and each brings up its
-# own tunnel. Measured 2026-09-17, \`ssh ... true\` best of 3: direct 0.32s, IAP
-# 1.74s, so about +1.4s per connection. Accepted: the chart is opened by hand,
-# occasionally, and a chart that loads slower is better than one that stops
-# loading whenever the WARP egress rotates.
+# Kept separate from \`cloudbox-tunnel\` so its ControlMaster is never coupled
+# to the always-on tunnel (gclpr, chatgpt-relay, Jenkins). No ForwardAgent:
+# this host exists only to carry \`ssh -W\` forwards.
 Host cloudbox-chart
     HostName $CLOUDBOX_IP
     User dev
@@ -359,33 +309,12 @@ Host cloudbox-chart
     ServerAliveCountMax 3
 $IAP_PROXY
     HostKeyAlias $CLOUDBOX_IP
-    # RIDE THE TUNNEL'S CONNECTION; NEVER CREATE ONE.
-    #
-    # Socket activation spawns one ssh -W per accepted connection. That was
-    # cheap when each was a 0.32s TCP connect, but each now starts a gcloud
-    # process for the IAP tunnel, and a browser opens several connections at
-    # once. Measured: six concurrent ones ALL failed at the agent's 10s timeout
-    # with "timed out during banner exchange", where one alone took 3s. The
-    # chart was simply broken by the IAP cutover.
-    #
-    # ControlMaster=no is load-bearing and is NOT the same as omitting it: it
-    # still REUSES the socket at ControlPath, it only refuses to CREATE one.
-    # Creating one here is what must be avoided -- under inetd this process's
-    # stdio IS the browser's socket, and a ControlPersist master forked from it
-    # inherits that socket and wedges the very request that started it. Measured
-    # exactly that: cold, the page hung and returned nothing; with a master
-    # already up, six parallel requests all returned 200 in under 1.2s.
-    #
-    # The master is created and owned by the chart's OWN launchd agent, on a
-    # dedicated path. Deliberately NOT shared with the cloudbox-tunnel
-    # connection: making that connection the master coupled the chart to the
-    # thing the whole machine depends on, and ControlMaster=auto there made the
-    # tunnel ATTACH to whatever stale master already existed rather than become
-    # one -- so killing an unrelated leftover took the tunnel's multiplexing
-    # with it. The chart is not worth that blast radius.
+    # ControlMaster=no is load-bearing: it REUSES the socket at ControlPath
+    # created out-of-band by \`cloudboxChartForward\`, and refuses to create one
+    # from inside the inetd \`ssh -W\` process (which would inherit the browser's
+    # socket and wedge cold page loads).
     ControlMaster no
     ControlPath ~/.ssh/cm-chart-%r@%h:%p
-    LocalForward 4710 127.0.0.1:4710
 $CLOUDBOX_MARKER_END
 EOF
 

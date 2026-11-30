@@ -2142,8 +2142,8 @@
 
         # The count is PINNED, following checks.oc-cost-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 317 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 317 tests'. If you added or removed" >&2
+        grep -q '^Ran 236 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 236 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -3357,11 +3357,11 @@
           "no KeepAlive" = agent != null && (config.KeepAlive or null) == null;
           "script contains host=cloudbox-chart" = lib.hasInfix "host=cloudbox-chart" script;
           "script contains -W 127.0.0.1:3000 \"$host\"" = lib.hasInfix ''-W 127.0.0.1:3000 "$host"'' script;
-          # Both agents share the cloudbox-chart master; creation must be
-          # serialized or a losing racer leaks a daemonized ssh + gcloud.
+          # Creation of the cloudbox-chart master must be serialized or a losing
+          # racer leaks a daemonized ssh + gcloud.
           "script serializes master creation" = lib.hasInfix ''mkdir "$lock"'' script;
-          "chart agent uses the same locked script" =
-            lib.hasInfix ''mkdir "$lock"'' (lib.concatStringsSep "\n" (hm.launchd.agents.cloudbox-chart-tunnel.config.ProgramArguments or [ ]));
+          "cloudbox-chart-tunnel retired" = !(hm.launchd.agents ? cloudbox-chart-tunnel);
+          "devbox-chart-tunnel retired" = !(hm.launchd.agents ? devbox-chart-tunnel);
         };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
