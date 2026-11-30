@@ -321,16 +321,14 @@ lib.mkIf isCloudbox {
   # For operator-initiated remote repairs: usually `home-switch` (no root on the
   # Mac), rarely darwin-rebuild (needs that toggle). See the
   # remote-workstation-cutover skill.
-  programs.ssh.matchBlocks.mac = {
-    hostname = "127.0.0.1";
-    port = 2222;
-    user = "jonathan.mohrbacher";
-    identityFile = "~/.ssh/id_mac";
-    identitiesOnly = true;
-    extraOptions = {
-      StrictHostKeyChecking = "accept-new";
-      UserKnownHostsFile = "~/.ssh/known_hosts_mac";
-    };
+  programs.ssh.settings.mac = {
+    HostName = "127.0.0.1";
+    Port = 2222;
+    User = "jonathan.mohrbacher";
+    IdentityFile = "~/.ssh/id_mac";
+    IdentitiesOnly = true;
+    StrictHostKeyChecking = "accept-new";
+    UserKnownHostsFile = "~/.ssh/known_hosts_mac";
   };
 
   # Constrain vitest worker count — default uses all cores, which starves

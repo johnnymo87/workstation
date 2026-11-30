@@ -1506,7 +1506,7 @@ Check:
 
   # Tailscale: outbound only, so devbox can reach gamebox (a physical PC that
   # moves between networks). gamebox is addressed by its stable tailnet IP
-  # (programs.ssh.matchBlocks.gamebox in home.devbox.nix), so MagicDNS is not
+  # (programs.ssh.settings.gamebox in home.devbox.nix), so MagicDNS is not
   # accepted and devbox's resolver is left alone.
   #
   # Inbound is blocked by --shields-up, NOT by nixos-fw: tailscaled installs
