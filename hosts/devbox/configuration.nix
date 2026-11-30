@@ -973,8 +973,8 @@ in
   # 5 of 6 discovery legs returning 403 secondary rate limit, silently. Cloudbox
   # runs lgtm-run at :00 and, since lgtm-0q1b.48, its shepherd at :04 and :08
   # with no jitter, so this :07-:08 window shares the :08 minute with it (8
-  # searches; accepted there, see the cloudbox timer). Moving this to *:5/10
-  # with no jitter would clear both. Do not raise the jitter past ~2 minutes
+  # searches; accepted there, see the cloudbox timer). Moving this to *:6/10
+  # with no jitter would put it two minutes from both cloudbox slots. Do not raise the jitter past ~2 minutes
   # without re-checking.
   #
   # Persistent=false: a missed sweep is worthless, the next one re-derives
