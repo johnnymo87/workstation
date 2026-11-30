@@ -21,23 +21,10 @@ opencode and goose discover them.
 
 ## Skills
 
-Both harnesses discover skills on their own (opencode lists them in the
-`available_skills` block of the system prompt; goose through its `skills`
-extension). The table below is a quick
-reference for humans reading this file directly, grouped by purpose. **Scope**
-is the deployment target: `cross` = all machines (devbox, cloudbox, macOS),
-`work-only` = macOS + cloudbox, `repo-only` = file present in the
-repo but not deployed to any machine yet.
-
-### Swarm Coordination
-
-| Skill | Scope | Purpose |
-|-------|-------|---------|
-| [opencode-launch](skills/opencode-launch/SKILL.md) | cross | Spawn a headless opencode session in a given dir with an initial prompt. The basic primitive for swarm spin-up. Also covers `oc-mcp-enable`, which grants an MCP server (slack, atlassian, …) to an ALREADY-RUNNING session — no relaunch, no lost context. |
-| [swarm-messaging](skills/swarm-messaging/SKILL.md) | cross | **Message economy first** (fewer messages, not shorter; no acks; batch and hold; never restate a swarm message to a human who can see it), stall-watch's program coordinators (they carry the human's quoted asks between programs) and why a swarm should not route through a session of its own (it doubles message count; use a durable artifact and direct worker-to-human reporting), the relay hazards that remain (retract your own relays, don't propose from a stale board, silence reads as endorsement), then the protocol: `swarm_send`/`swarm_read`/`swarm_list` (and `swarm_launch` for a fresh session on another machine), the `<swarm_message>` envelope, kinds, priority, threading, replay. |
-| [scheduling-wakes](skills/scheduling-wakes/SKILL.md) | cross | Waking yourself at a future time with `swarm_schedule`/`swarm_scheduled`. Durable across the nightly reset. Payload rules, what `delivered_late_ms` doesn't measure, the silent pruned-worktree failure, why a trigger on the dependent does not cover the dependency, and cancel-and-reschedule (inverting a retracted claim, not deleting it). Also when to register a checkable wait (another PR merging, a Slack or Jira reply, a PR not yet opened, a date) with `agent-wait add` on cloudbox instead. |
-| [finding-program-coordinators](skills/finding-program-coordinators/SKILL.md) | cross | Who is program/tag X's coordinator, and what id to `swarm_send` to: stall-watch's per-program goose coordinators (`gse_` ids), the read-only lookup (this machine's registry, and other machines' coordinators through pigeon's relay), why bead notes and `session-tags` can't answer it, and the fact that a message wakes a coordinator at once, with its answer posted in the human's chat. |
-| [swarm-shaped-work](skills/swarm-shaped-work/SKILL.md) | cross | When to swarm vs. iterate sequentially. Flat worker topology with shared state in a plan file. Spin-up sequence (write the plan → `opencode-launch` × N → one roster broadcast → kick off). |
+Both harnesses discover skills natively (opencode via `available_skills` in the
+system prompt; goose via its `skills` extension) from `~/.agents/skills/`. The
+canonical list and deployment scope (`cross` vs `work-only`) live in
+`users/dev/opencode-skills.nix` — no hand-maintained duplicate table here.
 
 **Ending a turn with something owed to the future?** You cannot remember to do
 it — when the turn ends, nothing runs until someone prompts you. Schedule a
@@ -47,46 +34,6 @@ The payload must stand alone, because the session that receives it may have
 compacted away why it was scheduled. If you are waiting on something checkable
 (another PR merging, a reply in a Slack thread), on cloudbox register it with
 `agent-wait add` instead of polling with wakes. See `scheduling-wakes`.
-
-### Session Workflow
-
-| Skill | Scope | Purpose |
-|-------|-------|---------|
-| [adding-opencode-skills](skills/adding-opencode-skills/SKILL.md) | cross | Add, edit, or move an OpenCode skill; debug why a newly-added skill is not picked up. |
-| [attributing-causes](skills/attributing-causes/SKILL.md) | cross | Treat a memorable event (deploy, nightly job, restart) as a suspect, not evidence. The "could X even reach that state?" test, re-measuring inherited counts before destructive action, and interrogating the instrument itself — what entity it measures, snapshot-vs-series, and the correct-instrument-aimed-wrong failure that fails no check on its own output. |
-| [preparing-for-compaction](skills/preparing-for-compaction/SKILL.md) | cross | Persist durable context before compaction so work survives. Beads + plan files + resumption prompt, then `self_compact_and_resume` (opencode and goose). |
-| [searching-sessions](skills/searching-sessions/SKILL.md) | cross | `oc-search` patterns for grepping past session transcripts (PRs, Jira tickets, commands, payloads). |
-| [tagging-sessions](skills/tagging-sessions/SKILL.md) | cross | `session-tags` spend attribution: tags name programs of work (not worktrees, systems, or ticket keys), one tag per tracker epic, don't guess a tag, snapshot before bulk retag, spend is a coverage detector not a ranking. The org tag list is in its Confluence-fetched `INTERNAL.md` (work hosts). |
-| [beads](skills/beads/SKILL.md) | cross | Activate `bd` issue tracking when work spans multiple sessions or has complex dependencies. |
-| [migrating-beads-schema](skills/migrating-beads-schema/SKILL.md) | cross | Resolve a bd cross-clone schema-migration block (#4259): single-migrator discipline, DoltHub-vs-git split-remote trap, adopt-vs-migrate, embedded-clone graft fallback, 0037 stripped-UUID-default repair (Error 1105), fresh-clone verification. |
-| [reviewing-github-prs](skills/reviewing-github-prs/SKILL.md) | cross | Choosing the right response shape (threaded inline reply vs fresh review vs top-level issue comment) when posting on a PR, plus the `gh` CLI mechanics for each. |
-| [reviving-worktree-orphaned-sessions](skills/reviving-worktree-orphaned-sessions/SKILL.md) | cross | A session whose working directory was deleted is first half-alive (it still answers a human, but pigeon refuses swarm sends to it and lgtm-shepherd routes its PR alerts to the human as `worktree-gone`), then probably a zombie after the next serve restart (empty turns, `realPath ENOENT` in the serve log). Recreating the *same* path does not heal it; the fix is a new path plus a `session.directory` update, then waiting out pigeon's 5-minute directory cache. Also: check before pruning a worktree. |
-
-### External Services
-
-| Skill | Scope | Purpose |
-|-------|-------|---------|
-| [ask-question](skills/ask-question/SKILL.md) | cross | Draft a technical research question and send to ChatGPT for investigation. |
-| [using-chatgpt-relay](skills/using-chatgpt-relay/SKILL.md) | cross | Send ChatGPT queries from macOS or any remote NixOS host (devbox or cloudbox) via the `ask-question` CLI. Setup + troubleshooting for the chatgpt-relay. |
-| [using-gws](skills/using-gws/SKILL.md) | cross | Google Workspace APIs (Gmail, Drive, Docs, Sheets, Calendar) via the `gws` CLI. Account switching, available services, common commands. |
-| [using-atlassian](skills/using-atlassian/SKILL.md) | work-only | Read/write Jira tickets, fetch Confluence pages, JQL search, comments, attachment downloads. |
-| [reading-jsm-portal-requests](skills/reading-jsm-portal-requests/SKILL.md) | work-only | Read a service-desk request the human raised through a customer portal (the MCP, REST and nvim answer 404): public replies oldest first, status, attachments, via the servicedesk customer API; `agent-wait --jira` watches it. Also raises a request or posts a public reply, only when the human asked (dry run unless `--send`). |
-| [formatting-slack-messages](skills/formatting-slack-messages/SKILL.md) | cross | Composing a Slack post — the MCP sends under the human's own name, so disclose authorship, get the first draft approved, reply in-thread, and link everything a reader cannot otherwise open. Plus mrkdwn dialect quirks (single-asterisk bold, underscore italic, no headers, angle-bracket links) and attaching files by `file_path` from the staging dir, never base64 through the context window. |
-| [slack-mcp-setup](skills/slack-mcp-setup/SKILL.md) | work-only | Set up the Slack MCP server with an `xoxp` User OAuth token. macOS Keychain or cloudbox sops. Per-tool env gates and the `file_path` upload allowlist. |
-| [pagerduty-mcp-setup](skills/pagerduty-mcp-setup/SKILL.md) | work-only | Set up the PagerDuty MCP server with a User API token. macOS Keychain or cloudbox sops. |
-| [rollbar-mcp-setup](skills/rollbar-mcp-setup/SKILL.md) | work-only | Set up Rollbar's official MCP server (project access token) for error triage. macOS Keychain or cloudbox sops. Pairs with pagerduty-mcp-setup for the paged-about-Rollbar flow. |
-| [figma-mcp-setup](skills/figma-mcp-setup/SKILL.md) | work-only | Read Figma designs (layout, copy, rendered frames) via the read-only Framelink MCP and a `file_content:read` PAT. macOS Keychain or cloudbox sops. Why not Figma's official MCP (OpenCode is refused), the View-seat quota of about 20 reads a month, and 90-day rotation. |
-
-### Platform Tooling
-
-| Skill | Scope | Purpose |
-|-------|-------|---------|
-| [working-with-kubernetes](skills/working-with-kubernetes/SKILL.md) | work-only | Running commands in company pods: the internal `ba` CLI estate, the Azure AKS estate, and generic `kubectl` (pod interaction, file transfer, distroless debugging, kubeconfig), and how read-only DB queries connect (read-only role, port 5432, transaction-scoped read-only mode, never a session SET through the pooler). Which CLI/kubeconfig/namespace a given repo uses is in the skill's Confluence-fetched `INTERNAL.md` — check it before concluding a pod is unreachable. |
-| [using-gcloud-bq-cli](skills/using-gcloud-bq-cli/SKILL.md) | work-only | Gotchas for `gcloud` and `bq`: service-account auth, IAM permission checks, BigQuery access errors. |
-| [using-buildbuddy](skills/using-buildbuddy/SKILL.md) | work-only | Fetch raw, untruncated test logs from a BuildBuddy invocation by URL/ID via the `bb-test-log` helper or the enterprise API directly. |
-| [reading-jenkins-builds](skills/reading-jenkins-builds/SKILL.md) | work-only | Explain a pending/failed/stuck `continuous-integration/jenkins/*` check from the Jenkins side: eight-call recipe (`curl -g`, `wfapi`, node/queue state), failure signatures that separate controller trouble (disk full, `StreamException`, dropped runs) from real PR failures, and the tunnel-refused-means-retry rule. Hostname, job folders, token scope and contacts are in its Confluence-fetched `INTERNAL.md`. |
-| [shepherding-pull-requests](skills/shepherding-pull-requests/SKILL.md) | cross | The whole arc of a PR you authored: pre-PR checks (including a **default, unasked adversarial review of the diff** with a mechanical skip rule — and a standing ban on narrating that review to the user), title/description, and the monitoring loop until it lands. PR creation is not a terminal state — load this skill *before* `gh pr create` and again the moment it returns, not only once something looks wrong. Replying and resolving every inline thread, and re-requesting a non-approving **human** reviewer, are standing defaults nobody should have to ask for — but never re-request or trigger-comment an automated reviewer, and never `gh pr merge`. Also covers the stalled-but-healthy trap (green, fully answered, nobody pending) and the fact that `lgtm-shepherd` wakes **this session** for `needs_reply`/`ci_red`/`conflicted`/`base_merged` rather than only notifying the human. |
-| [cleaning-disk](skills/cleaning-disk/SKILL.md) | work-only | Reclaim disk on devbox/macOS: Nix store/generations, Python caches, app caches, project bloat. |
 
 ## Superpowers Overrides
 
@@ -397,143 +344,30 @@ build`.** To force the old behaviour for one command, pass
 
 ## Backgrounding Long-Running Processes
 
-A bare `nohup ... &` can die when the parent shell is interrupted. To detach a
-process from the **shell session** (so Ctrl+C / shell exit doesn't kill it),
-use:
+To detach from the shell session (Ctrl+C / shell exit):
 
 ```bash
 setsid nohup <command> < /dev/null > /tmp/log 2>&1 & disown
 ```
 
-Then verify the process is alive (`ps -p <pid>` or check for its expected
-side effect like a listening socket).
+**This does NOT survive `systemctl restart` of the unit you're in.** `setsid`/`nohup` do not escape the systemd cgroup (`KillMode=control-group`), and tool shells run inside `opencode-serve@<port>.service` or `goose-serve.service` (exception: opencode on cloudbox scopes each bash call; check `cat /proc/self/cgroup`).
 
-### This does NOT survive `systemctl restart` of the unit you're in
-
-`setsid` and `nohup` escape the controlling terminal and the process session.
-They do **not** escape the systemd unit's **cgroup**. `systemctl restart` (and
-`stop`) kills the entire control group, so a `setsid nohup` child started from
-inside a unit dies with it.
-
-This matters constantly here, because an agent's tool shell runs inside the
-agent's serve unit: an opencode bash call inside `opencode-serve@<port>.service`,
-a goose tool shell inside the system unit `goose-serve.service`. Anything that
-restarts that unit — the nightly reset restarts both — kills your "detached"
-job mid-flight. (opencode on cloudbox is an exception: each bash call gets its
-own scope; see `~/.config/opencode/AGENTS.opencode.md`.)
-
-Check with `cat /proc/self/cgroup` rather than assuming which case you are in.
-
-**Verified on cloudbox 2026-08-01** with a throwaway user unit: three children
-were started from inside the unit's cgroup, then the unit was restarted.
-
-| Launch pattern | Child's cgroup | Survived `systemctl restart`? |
-|---|---|---|
-| `setsid nohup ... & disown` | *same* `…/cgroup-escape-parent.service` | **No — killed** |
-| `systemd-run --user --scope --collect -- ...` | fresh `…/run-pNNN.scope` | Yes |
-| `systemd-run --user --unit=NAME --no-block -- ...` | own `…/NAME.service` | Yes |
-
-**Real incident that motivated this (bead workstation-4qvx):** a pool restart
-staged as `setsid nohup bash -c '...' & disown` from a session on serve `:4098`
-restarted 4096, 4097, 4098 — then died at 4098 and never reached 4099.
-
-### Correct pattern: escape the cgroup, then detach
+To outlive a restart of your own unit (e.g. nightly reset), escape the cgroup with `systemd-run --user` and **always cap memory** (uncapped jobs land in `app.slice` and can freeze the host; a job killed at `MemoryMax` leaves a log that stops mid-way and `journalctl --user -u my-job-…` says "killed by the OOM killer" — raise the cap or shrink the job rather than retrying unchanged):
 
 ```bash
-# Fire-and-forget job that must outlive a restart of your own unit.
-# NOTE: transient units get a minimal PATH, and opencode bash calls have no
-# XDG_RUNTIME_DIR -- pass both explicitly or the run fails with either
-# "Failed to connect to user scope bus" or exit 127 "bash: No such file".
-# --collect + a unique name: without them a finished-failed or still-running
-# job holds the name and the NEXT invocation dies with "unit already exists",
-# in exactly the fire-and-forget context where nobody is watching.
-# -p MemoryMax: size this to the job (-p MemorySwapMax=0 prevents swap thrash).
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 systemd-run --user --unit="my-job-$$" --no-block --collect \
   -p MemoryMax=8G -p MemorySwapMax=0 \
+  --expand-environment=no \
   --setenv=PATH="$PATH" \
   bash -c '<command> >> /tmp/my-job.log 2>&1'
 ```
 
-An uncapped `--user` unit lands in `app.slice`, whose only limit is the whole
-user slice. On 2026-10-11 one runaway test job froze devbox for 12 h that way.
-Cap every background job. A job killed at its cap leaves only a log that stops
-mid-way (`--collect` removes the unit); `journalctl --user -u my-job-…` says
-"killed by the OOM killer". Raise the cap or shrink the job; don't retry it
-unchanged.
-
-If you reuse a fixed unit name deliberately (so you can find it in the journal),
-clear the old one first — and note that `reset-failed` only releases a name held
-by a *failed* unit; one that is still running needs `stop`:
-
-```bash
-systemctl --user stop my-job 2>/dev/null
-systemctl --user reset-failed my-job 2>/dev/null
-```
-
-Use `--scope` instead when you need the job to inherit your stdio and run
-synchronously; use `--unit=... --no-block` for fire-and-forget with journal
-capture (`journalctl --user -u my-job`).
-
-`systemd-run` can fail even when systemd is healthy — most often when
-`XDG_RUNTIME_DIR` (`/run/user/$UID`) is **full**, which surfaces as the
-misleading "Failed to start transient scope unit: ... not found". Probe with a
-throwaway (`systemd-run --user --scope --collect --quiet -- true`) before
-committing to it, and degrade rather than hard-exit.
-`pkgs/reset-workspace/default.nix` implements exactly this (it restarts the
-serve pool it may itself be running inside); copy its shape rather than
-reinventing it.
-
-Two `systemd-run` traps, both found the hard way in `workstation-yt0p`, and both
-of which fail **silently** rather than loudly:
-
-- **systemd EXPANDS the command you hand it.** `$$` collapses to a single `$`,
-  and `${VAR}` is substituted or errors, before your shell ever sees it:
-
-  ```bash
-  $ systemd-run --user --scope -q -- printf '%s\n' 'both=$$ and ${FOO}'
-  both=$ and                 # <- silently corrupted
-  $ systemd-run --user --scope -q --expand-environment=no -- printf '%s\n' 'both=$$ and ${FOO}'
-  both=$$ and ${FOO}         # <- correct
-  ```
-
-  Pass **`--expand-environment=no`** whenever the payload is not yours to mangle.
-  This had been quietly corrupting bazel arguments for as long as the bazel shim
-  had shipped, and was found by review rather than by any symptom.
-
-- **The auto unit name is PID-derived, so nested scopes collide.** `--scope`
-  execs the payload *in place*, and `bash -c` exec-optimizes a final simple
-  command, so a `systemd-run` running inside another scope can inherit the very
-  PID that named the outer scope and die with `Unit run-pNNN.scope was already
-  loaded or has a fragment file`. If anything you launch might itself re-scope
-  (bazel does, via its shim), give the OUTER scope an explicit non-PID-derived
-  name: `--unit=myjob-$RANDOM`.
-
-**Never inline multi-line prose into a double-quoted shell argument.** Write it to
-a file and pass `"$(cat /path/to/file)"`. Command substitution of a file's
-*content* does not re-evaluate that content, so backticks and `$(...)` inside the
-file are inert — but backticks typed directly inside `"..."` are **executed**.
-
-This is not hypothetical: a `bd note` whose prose contained
-`` `nix run home-manager -- switch --flake .#cloudbox` `` as an *example of a
-command not to run* caused bash to run it. The sentence explaining the caution
-performed the thing it was cautioning against, and the activation log was
-substituted into the note in place of the text. It happened to be harmless
-(a Home Manager switch only repoints a symlink; running processes keep the store
-path they already exec'd, verified `NRestarts=0` on all four serves) — but the
-same bug with a destructive command in the backticks, on a host whose sqlite DB
-has ~15 concurrent writers, would not have been.
-
-Prose that merely *mentions* a dangerous command is not safe just because it is
-"only documentation".
-
-One `pkill` footgun, hit twice while verifying the above: `pkill -f <pattern>`
-matches **your own** command line, so `pkill -f 'job scope'` issued from a shell
-whose argv contains that string kills the shell — and the surrounding command
-chain silently stops mid-way, which looks exactly like a hang. Prefer
-`kill <pid>` on PIDs you captured, or bracket the pattern (`'[j]ob scope'`).
-
-Two caveats on the table above. It assumes the default
-`KillMode=control-group`; a unit with `KillMode=process` does not sweep its
-cgroup on restart. And `systemd-run --user` needs dev's user manager to exist
-(lingering) — the throwaway probe catches its absence either way.
+- Pass `XDG_RUNTIME_DIR` and `--setenv=PATH="$PATH"` explicitly (omitting them fails with "Failed to connect to user scope bus" or exit 127 "bash: No such file").
+- Use `--unit=... --no-block --collect` for fire-and-forget with journal capture (`journalctl --user -u my-job-…`); use `--scope` to run synchronously inheriting stdio. If reusing a fixed unit name, clear it first with `systemctl --user stop <name> 2>/dev/null; systemctl --user reset-failed <name> 2>/dev/null`.
+- **Two silent `systemd-run` traps:**
+  - Always pass `--expand-environment=no` whenever the payload is not yours to mangle — otherwise systemd silently collapses `$$` to `$` and expands `${VAR}` before your shell sees it.
+  - Auto-named `--scope` units use PID (`run-pNNN.scope`), so a nested `systemd-run` (e.g. via the bazel shim) can inherit the outer PID and fail with `Unit run-pNNN.scope was already loaded`. Give the outer scope an explicit non-PID name (`--unit=myjob-$RANDOM`).
+- Probe before committing (`systemd-run --user --scope --collect --quiet -- true`) and degrade if it fails (the misleading "Failed to start transient scope unit: ... not found" usually means `/run/user/$UID` is full, or lingering is off; see `pkgs/reset-workspace/default.nix`).
+- **Never inline multi-line prose into a double-quoted shell argument** — write it to a file and pass `"$(cat /path/to/file)"`. Backticks and `$(...)` inside `"..."` execute even when they only *mention* a command in prose; file contents substituted via `"$(cat ...)"` are inert.
+- **`pkill -f <pattern>` matches your own command line** and kills your shell mid-chain. Prefer `kill <pid>` on captured PIDs, or bracket the first character (`'[j]ob scope'`).

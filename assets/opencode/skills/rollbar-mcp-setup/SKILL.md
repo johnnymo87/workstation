@@ -100,44 +100,9 @@ jq '{type:.mcp.rollbar.type, command:.mcp.rollbar.command, enabled:.mcp.rollbar.
 
 ## Using Rollbar
 
-> **WARNING — Gemini incompatibility.** Like the PagerDuty MCP, these tools
-> expose optional/union parameters that Vertex **Gemini** function-calling
-> rejects (`schema didn't specify the schema type field`). cloudbox **and macOS
-> both default to Gemini**, so flipping `enabled: true` in the *shared*
-> `~/.config/opencode/opencode.json` breaks every concurrent Gemini-routed
-> session. Claude models are fine. **Don't globally enable on a Gemini-default
-> host** — use a per-session launch instead.
+Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose; `opencode-launch --mcp rollbar` or `oc-mcp-enable` in opencode). Pair with `pagerduty` for the paged-about-Rollbar triage flow.
 
-### Recommended: per-session on a Claude model
-
-`opencode-launch --mcp` connects the server for one launched session only; pair
-it with a Claude model. Global config stays `enabled: false` (Gemini-safe):
-
-```bash
-opencode-launch --mcp rollbar --mcp pagerduty \
-  --model google-vertex-anthropic/claude-opus-5-5 \
-  ~/projects/<dir> "diagnose Rollbar item #<counter> for PD incident <id>"
-```
-
-> The `google-vertex-anthropic/` provider prefix is stable on cloudbox + macOS,
-> but the Claude version suffix **drifts over time** — `claude-opus-5-5` is just
-> the current example (2026-09). Use whatever Claude model your interactive
-> sessions use (model picker, or `grep claude users/dev/opencode-config.nix`).
-> Any `claude-*` id works; the point is "not Gemini."
-
-### Global enable (only on an all-Claude host, or if no Gemini session is running)
-
-Flip on, restart OpenCode, **disable when done**:
-
-```bash
-(umask 0077; jq '.mcp.rollbar.enabled = true' ~/.config/opencode/opencode.json > /tmp/oc.json) && mv /tmp/oc.json ~/.config/opencode/opencode.json
-# ...use it, then revert:
-(umask 0077; jq '.mcp.rollbar.enabled = false' ~/.config/opencode/opencode.json > /tmp/oc.json) && mv /tmp/oc.json ~/.config/opencode/opencode.json
-```
-
-OpenCode reads config at startup. Quit and restart OpenCode after changing MCP
-enablement or after applying new secrets. A `home-manager switch` also resets
-`enabled` to false by design.
+> **Gemini incompatibility:** Like PagerDuty, Rollbar MCP tools expose optional/union parameters that Vertex Gemini function-calling rejects (`schema didn't specify the schema type field`). Enable only on a Claude-backed session (default on work hosts; don't pass a Gemini `--model`), and do not flip `.mcp.rollbar.enabled = true` globally in `~/.config/opencode/opencode.json`.
 
 ## Tools
 
