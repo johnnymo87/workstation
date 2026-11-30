@@ -10,8 +10,9 @@
 #
 # Spec: eternal-machinery docs/plans/2026-10-07-ci-self-hosted-plan.md, "PR-2".
 # Beads: eternal-machinery-0oycj (epic), -0oycj.4 (this module).
-# Fallback runbook (stop routing here): eternal-machinery
-# docs/runbooks/ci-self-hosted.md -- set the repo variable FORCE_HOSTED=true.
+# Runbook: eternal-machinery docs/runbooks/ci-self-hosted.md. There is no hosted
+# fallback (Jonathan, 2026-11-27: "no GitHub hosted runners, either gamebox or
+# devbox"): every CI job, the required check included, needs one of these runners.
 #
 # WHY CONTAINERS. The CI suites start their own Postgres on 127.0.0.1:5434,
 # which is exactly where devbox's live eternal-machinery stack listens. Each
