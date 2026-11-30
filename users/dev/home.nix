@@ -21,6 +21,7 @@
     ./hm-atomic-profile.nix
     ./opencode-llm-audit.nix
     ./home.darwin.nix
+    ./beads-sync.nix
     ./codex-lb.nix
     ./oc-tags-serve.nix
     ./agents-instructions.nix
