@@ -92,7 +92,7 @@ The serves and lgtm-shepherd read the new value straight away. The session's sub
 
 **Pigeon caches each session's directory for up to 5 minutes** (`ttlMs` in pigeon's `packages/daemon/src/routing/directory-resolver.ts`). Until the cached entry expires, swarm sends keep failing with the *old* path in the error. A send is retried after 1 s, 2 s, 5 s, 15 s, then every 60 s, 10 attempts in all (about 6.5 minutes). That only just outlasts the cache, so wait 5 minutes before probing, or resend if the probe shows up as `failed (max attempts)`.
 
-Probe with one swarm message asking for `pwd` and `git log --oneline -1` *without* a workdir override. The reply, arriving via the swarm, proves both that the path resolves and that automated delivery works again. The next shepherd sweep (every 10 min) should then log `dir_exists=yes would_route=yes` for its PRs.
+Probe with one swarm message asking for `pwd` and `git log --oneline -1` *without* a workdir override. The reply, arriving via the swarm, proves both that the path resolves and that automated delivery works again. The next shepherd sweep (every 4-6 min) should then log `dir_exists=yes would_route=yes` for its PRs.
 
 **Do not delete the new path afterwards.** It is the session's cwd now.
 

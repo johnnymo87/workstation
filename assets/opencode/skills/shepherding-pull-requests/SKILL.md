@@ -18,8 +18,8 @@ description: Covers a pull request you author from pre-PR checks to merge -- tit
 > reply in a Slack thread, a date) is yours to register, with `agent-wait add` rather than a timed
 > wake: see `scheduling-wakes`.
 >
-> **What watches instead:** `lgtm-shepherd`, a systemd timer that sweeps open PRs every **10
-> minutes**. It costs nothing when nothing is happening. **It wakes THIS SESSION, not only the
+> **What watches instead:** `lgtm-shepherd`, a systemd timer that sweeps open PRs every **4-6
+> minutes** (cloudbox). It costs nothing when nothing is happening. **It wakes THIS SESSION, not only the
 > human**, depending on the signal:
 >
 > | Signal | Where it goes |
