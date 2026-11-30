@@ -4176,6 +4176,112 @@ class TestEmptyModelAndAgentActivity(unittest.TestCase):
             self.assertEqual(inc_conc, full_conc)
             self.assertEqual(inc_act, full_act)
 
+    def test_compute_pr_ci_wait_merges_cycles_and_counts_failures(self):
+        pr_node = {
+            "repository": {"nameWithOwner": "owner/repo-a"},
+            "number": 42,
+            "title": "Test PR",
+            "state": "MERGED",
+            "createdAt": "2026-11-24T12:00:00Z",
+            "mergedAt": "2026-11-24T13:00:00Z",
+            "updatedAt": "2026-11-24T13:00:00Z",
+            "commits": {
+                "nodes": [
+                    {
+                        "commit": {
+                            "oid": "aaa",
+                            "committedDate": "2026-11-24T11:59:00Z",
+                            "statusCheckRollup": {
+                                "contexts": {
+                                    "nodes": [
+                                        # Cycle 1: two overlapping CheckRuns -> [12:00:00, 12:10:00] (600s)
+                                        {"__typename": "CheckRun", "name": "test", "conclusion": "FAILURE", "startedAt": "2026-11-24T12:00:00Z", "completedAt": "2026-11-24T12:08:00Z"},
+                                        {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "startedAt": "2026-11-24T12:02:00Z", "completedAt": "2026-11-24T12:10:00Z"},
+                                        # Neutral check ignored
+                                        {"__typename": "CheckRun", "name": "skip", "conclusion": "NEUTRAL", "startedAt": "2026-11-24T12:00:00Z", "completedAt": "2026-11-24T12:30:00Z"},
+                                    ]
+                                }
+                            },
+                        }
+                    },
+                    {
+                        "commit": {
+                            "oid": "bbb",
+                            "committedDate": "2026-11-24T12:30:00Z",
+                            "statusCheckRollup": {
+                                "contexts": {
+                                    "nodes": [
+                                        # Cycle 2 (>5m later): StatusContext only -> [12:30:00, 12:35:00] (300s)
+                                        {"__typename": "StatusContext", "context": "ci/jenkins", "state": "SUCCESS", "createdAt": "2026-11-24T12:35:00Z"},
+                                    ]
+                                }
+                            },
+                        }
+                    },
+                ]
+            },
+        }
+        rec = llm_ledger.compute_pr_ci_wait(pr_node)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec["repo"], "owner/repo-a")
+        self.assertEqual(rec["pr_number"], 42)
+        self.assertAlmostEqual(rec["ci_wait_s"], 900.0, places=2)
+        self.assertEqual(rec["ci_cycles"], 2)
+        self.assertEqual(rec["failed_checks"], 1)
+
+    def test_sync_ci_wait_backfill_and_incremental(self):
+        queries_seen: list[str] = []
+
+        def fake_gql(query: str, variables: dict):
+            if "viewer" in query:
+                return {"viewer": {"login": "tester"}}
+            queries_seen.append(variables["q"])
+            if len(queries_seen) == 1:
+                return {
+                    "search": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [{
+                            "repository": {"nameWithOwner": "owner/repo-a"},
+                            "number": 7,
+                            "title": "Demo",
+                            "state": "MERGED",
+                            "createdAt": "2026-11-24T12:00:00Z",
+                            "mergedAt": "2026-11-24T12:20:00Z",
+                            "updatedAt": "2026-11-24T12:20:00Z",
+                            "commits": {"nodes": [{
+                                "commit": {
+                                    "oid": "111",
+                                    "committedDate": "2026-11-24T12:00:00Z",
+                                    "statusCheckRollup": {"contexts": {"nodes": [
+                                        {"__typename": "CheckRun", "name": "ci", "conclusion": "SUCCESS",
+                                         "startedAt": "2026-11-24T12:01:00Z", "completedAt": "2026-11-24T12:11:00Z"}
+                                    ]}},
+                                }
+                            }]},
+                        }],
+                    }
+                }
+            return {"search": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}
+
+        now_ms = int(datetime.datetime(2026, 11, 25, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        res1 = llm_ledger.sync_ci_wait(
+            db_path=self.db_path, days=7, now_ms=now_ms, graphql_fn=fake_gql, take_lock=False
+        )
+        self.assertEqual(res1["prs_written"], 1)
+        row = self.conn.execute(
+            "SELECT repo, pr_number, ci_wait_s, ci_cycles FROM pr_ci_wait"
+        ).fetchone()
+        self.assertEqual(row, ("owner/repo-a", 7, 600.0, 1))
+
+        # Second run should be incremental (updated:>=...)
+        queries_seen.clear()
+        llm_ledger.sync_ci_wait(
+            db_path=self.db_path, days=7, now_ms=now_ms + 1800_000, graphql_fn=fake_gql, take_lock=False
+        )
+        self.assertEqual(len(queries_seen), 1)
+        self.assertIn("updated:>=2026-11-24T23:50:00Z", queries_seen[0])
+
 
 if __name__ == "__main__":
     unittest.main()

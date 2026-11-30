@@ -183,4 +183,44 @@ Check:
       ''}";
     };
   };
+
+  # Sync PR CI check wait times from GitHub GraphQL into ledger.db (pr_ci_wait).
+  # Decoupled from llm-ledger.service so GitHub API latency/rate limits never
+  # delay the 5-minute ledger + quota-watch path.
+  systemd.services.llm-ci-wait = {
+    description = "Sync authored PR CI wait times into LLM spend ledger";
+    after = [ "network-online.target" "systemd-tmpfiles-setup.service" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      SupplementaryGroups = [ "llm-ledger" ];
+      UMask = "0027";
+      MemoryMax = "256M";
+      Nice = 10;
+      TimeoutStartSec = "5min";
+      ExecStart = "${pkgs.writeShellScript "llm-ci-wait" ''
+        set -euo pipefail
+        if [ -r /run/secrets/github_api_token ]; then
+          GH_TOKEN="$(${pkgs.coreutils}/bin/cat /run/secrets/github_api_token)"
+          export GH_TOKEN
+        fi
+        exec ${llmLedger}/bin/llm-ledger sync-ci-wait
+      ''}";
+      Environment = [ "HOME=/home/dev" ];
+      NoNewPrivileges = true;
+      ProtectSystem = "full";
+    };
+  };
+
+  systemd.timers.llm-ci-wait = {
+    description = "Timer for PR CI wait sync into LLM spend ledger";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:10/30";
+      AccuracySec = "1m";
+      Persistent = true;
+    };
+  };
 }
