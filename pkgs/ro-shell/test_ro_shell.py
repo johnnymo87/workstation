@@ -545,5 +545,83 @@ class McpStdioTest(unittest.TestCase):
                 os.unlink(pid_file)
 
 
+class OutputTruncationSpillTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import ro_shell as mod
+        cls.ro_shell = mod
+
+    def test_small_output_passthrough_no_spill(self):
+        out = "hello world\nline 2\n"
+        res = self.ro_shell._truncate_and_spill(out)
+        self.assertEqual(res, out)
+
+    def test_large_output_head_tail_and_spill_file_matches_telemetry_regex(self):
+        import re
+        head_marker = "HEAD_START_MARKER\n"
+        tail_marker = "\nTAIL_END_MARKER"
+        body = head_marker + ("M" * 40_000) + tail_marker
+        res = self.ro_shell._truncate_and_spill(body)
+
+        self.assertIn(head_marker, res)
+        self.assertIn(tail_marker, res)
+        self.assertLess(len(res.encode("utf-8")), len(body.encode("utf-8")))
+
+        # Must match llm-ledger tool_telemetry.SPILL_PATH_RE
+        m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
+        self.assertIsNotNone(m, f"spill notice missing expected path format: {res[:300]} ... {res[-300:]}")
+        spill_path = m.group(1).rstrip(".,;:")
+        self.assertTrue(os.path.isfile(spill_path), f"spill file not created at {spill_path}")
+        if self.ro_shell._SCRATCH_DIR:
+            self.assertTrue(spill_path.startswith(self.ro_shell._SCRATCH_DIR))
+        with open(spill_path, "r", encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), body)
+
+    def test_utf8_multibyte_boundary_safe(self):
+        # 4-byte emoji repeated so byte slice lands mid-codepoint
+        body = "\U0001f680" * 10_000  # 40,000 bytes
+        res = self.ro_shell._truncate_and_spill(body)
+        self.assertIn("Full output saved to ", res)
+        self.assertNotIn("\ufffd", res)
+
+    def test_spill_cleaned_up_on_server_exit(self):
+        import re
+        scratch = tempfile.mkdtemp(prefix="ro-shell-test-")
+        prev = self.ro_shell._SCRATCH_DIR
+        self.ro_shell._SCRATCH_DIR = scratch
+        try:
+            res = self.ro_shell._truncate_and_spill("A" * 40_000)
+            m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
+            self.assertIsNotNone(m)
+            spill_path = m.group(1).rstrip(".,;:")
+            self.assertTrue(os.path.isfile(spill_path))
+            self.ro_shell.cleanup_server()
+            self.assertFalse(os.path.exists(spill_path))
+            self.assertFalse(os.path.exists(scratch))
+        finally:
+            self.ro_shell._SCRATCH_DIR = prev
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def test_deleted_scratch_dir_is_recreated_with_private_mode(self):
+        import re, stat
+        scratch = tempfile.mkdtemp(prefix="ro-shell-recreate-")
+        os.rmdir(scratch)
+        prev = self.ro_shell._SCRATCH_DIR
+        self.ro_shell._SCRATCH_DIR = scratch
+        try:
+            res = self.ro_shell._truncate_and_spill("B" * 40_000)
+            m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
+            self.assertIsNotNone(m)
+            spill_path = m.group(1).rstrip(".,;:")
+            self.assertTrue(spill_path.startswith(scratch + os.sep))
+            self.assertEqual(stat.S_IMODE(os.stat(spill_path).st_mode), 0o600)
+        finally:
+            self.ro_shell._SCRATCH_DIR = prev
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
