@@ -223,4 +223,38 @@ Check:
       Persistent = true;
     };
   };
+
+  # Sync tool-call output bytes, spill re-reads, and polling-loop streaks from
+  # local goose/opencode session DBs into ledger.db (bead eng-agent-platform-689y.1).
+  # Decoupled from llm-ledger.service so scanning large session DBs never delays
+  # the 5-minute ledger + quota-watch critical path.
+  systemd.services.llm-tool-telemetry = {
+    description = "Sync tool-call and polling-loop telemetry into LLM spend ledger";
+    after = [ "systemd-tmpfiles-setup.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      SupplementaryGroups = [ "llm-ledger" ];
+      UMask = "0027";
+      MemoryMax = "1G";
+      Nice = 10;
+      TimeoutStartSec = "10min";
+      ExecStart = "${llmLedger}/bin/llm-ledger sync-tool-telemetry";
+      Environment = [ "HOME=/home/dev" ];
+      # Needs /home writable for SQLite WAL -shm on read-only goose/opencode DBs.
+      NoNewPrivileges = true;
+      ProtectSystem = "full";
+    };
+  };
+
+  systemd.timers.llm-tool-telemetry = {
+    description = "Timer for tool-call & polling-loop telemetry sync into LLM spend ledger";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:15/30";
+      AccuracySec = "1m";
+      Persistent = true;
+    };
+  };
 }

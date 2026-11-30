@@ -2199,6 +2199,18 @@
           echo "GATE FAILURE: gateway-gemini suite did not report OK." >&2
           exit 1
         }
+
+        # tool-call & polling-loop telemetry ingest (bead eng-agent-platform-689y.1).
+        python3 pkgs/llm-ledger/test_tool_telemetry.py 2>&1 | tee "$TMPDIR/tt.txt"
+        grep -q '^Ran 9 tests' "$TMPDIR/tt.txt" || {
+          echo "GATE FAILURE: expected 'Ran 9 tests' from test_tool_telemetry.py. If you" >&2
+          echo "added or removed tests deliberately, update the count here in the same commit." >&2
+          exit 1
+        }
+        grep -q '^OK$' "$TMPDIR/tt.txt" || {
+          echo "GATE FAILURE: tool-telemetry suite did not report OK." >&2
+          exit 1
+        }
         touch $out
       '';
 

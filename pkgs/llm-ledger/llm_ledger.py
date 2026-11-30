@@ -33,6 +33,12 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "oc-tags"))
     import oc_tags
 
+try:
+    import tool_telemetry
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_telemetry
+
 DEFAULT_DB = "/var/lib/llm-ledger/ledger.db"
 DEFAULT_OUTLOOK_JSON = "~/.local/state/llm-ledger/outlook.json"
 DEFAULT_EVENTS = "/var/lib/claude-failover-proxy/events.jsonl"
@@ -156,7 +162,7 @@ CREATE TABLE IF NOT EXISTS pr_ci_wait (
   failed_checks INTEGER NOT NULL,
   PRIMARY KEY (repo, pr_number));
 CREATE INDEX IF NOT EXISTS pr_ci_wait_created ON pr_ci_wait(created_at, repo);
-""" + QUOTA_WATCH_SCHEMA_SQL
+""" + QUOTA_WATCH_SCHEMA_SQL + tool_telemetry.TOOL_TELEMETRY_SCHEMA_SQL
 
 # Source: claude-failover-proxy src/price.ts (standard tier, 2026-11-23).
 # Rates are $/MTok: (input, output, cache_read, cache_write_5m).
@@ -3892,6 +3898,13 @@ def main(argv: list[str] | None = None) -> int:
     ciw_parser.add_argument("--days", type=int, default=30, help="Initial backfill lookback days")
     ciw_parser.add_argument("--max-pages", type=int, default=40, help="Max GraphQL pages per window")
 
+    # sync-tool-telemetry subcommand (bead eng-agent-platform-689y.1)
+    tt_parser = subparsers.add_parser("sync-tool-telemetry")
+    tt_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB")
+    tt_parser.add_argument("--goose-db", default=None, help="Path to goose sessions.db")
+    tt_parser.add_argument("--opencode-db", default=None, help="Path to opencode.db")
+    tt_parser.add_argument("--days", type=int, default=14, help="Initial backfill lookback days")
+
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     if args.command == "quota-outlook":
@@ -4122,6 +4135,26 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except Exception as e:
             sys.stderr.write(f"llm-ledger: sync-ci-wait failed: {e}\n")
+            return 1
+    elif args.command == "sync-tool-telemetry":
+        try:
+            res = tool_telemetry.sync_tool_telemetry(
+                db_path=args.db,
+                open_ledger_db_fn=open_ledger_db,
+                lock_cls=LedgerLock,
+                goose_db=args.goose_db,
+                opencode_db=args.opencode_db,
+                days=args.days,
+            )
+            print(
+                f"sync-tool-telemetry goose_sessions={res['goose_sessions']} "
+                f"opencode_sessions={res['opencode_sessions']} "
+                f"hourly_rows={res['hourly_rows']} "
+                f"polling_rows={res['polling_rows']}"
+            )
+            return 0
+        except Exception as e:
+            sys.stderr.write(f"llm-ledger: sync-tool-telemetry failed: {e}\n")
             return 1
     else:
         return 1
