@@ -660,7 +660,7 @@
       # Failover reconciler (devbox em-ci-failover, bead eternal-machinery-0oycj.5).
       # Pinned assertion count; see hosts/devbox/test-em-ci-failover.sh.
       em-ci-failover-tests = devboxPkgs.runCommand "em-ci-failover-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq ];
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.findutils ];
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
@@ -2843,11 +2843,11 @@
       # beads-sync: periodic bd sync + drift alert (eng-agent-platform-sdl.94).
       # Count pinned, following checks.goose-link.
       beads-sync = devboxPkgs.runCommand "beads-sync-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq ];
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.findutils ];
       } ''
         bash ${self}/pkgs/beads-sync/test.sh | tee "$TMPDIR/out.txt"
-        grep -q '^beads-sync: 20 passed, 0 failed$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 20 beads-sync assertions." >&2; exit 1; }
+        grep -q '^beads-sync: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 25 beads-sync assertions." >&2; exit 1; }
         touch $out
       '';
 

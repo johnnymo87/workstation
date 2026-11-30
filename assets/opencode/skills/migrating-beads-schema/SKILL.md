@@ -42,6 +42,16 @@ are blocked. So the swarm can keep reading beads; it just can't file new ones.
   clone in Procedure B fail or corrupt. Stop it first — see "Stop a stale bd
   daemon" below. (This is separate from a project's own daemon, e.g. pigeon's
   *swarm* daemon is a node process, not a `bd` daemon — leave it alone.)
+- **The `beads-sync` timer runs `bd sync` on every remote-backed DB every 15
+  minutes** on cloudbox, devbox and macOS (`users/dev/beads-sync.nix`). It
+  never migrates (it runs with `BD_SMART_GATE=0`), but its pull does not check
+  the remote's schema. Once one host migrates a remote, every host still on the
+  old bd merges the newer schema within 15 minutes and is locked out ("schema
+  version mismatch") until its bd is upgraded. Nothing is corrupted, but agents
+  on that host lose bd mid-turn. **Before the first migration, on EVERY host:
+  `touch ~/.local/state/beads-sync/paused`. Remove it only after that host is on
+  the new bd.** A pause file older than 24h raises an alert, so a forgotten one
+  is loud.
 - **bd's embedded clone is flaky for some repos** (seen on pigeon: corrupt
   journal / missing `.dolt` / "table file not found"). Standalone `dolt` is
   reliable — the graft fallback in Procedure B is the workaround.

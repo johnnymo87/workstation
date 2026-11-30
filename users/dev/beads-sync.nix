@@ -39,7 +39,7 @@ lib.mkMerge [
           "BEADS_SYNC_ROOTS=%h/projects"
         ];
         Nice = 10;
-        TimeoutStartSec = "30min";
+        TimeoutStartSec = "90min";
         MemoryMax = "2G";
         MemorySwapMax = 0;
       };
