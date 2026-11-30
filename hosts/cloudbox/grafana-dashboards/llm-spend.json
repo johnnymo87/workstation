@@ -13,7 +13,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "Stats for the selected range. First partial hour is dropped (h.hour >= $__from AND h.hour < $__to). Max notional and cash (Vertex/agy/enterprise) are kept separate.",
+      "description": "Spend and request totals for the selected range (first partial hour dropped). Max $ is notional list-price; Cash $ = GCP commitment (Vertex Gemini + agy) + Claude Vertex bucket + enterprise.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -35,33 +35,13 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "requests"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "short"
-              },
-              {
-                "id": "displayName",
-                "value": "Requests"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "Max $ (notional)"
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Max $ (notional)"
-              },
-              {
                 "id": "color",
                 "value": {
-                  "fixedColor": "purple",
+                  "fixedColor": "blue",
                   "mode": "fixed"
                 }
               }
@@ -74,9 +54,20 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Cash $"
-              },
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GCP commitment $"
+            },
+            "properties": [
               {
                 "id": "color",
                 "value": {
@@ -85,11 +76,57 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "of which Neon $"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "super-light-green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Claude Vertex $"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "requests"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "displayName",
+                "value": "Requests"
+              }
+            ]
           }
         ]
       },
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 24,
         "x": 0,
         "y": 0
@@ -99,7 +136,7 @@
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
-        "orientation": "horizontal",
+        "orientation": "vertical",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -116,14 +153,14 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
+          "queryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
+          "rawQueryText": "SELECT\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS \"Cash $\",\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex $\",\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
           "refId": "A",
           "timeColumns": []
         }
       ],
-      "title": "Overview: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
+      "title": "Overview & Billing Buckets (selected range)",
       "type": "stat"
     },
     {
@@ -157,7 +194,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 4
+        "y": 5
       },
       "id": 2,
       "interval": "1h",
@@ -223,7 +260,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 4
+        "y": 5
       },
       "id": 3,
       "interval": "1h",
@@ -263,6 +300,138 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
+      "description": "average $ per hour within each bucket; buckets widen with the range and are aligned to UTC. Commitment draw only: Vertex Gemini via aigateway plus agy.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "axisLabel": "$/h",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "id": 11,
+      "interval": "1h",
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "queryType": "time series",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "GCP commitment $ per hour per program (Vertex Gemini + agy)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "average $ per hour within each bucket, aligned to UTC. The D2 cap is $1,500 per America/New_York day of this series, summed fleet-wide (about $62.50/h sustained); the controller reads it from /var/lib/llm-ledger/commitment-spend.json.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "axisLabel": "$/h",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "id": 12,
+      "interval": "1h",
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
+          "rawQueryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "queryType": "time series",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Gemini 4 Neon $ per hour per program",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
       "description": "Spend per hour by host distinguishing Max notional and cash (aligned to UTC buckets).",
       "fieldConfig": {
         "defaults": {
@@ -289,7 +458,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 21
       },
       "id": 8,
       "interval": "1h",
@@ -358,7 +527,7 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "short"
         },
         "overrides": []
       },
@@ -366,7 +535,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 12
+        "y": 21
       },
       "id": 9,
       "options": {
@@ -509,10 +678,10 @@
         ]
       },
       "gridPos": {
-        "h": 8,
-        "w": 12,
+        "h": 9,
+        "w": 24,
         "x": 0,
-        "y": 20
+        "y": 29
       },
       "id": 4,
       "options": {
@@ -541,140 +710,6 @@
         }
       ],
       "title": "Program Breakdown: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
-      "type": "table"
-    },
-    {
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "llm-ledger"
-      },
-      "description": "Spend by program and sub-program (e.g. auto: slug).",
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "displayMode": "auto",
-            "inspect": false
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "program"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Program"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "sub"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Sub (auto: slug)"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "max_usd"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "currencyUSD"
-              },
-              {
-                "id": "displayName",
-                "value": "Max $ (notional)"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "cash_usd"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "currencyUSD"
-              },
-              {
-                "id": "displayName",
-                "value": "Cash $ (Vertex/agy/enterprise)"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "requests"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "short"
-              },
-              {
-                "id": "displayName",
-                "value": "Requests"
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 20
-      },
-      "id": 5,
-      "options": {
-        "footer": {
-          "enablePagination": false,
-          "fields": "",
-          "reducer": [
-            "sum"
-          ],
-          "show": false
-        },
-        "showHeader": true
-      },
-      "pluginVersion": "12.3.6",
-      "targets": [
-        {
-          "datasource": {
-            "type": "frser-sqlite-datasource",
-            "uid": "llm-ledger"
-          },
-          "queryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,instr(sp.tag,'/')+1) ELSE '' END AS sub,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY (max_usd + cash_usd) DESC",
-          "queryType": "table",
-          "rawQueryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,instr(sp.tag,'/')+1) ELSE '' END AS sub,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY (max_usd + cash_usd) DESC",
-          "refId": "A",
-          "timeColumns": []
-        }
-      ],
-      "title": "Program & Sub Breakdown: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
       "type": "table"
     },
     {
@@ -825,10 +860,10 @@
         ]
       },
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 38
       },
       "id": 6,
       "options": {
@@ -986,6 +1021,10 @@
               {
                 "id": "displayName",
                 "value": "First seen"
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
               }
             ]
           },
@@ -998,6 +1037,10 @@
               {
                 "id": "displayName",
                 "value": "Last seen"
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
               }
             ]
           }
@@ -1007,7 +1050,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 47
       },
       "id": 7,
       "options": {
@@ -1028,9 +1071,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  h.attr_key AS attr_key,\n  COALESCE(sp.title, '') AS title,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests,\n  MIN(h.hour) / 1000 AS first,\n  MAX(h.hour) / 1000 AS last\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.attr_key NOT LIKE 'fleet:%'\nGROUP BY h.attr_key\nORDER BY (max_usd + cash_usd) DESC\nLIMIT 25",
+          "queryText": "SELECT\n  h.attr_key AS attr_key,\n  COALESCE(sp.title, '') AS title,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests,\n  MIN(h.hour) AS first,\n  MAX(h.hour) AS last\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.attr_key NOT LIKE 'fleet:%'\nGROUP BY h.attr_key\nORDER BY (max_usd + cash_usd) DESC\nLIMIT 25",
           "queryType": "table",
-          "rawQueryText": "SELECT\n  h.attr_key AS attr_key,\n  COALESCE(sp.title, '') AS title,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests,\n  MIN(h.hour) / 1000 AS first,\n  MAX(h.hour) / 1000 AS last\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.attr_key NOT LIKE 'fleet:%'\nGROUP BY h.attr_key\nORDER BY (max_usd + cash_usd) DESC\nLIMIT 25",
+          "rawQueryText": "SELECT\n  h.attr_key AS attr_key,\n  COALESCE(sp.title, '') AS title,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(CASE WHEN h.backend = 'max' THEN h.cost_usd ELSE 0 END) AS max_usd,\n  SUM(CASE WHEN h.backend <> 'max' THEN h.cost_usd ELSE 0 END) AS cash_usd,\n  SUM(h.n) AS requests,\n  MIN(h.hour) AS first,\n  MAX(h.hour) AS last\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.attr_key NOT LIKE 'fleet:%'\nGROUP BY h.attr_key\nORDER BY (max_usd + cash_usd) DESC\nLIMIT 25",
           "refId": "A",
           "timeColumns": [
             "first",
@@ -1040,277 +1083,6 @@
       ],
       "title": "Top 25 Sessions: Max $ (notional) & cash $ (Vertex/agy/enterprise)",
       "type": "table"
-    },
-    {
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "llm-ledger"
-      },
-      "description": "List-price $ by billing bucket for the selected range (Jonathan, 2026-11-23). GCP commitment = Vertex Gemini through aigateway (backend vertex-gemini) + agy; it is the org's large GCP commitment. Claude Vertex bucket = cfp's Vertex leg, a smaller bucket that costs extra once full. Max is flat-rate (notional). The model-switch controller's $1,500/day Neon cap (design D2) reads the same rows through /var/lib/llm-ledger/commitment-spend.json, by America/New_York day.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "unit": "currencyUSD"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "GCP commitment $"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "green",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "of which Neon $"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "orange",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Claude Vertex bucket $"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "red",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Max $ (notional)"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "purple",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Unbucketed $"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "yellow",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 24,
-        "x": 0,
-        "y": 46
-      },
-      "id": 10,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "12.3.6",
-      "targets": [
-        {
-          "datasource": {
-            "type": "frser-sqlite-datasource",
-            "uid": "llm-ledger"
-          },
-          "queryText": "SELECT\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex bucket $\",\n  SUM(CASE WHEN b.bucket = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN b.bucket IS NULL THEN h.cost_usd ELSE 0 END) AS \"Unbucketed $\"\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
-          "rawQueryText": "SELECT\n  SUM(CASE WHEN b.bucket = 'gcp-commitment' THEN h.cost_usd ELSE 0 END) AS \"GCP commitment $\",\n  SUM(CASE WHEN h.model LIKE '%gemini-4-neon%' THEN h.cost_usd ELSE 0 END) AS \"of which Neon $\",\n  SUM(CASE WHEN b.bucket = 'claude-vertex' THEN h.cost_usd ELSE 0 END) AS \"Claude Vertex bucket $\",\n  SUM(CASE WHEN b.bucket = 'max' THEN h.cost_usd ELSE 0 END) AS \"Max $ (notional)\",\n  SUM(CASE WHEN b.bucket IS NULL THEN h.cost_usd ELSE 0 END) AS \"Unbucketed $\"\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})",
-          "refId": "A",
-          "queryType": "table",
-          "timeColumns": []
-        }
-      ],
-      "title": "Billing buckets: GCP commitment (Gemini + agy) vs Claude Vertex bucket vs Max",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "llm-ledger"
-      },
-      "description": "average $ per hour within each bucket; buckets widen with the range and are aligned to UTC. Commitment draw only: Vertex Gemini via aigateway plus agy.",
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "axisLabel": "$/h",
-            "drawStyle": "bars",
-            "fillOpacity": 80,
-            "gradientMode": "none",
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "normal"
-            }
-          },
-          "unit": "currencyUSD"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 50
-      },
-      "id": 11,
-      "interval": "1h",
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "pluginVersion": "12.3.6",
-      "targets": [
-        {
-          "datasource": {
-            "type": "frser-sqlite-datasource",
-            "uid": "llm-ledger"
-          },
-          "queryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
-          "rawQueryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND b.bucket = 'gcp-commitment'\nGROUP BY 1, 2\nORDER BY time",
-          "refId": "A",
-          "queryType": "time series",
-          "timeColumns": [
-            "time"
-          ]
-        }
-      ],
-      "title": "GCP commitment $ per hour per program (Vertex Gemini + agy)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "llm-ledger"
-      },
-      "description": "average $ per hour within each bucket, aligned to UTC. The D2 cap is $1,500 per America/New_York day of this series, summed fleet-wide (about $62.50/h sustained); the controller reads it from /var/lib/llm-ledger/commitment-spend.json.",
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "axisLabel": "$/h",
-            "drawStyle": "bars",
-            "fillOpacity": 80,
-            "gradientMode": "none",
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "normal"
-            }
-          },
-          "unit": "currencyUSD"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 50
-      },
-      "id": 12,
-      "interval": "1h",
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "pluginVersion": "12.3.6",
-      "targets": [
-        {
-          "datasource": {
-            "type": "frser-sqlite-datasource",
-            "uid": "llm-ledger"
-          },
-          "queryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
-          "rawQueryText": "SELECT\n  (h.hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') AS program,\n  SUM(h.cost_usd) * 3600000.0 / $__interval_ms AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nLEFT JOIN backend_bucket b ON b.backend = h.backend\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.host IN (${host:sqlstring})\n  AND h.backend IN (${backend:sqlstring})\n  AND h.model IN (${model:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\n  AND h.model LIKE '%gemini-4-neon%'\nGROUP BY 1, 2\nORDER BY time",
-          "refId": "A",
-          "queryType": "time series",
-          "timeColumns": [
-            "time"
-          ]
-        }
-      ],
-      "title": "Gemini 4 Neon $ per hour per program",
-      "type": "timeseries"
     }
   ],
   "preload": false,
@@ -1324,7 +1096,15 @@
     "list": [
       {
         "allValue": null,
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
         "datasource": {
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
@@ -1345,7 +1125,15 @@
       },
       {
         "allValue": null,
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
         "datasource": {
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
@@ -1366,19 +1154,27 @@
       },
       {
         "allValue": null,
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
         "datasource": {
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
         },
-        "definition": "SELECT DISTINCT model FROM fleet_hourly ORDER BY model",
+        "definition": "SELECT DISTINCT model FROM fleet_hourly WHERE model <> '' ORDER BY model",
         "hide": 0,
         "includeAll": true,
         "label": "Model",
         "multi": true,
         "name": "model",
         "options": [],
-        "query": "SELECT DISTINCT model FROM fleet_hourly ORDER BY model",
+        "query": "SELECT DISTINCT model FROM fleet_hourly WHERE model <> '' ORDER BY model",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
@@ -1387,7 +1183,15 @@
       },
       {
         "allValue": null,
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
         "datasource": {
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"

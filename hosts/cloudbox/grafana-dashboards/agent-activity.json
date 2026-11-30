@@ -1,0 +1,631 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total Agent-Hours"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg Concurrent Busy"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Max Single-Host Peak"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Active Hosts"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "vertical",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Max Single-Host Peak\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) / 3600.0, 1) AS \"Total Agent-Hours\",\n  ROUND(COALESCE(SUM(agent_seconds), 0.0) * 1000.0 / NULLIF($__to - $__from, 0), 2) AS \"Avg Concurrent Busy\",\n  COALESCE(MAX(max_concurrent), 0) AS \"Max Single-Host Peak\",\n  COUNT(DISTINCT host) AS \"Active Hosts\"\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Agent Activity Overview (selected range)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Exact sweep-line peak of simultaneously busy agent sessions per host within each time bucket. Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "agents",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "insertNulls": 3600000,
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "pointSize": 4,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "id": 2,
+      "interval": "1h",
+      "options": {
+        "legend": {
+          "calcs": [
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  host,\n  MAX(max_concurrent) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  host,\n  MAX(max_concurrent) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Peak Concurrent Busy Agents per Host",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Time-weighted average concurrent busy agents per host (= agent-hours / bucket-hours). Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "avg agents",
+            "drawStyle": "line",
+            "fillOpacity": 20,
+            "insertNulls": 3600000,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 2,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "id": 3,
+      "interval": "1h",
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  host,\n  ROUND(SUM(agent_seconds) * 1000.0 / $__interval_ms, 3) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  (hour / $__interval_ms) * $__interval_ms / 1000 AS time,\n  host,\n  ROUND(SUM(agent_seconds) * 1000.0 / $__interval_ms, 3) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Avg Concurrent Busy Agents per Host (stacked)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Weekly rollup (ISO weeks starting Monday 00:00 UTC) of busy agent-hours by host. Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "agent-hours / week",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 1,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "id": 4,
+      "interval": "7d",
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  ((hour - 345600000) / 604800000) * 604800 + 345600 AS time,\n  host,\n  ROUND(SUM(agent_seconds) / 3600.0, 2) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  ((hour - 345600000) / 604800000) * 604800 + 345600 AS time,\n  host,\n  ROUND(SUM(agent_seconds) / 3600.0, 2) AS Value\nFROM host_concurrency_hourly\nWHERE hour >= $__from AND hour < $__to\n  AND host IN (${host:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Weekly Agent-Hours by Host (ISO weeks, UTC)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Weekly rollup (ISO weeks starting Monday 00:00 UTC) of busy agent-hours by program tag (remote hosts appear as fleet:<host>). Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "agent-hours / week",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 1,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "id": 5,
+      "interval": "7d",
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  ((a.hour - 345600000) / 604800000) * 604800 + 345600 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) AS program,\n  ROUND(SUM(a.agent_seconds) / 3600.0, 2) AS Value\nFROM agent_activity_hourly a\nLEFT JOIN session_program sp ON sp.attr_key = a.attr_key\nWHERE a.hour >= $__from AND a.hour < $__to\n  AND a.host IN (${host:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT\n  ((a.hour - 345600000) / 604800000) * 604800 + 345600 AS time,\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) AS program,\n  ROUND(SUM(a.agent_seconds) / 3600.0, 2) AS Value\nFROM agent_activity_hourly a\nLEFT JOIN session_program sp ON sp.attr_key = a.attr_key\nWHERE a.hour >= $__from AND a.hour < $__to\n  AND a.host IN (${host:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Weekly Agent-Hours by Program (ISO weeks, UTC)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Total busy agent-hours and unique active sessions by program and host over the selected range. Definitions: A session is 'busy' during each LLM request plus inter-request gaps <= 3 min (covering LLM wait + tool execution; gaps > 3 min end the busy interval). 'Concurrent agents' = distinct sessions whose busy intervals overlap at the same instant. 1 'agent-hour' = 1 session continuously busy for 1 hour (additive across hours, weeks, hosts, programs). Excludes unrouted cfp:* requests.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "program"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Program"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "host"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Host"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "agent_hours"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Agent-Hours"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sessions"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Unique Sessions"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours_per_session"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Avg Hours / Session"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 21
+      },
+      "id": 6,
+      "options": {
+        "footer": {
+          "enablePagination": false,
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) AS program,\n  a.host AS host,\n  ROUND(SUM(a.agent_seconds) / 3600.0, 2) AS agent_hours,\n  COUNT(DISTINCT a.attr_key) AS sessions,\n  ROUND(SUM(a.agent_seconds) / 3600.0 / NULLIF(COUNT(DISTINCT a.attr_key), 0), 2) AS hours_per_session\nFROM agent_activity_hourly a\nLEFT JOIN session_program sp ON sp.attr_key = a.attr_key\nWHERE a.hour >= $__from AND a.hour < $__to\n  AND a.host IN (${host:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY agent_hours DESC",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) AS program,\n  a.host AS host,\n  ROUND(SUM(a.agent_seconds) / 3600.0, 2) AS agent_hours,\n  COUNT(DISTINCT a.attr_key) AS sessions,\n  ROUND(SUM(a.agent_seconds) / 3600.0 / NULLIF(COUNT(DISTINCT a.attr_key), 0), 2) AS hours_per_session\nFROM agent_activity_hourly a\nLEFT JOIN session_program sp ON sp.attr_key = a.attr_key\nWHERE a.hour >= $__from AND a.hour < $__to\n  AND a.host IN (${host:sqlstring})\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END, CASE WHEN a.attr_key LIKE 'fleet:%' THEN a.attr_key ELSE 'unresolved' END) IN (${program:sqlstring})\nGROUP BY 1, 2\nORDER BY agent_hours DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Agent-Hours by Program & Host (selected range)",
+      "type": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 41,
+  "tags": [
+    "llm",
+    "agents"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "llm-ledger"
+        },
+        "definition": "SELECT DISTINCT host FROM host_concurrency_hourly ORDER BY host",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Host",
+        "multi": true,
+        "name": "host",
+        "options": [],
+        "query": "SELECT DISTINCT host FROM host_concurrency_hourly ORDER BY host",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "llm-ledger"
+        },
+        "definition": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Program",
+        "multi": true,
+        "name": "program",
+        "options": [],
+        "query": "SELECT DISTINCT CASE WHEN instr(tag,'/')>0 THEN substr(tag,1,instr(tag,'/')-1) ELSE tag END AS program FROM session_program UNION SELECT 'unresolved' ORDER BY 1",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Agent Activity & Concurrency",
+  "uid": "agent-activity",
+  "version": 1
+}

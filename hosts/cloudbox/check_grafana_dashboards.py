@@ -67,6 +67,14 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
     var_list = templating.get("list", [])
     for var in var_list:
         vname = var.get("name", "<unnamed>")
+        if var.get("includeAll"):
+            cur = var.get("current") or {}
+            cur_val = cur.get("value")
+            has_all = cur_val == "$__all" or (isinstance(cur_val, list) and "$__all" in cur_val)
+            if not has_all:
+                errors.append(
+                    f"{path}: variable '{vname}' has includeAll=true but current.value does not include '$__all' (got {cur!r})"
+                )
         if var.get("type") == "query":
             v_ds = var.get("datasource")
             if v_ds != expected_ds:
@@ -117,7 +125,7 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             # Every query reading bounded tables/views must have $__from/${__from} and $__to/${__to}
             reads_bounded_tables = bool(
                 re.search(
-                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|remote_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples)\b",
+                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|remote_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly)\b",
                     sql,
                     re.IGNORECASE,
                 )
@@ -291,6 +299,23 @@ def build_fixture_db() -> sqlite3.Connection:
           (?, 'cloudbox', 'acct-a', 'claude-opus-5-5', 5, 500, 250, 100, 50, 0, 1.5)
         """,
         (t_now,),
+    )
+    conn.execute(
+        """
+        INSERT INTO agent_activity_hourly (hour, host, attr_key, agent_seconds) VALUES
+          (?, 'cloudbox', 'goose:20261124_1', 1800.0),
+          (?, 'cloudbox', 'ses_1', 900.0),
+          (?, 'devbox', 'fleet:devbox', 3600.0)
+        """,
+        (t_now, t_now, t_now),
+    )
+    conn.execute(
+        """
+        INSERT INTO host_concurrency_hourly (hour, host, agent_seconds, avg_concurrent, max_concurrent, active_sessions) VALUES
+          (?, 'cloudbox', 2700.0, 0.75, 2, 2),
+          (?, 'devbox', 3600.0, 1.0, 3, 4)
+        """,
+        (t_now, t_now),
     )
     llm_ledger.ensure_fleet_objects(conn, "cloudbox")
 
@@ -514,6 +539,12 @@ def run_self_tests() -> None:
     d6 = copy.deepcopy(base_valid)
     d6["templating"]["list"][0]["datasource"] = {"type": "frser-sqlite-datasource", "uid": "wrong-ds"}
     planted_cases.append(("wrong variable datasource", json.dumps(d6), d6, set()))
+
+    # 6b. includeAll=true variable missing current '$__all'
+    d6b = copy.deepcopy(base_valid)
+    d6b["templating"]["list"][0]["includeAll"] = True
+    d6b["templating"]["list"][0]["current"] = {}
+    planted_cases.append(("includeAll missing $__all current", json.dumps(d6b), d6b, set()))
 
     # 7. rawQueryText != queryText
     d7 = copy.deepcopy(base_valid)

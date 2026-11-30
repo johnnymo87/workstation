@@ -240,7 +240,7 @@
         ]
       },
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 12,
         "x": 0,
         "y": 0
@@ -250,7 +250,7 @@
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
-        "orientation": "horizontal",
+        "orientation": "vertical",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -416,7 +416,7 @@
         ]
       },
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 12,
         "x": 12,
         "y": 0
@@ -426,7 +426,7 @@
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
-        "orientation": "horizontal",
+        "orientation": "vertical",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -484,7 +484,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 4
+        "y": 5
       },
       "id": 3,
       "interval": "1h",
@@ -610,7 +610,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 4
+        "y": 5
       },
       "id": 4,
       "interval": "1h",
@@ -702,7 +702,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 13
       },
       "id": 5,
       "interval": "1h",
@@ -788,7 +788,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 12
+        "y": 13
       },
       "id": 6,
       "interval": "1h",
@@ -872,9 +872,9 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 12,
+        "w": 24,
         "x": 0,
-        "y": 20
+        "y": 21
       },
       "id": 7,
       "interval": "1d",
@@ -897,9 +897,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT\n  MAX(((h.hour - 18000000) / 86400000) * 86400 + 18000, $__from / 1000) AS time,\n  SUM(h.cost_usd) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.model LIKE '%gemini-4-neon%'\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
+          "queryText": "SELECT\n  MAX(((h.hour - 18000000) / 86400000) * 86400 + 18000, $__from / 1000) AS time,\n  SUM(h.cost_usd) AS \"Daily Neon $\"\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.model LIKE '%gemini-4-neon%'\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
           "queryType": "time series",
-          "rawQueryText": "SELECT\n  MAX(((h.hour - 18000000) / 86400000) * 86400 + 18000, $__from / 1000) AS time,\n  SUM(h.cost_usd) AS Value\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.model LIKE '%gemini-4-neon%'\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
+          "rawQueryText": "SELECT\n  MAX(((h.hour - 18000000) / 86400000) * 86400 + 18000, $__from / 1000) AS time,\n  SUM(h.cost_usd) AS \"Daily Neon $\"\nFROM fleet_hourly h\nLEFT JOIN session_program sp ON sp.attr_key = h.attr_key\nWHERE h.hour >= $__from AND h.hour < $__to\n  AND h.model LIKE '%gemini-4-neon%'\n  AND COALESCE(CASE WHEN instr(sp.tag,'/')>0 THEN substr(sp.tag,1,instr(sp.tag,'/')-1) ELSE sp.tag END,'unresolved') IN (${program:sqlstring})\nGROUP BY 1\nORDER BY time",
           "refId": "A",
           "timeColumns": [
             "time"
@@ -1075,10 +1075,10 @@
         ]
       },
       "gridPos": {
-        "h": 7,
-        "w": 12,
-        "x": 12,
-        "y": 20
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 28
       },
       "id": 8,
       "options": {
@@ -1129,7 +1129,15 @@
     "list": [
       {
         "allValue": null,
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
         "datasource": {
           "type": "frser-sqlite-datasource",
           "uid": "llm-ledger"
