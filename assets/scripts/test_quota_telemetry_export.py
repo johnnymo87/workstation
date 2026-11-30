@@ -259,6 +259,28 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
         self.assertAlmostEqual(all_vg[0]["cost_usd"], 4.5, places=6)
         self.assertEqual(all_vg[0]["requests"], 1)
 
+    def test_aggregate_activity_merges_and_computes_concurrency(self):
+        with tempfile.TemporaryDirectory() as td:
+            ledger = os.path.join(td, "usage.jsonl")
+            with open(ledger, "w", encoding="utf-8") as f:
+                # s1: [12:00:10, 12:00:20] and [12:01:10, 12:01:20] -> bridged 70s
+                # s2: [12:00:40, 12:01:00] -> 20s, overlaps s1 -> peak concurrency 2
+                for row in [
+                    {"ts": "2026-11-24T12:00:20Z", "req_ts": "2026-11-24T12:00:10Z", "session": "s1"},
+                    {"ts": "2026-11-24T12:01:20Z", "req_ts": "2026-11-24T12:01:10Z", "session": "s1"},
+                    {"ts": "2026-11-24T12:01:00Z", "req_ts": "2026-11-24T12:00:40Z", "session": "s2"},
+                ]:
+                    f.write(json.dumps(row) + "\n")
+            now = dt.datetime(2026, 11, 24, 15, 0, tzinfo=dt.timezone.utc)
+            since = dt.datetime(2026, 11, 23, 0, 0, tzinfo=dt.timezone.utc)
+            weeks, _ = qte.aggregate_activity(ledger, None, None, "devbox", now, since)
+            rows = [r for w in weeks.values() for r in w]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["hour_utc"], "2026-11-24T12:00Z")
+            self.assertAlmostEqual(rows[0]["agent_seconds"], 90.0, places=3)
+            self.assertEqual(rows[0]["max_concurrent"], 2)
+            self.assertEqual(rows[0]["active_sessions"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -285,6 +285,200 @@ def aggregate_goose_vertex_gemini(
     return weeks, first_hour
 
 
+ACTIVITY_IDLE_GAP_MS = 180_000
+ACTIVITY_MIN_DUR_MS = 1_000
+ACTIVITY_DEFAULT_DUR_MS = 5_000
+ACTIVITY_MAX_DUR_MS = 600_000
+
+
+def _parse_iso_ms(ts: str | None) -> int | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return int(t.timestamp() * 1000)
+
+
+def aggregate_activity(
+    ledger_path: str | None,
+    cfp_path: str | None,
+    goose_db_path: str | None,
+    host: str,
+    now: dt.datetime,
+    since: dt.datetime,
+) -> tuple[dict[str, list[dict]], dt.datetime | None]:
+    """Compute hourly busy-agent concurrency and agent-seconds for complete hours in [since, cur_hour).
+
+    Uses the same 3-minute idle-gap busy-interval definition as llm-ledger:
+    consecutive LLM calls from the same session separated by <= 3 min merge into
+    one continuous busy interval; gaps > 3 min end the interval.
+    """
+    cur_hour = now.astimezone(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    cur_ms = int(cur_hour.timestamp() * 1000)
+    since_ms = int(since.timestamp() * 1000)
+    fetch_since_ms = since_ms - 3_600_000
+
+    events_by_sess: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
+    first_hour: dt.datetime | None = None
+
+    def _note_first(ms: int) -> None:
+        nonlocal first_hour
+        h = dt.datetime.fromtimestamp((ms // 3_600_000) * 3_600, tz=dt.timezone.utc)
+        if first_hour is None or h < first_hour:
+            first_hour = h
+
+    if ledger_path and os.path.exists(ledger_path):
+        with open(ledger_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                end_ms = _parse_iso_ms(r.get("ts"))
+                if end_ms is None:
+                    continue
+                _note_first(end_ms)
+                if end_ms < fetch_since_ms or end_ms >= cur_ms + 3_600_000:
+                    continue
+                sid = r.get("session")
+                if not isinstance(sid, str) or not sid:
+                    continue
+                req_ms = _parse_iso_ms(r.get("req_ts"))
+                if req_ms is not None and 0 < (end_ms - req_ms) <= ACTIVITY_MAX_DUR_MS:
+                    start_ms = min(req_ms, end_ms - ACTIVITY_MIN_DUR_MS)
+                else:
+                    start_ms = end_ms - ACTIVITY_DEFAULT_DUR_MS
+                events_by_sess[sid].append((start_ms, end_ms))
+
+    if cfp_path and os.path.exists(cfp_path):
+        route_sids: dict[str, str] = {}
+        usages: list[dict] = []
+        with open(cfp_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                ts = r.get("ts")
+                if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+                    continue
+                ts_ms = int(ts)
+                ltype = r.get("type")
+                if ltype in ("keepwarm", "boot"):
+                    continue
+                _note_first(ts_ms)
+                if ltype == "route":
+                    if ts_ms < fetch_since_ms - 3_600_000 or ts_ms >= cur_ms + 3_600_000:
+                        continue
+                    rid = r.get("requestId")
+                    sid = r.get("sessionId")
+                    if isinstance(rid, str) and rid and isinstance(sid, str) and sid:
+                        route_sids[rid] = sid
+                elif ltype == "usage":
+                    if ts_ms < fetch_since_ms or ts_ms >= cur_ms + 3_600_000:
+                        continue
+                    usages.append(r)
+        for r in usages:
+            ts_ms = int(r["ts"])
+            sid = r.get("sessionId")
+            if not isinstance(sid, str) or not sid:
+                rid = r.get("requestId")
+                sid = route_sids.get(rid) if isinstance(rid, str) else None
+            if not isinstance(sid, str) or not sid:
+                continue
+            dur_raw = r.get("durationMs")
+            if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool) and 0 < dur_raw <= ACTIVITY_MAX_DUR_MS:
+                dur = max(int(dur_raw), ACTIVITY_MIN_DUR_MS)
+            else:
+                dur = ACTIVITY_DEFAULT_DUR_MS
+            events_by_sess[sid].append((ts_ms - dur, ts_ms))
+
+    if goose_db_path and os.path.exists(goose_db_path):
+        con = sqlite3.connect(f"file:{goose_db_path}?mode=ro", uri=True)
+        try:
+            cols = {c[1] for c in con.execute("PRAGMA table_info(usage_ledger)")}
+            if "session_id" in cols and "created_timestamp" in cols:
+                min_r = con.execute("SELECT MIN(created_timestamp) FROM usage_ledger").fetchone()
+                if min_r and min_r[0] is not None:
+                    _note_first(int(min_r[0]) * 1000)
+                for sid, ts_s in con.execute(
+                    "SELECT session_id, created_timestamp FROM usage_ledger "
+                    "WHERE created_timestamp >= ? AND created_timestamp < ? "
+                    "AND session_id IS NOT NULL AND session_id <> ''",
+                    (fetch_since_ms // 1000, (cur_ms + 3_600_000) // 1000),
+                ):
+                    ts_ms = int(ts_s) * 1000
+                    events_by_sess[str(sid)].append((ts_ms - ACTIVITY_DEFAULT_DUR_MS, ts_ms))
+        finally:
+            con.close()
+
+    hour_ms_total: dict[int, int] = collections.defaultdict(int)
+    hour_events: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
+    hour_sessions: dict[int, set[str]] = collections.defaultdict(set)
+
+    for sid, spans in events_by_sess.items():
+        if not spans:
+            continue
+        spans.sort()
+        cur_s, cur_e = spans[0]
+        merged: list[tuple[int, int]] = []
+        for s, e in spans[1:]:
+            if s <= cur_e + ACTIVITY_IDLE_GAP_MS:
+                if e > cur_e:
+                    cur_e = e
+            else:
+                if cur_e > cur_s:
+                    merged.append((cur_s, cur_e))
+                cur_s, cur_e = s, e
+        if cur_e > cur_s:
+            merged.append((cur_s, cur_e))
+
+        for s, e in merged:
+            h0 = (s // 3_600_000) * 3_600_000
+            h1 = ((e - 1) // 3_600_000) * 3_600_000
+            h = h0
+            while h <= h1:
+                if since_ms <= h < cur_ms:
+                    cs = max(s, h)
+                    ce = min(e, h + 3_600_000)
+                    if ce > cs:
+                        hour_ms_total[h] += ce - cs
+                        hour_events[h].append((cs, 1))
+                        hour_events[h].append((ce, -1))
+                        hour_sessions[h].add(sid)
+                h += 3_600_000
+
+    weeks: dict[str, list[dict]] = collections.defaultdict(list)
+    for h in sorted(hour_events):
+        evs = hour_events[h]
+        evs.sort(key=lambda x: (x[0], x[1]))
+        cur = mx = 0
+        for _, delta in evs:
+            cur += delta
+            if cur > mx:
+                mx = cur
+        secs = round(hour_ms_total[h] / 1000.0, 3)
+        h_dt = dt.datetime.fromtimestamp(h / 1000.0, tz=dt.timezone.utc)
+        y, w, _ = h_dt.isocalendar()
+        weeks[f"{y}-W{w:02d}"].append({
+            "host": host,
+            "hour_utc": h_dt.strftime("%Y-%m-%dT%H:00Z"),
+            "agent_seconds": secs,
+            "avg_concurrent": round(secs / 3600.0, 4),
+            "max_concurrent": mx,
+            "active_sessions": len(hour_sessions[h]),
+        })
+    return weeks, first_hour
+
+
 def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", repo, *args], check=check, capture_output=True, text=True)
 
@@ -393,6 +587,31 @@ def main(argv=None) -> int:
             for r in rows:
                 f.write(json.dumps(r, sort_keys=True) + "\n")
         os.replace(tmp, path)
+
+    activity_weeks, first_act = aggregate_activity(
+        a.ledger if has_ledger else None,
+        a.cfp_events if has_cfp else None,
+        a.goose_db if has_goose else None,
+        a.host,
+        now,
+        since,
+    )
+    for key in sorted(activity_weeks):
+        apath = os.path.join(a.repo, a.host, f"activity-{key}.jsonl")
+        new_act = activity_weeks[key]
+        kept_act: list[dict] = []
+        if os.path.exists(apath) and first_act is not None:
+            with open(apath, encoding="utf-8") as f:
+                existing_act = [json.loads(l) for l in f if l.strip()]
+            cutoff_act = first_act.strftime("%Y-%m-%dT%H:00Z")
+            kept_act = [r for r in existing_act if r.get("hour_utc", "") < cutoff_act]
+        act_rows = sorted(kept_act + new_act, key=lambda r: r["hour_utc"])
+        tmp = apath + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            for r in act_rows:
+                f.write(json.dumps(r, sort_keys=True) + "\n")
+        os.replace(tmp, apath)
+
     # Watermark: hours after this are MISSING (exporter down), not zero usage.
     with open(os.path.join(a.repo, a.host, "_exported_through.json"), "w", encoding="utf-8") as f:
         last = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=1)

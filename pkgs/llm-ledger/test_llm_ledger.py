@@ -1804,7 +1804,7 @@ class TestLlmLedgerTask4(unittest.TestCase):
         try:
             h_row = conn.execute("SELECT attr_key, model, n, cost_usd FROM hourly WHERE hour = ?", (h,)).fetchone()
             self.assertEqual(h_row[0], oc_tags.CFP_UNROUTED_TAG)
-            self.assertEqual(h_row[1], "")
+            self.assertEqual(h_row[1], "unknown")
         finally:
             conn.close()
 
@@ -4019,6 +4019,120 @@ class TestCommitmentJsonIngestState(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("failed to update neon_today ingest_state", warnings[0])
         self.assertNotIn("commitment-spend feed not written", warnings[0])
+
+
+class TestEmptyModelAndAgentActivity(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "ledger.db")
+        self.conn = llm_ledger.open_ledger_db(self.db_path)
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_null_and_empty_model_normalized_to_unknown(self):
+        h0 = 1795521600000  # exact hour
+        self.conn.executemany(
+            "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, "
+            "input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
+            "VALUES (?, ?, 'cloudbox', 'ses_1', 'ses_1', 'max', ?, 10, 5, 0, 0, 0.25, 200, 2000)",
+            [("r1", h0 + 1000, None), ("r2", h0 + 2000, "")],
+        )
+        self.conn.commit()
+        llm_ledger.step_hourly_rollup(self.conn, touched_hours=None)
+        rows = self.conn.execute("SELECT model, n, cost_usd FROM hourly").fetchall()
+        self.assertEqual(rows, [("unknown", 2, 0.5)])
+
+    def test_migrate_empty_model_merges_with_existing_unknown(self):
+        h0 = 1795521600000
+        self.conn.executemany(
+            "INSERT INTO hourly (hour, attr_key, backend, model, n, input, output, cache_read, cache_write, cost_usd) "
+            "VALUES (?, 'ses_1', 'max', ?, ?, 10, 5, 0, 0, ?)",
+            [(h0, "", 1, 0.1), (h0, "unknown", 2, 0.2)],
+        )
+        self.conn.commit()
+        self.conn.close()
+        self.conn = llm_ledger.open_ledger_db(self.db_path)
+        rows = self.conn.execute("SELECT model, n, cost_usd FROM hourly").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "unknown")
+        self.assertEqual(rows[0][1], 3)
+        self.assertAlmostEqual(rows[0][2], 0.3, places=6)
+
+    def test_agent_activity_gap_bridging_concurrency_and_cross_hour(self):
+        h0 = 1795521600000  # 2026-11-24T12:00:00Z
+        h1 = h0 + 3_600_000
+        # s1: two requests 60s apart (bridged -> 70s total: [h0+10s, h0+80s]), then idle >3m,
+        #     then one request spanning across h1 boundary: [h1-30s, h1+30s] (gateway ts=start)
+        # s2: overlaps s1 at [h0+40s, h0+70s] -> peak concurrency = 2 in h0
+        # cfp:unrouted: must be excluded
+        self.conn.executemany(
+            "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, "
+            "input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
+            "VALUES (?, ?, 'cloudbox', ?, ?, ?, 'claude-opus-5-5', 10, 5, 0, 0, 0.1, 200, ?)",
+            [
+                ("a1", h0 + 20_000, "s1", "ses_1", "max", 10_000),            # [h0+10s, h0+20s]
+                ("a2", h0 + 80_000, "s1", "ses_1", "max", 10_000),            # [h0+70s, h0+80s] -> bridges to [h0+10s, h0+80s] (70s)
+                ("a3", h1 - 30_000, "s1", "ses_1", "vertex-gemini", 60_000),  # [h1-30s, h1+30s] (30s in h0, 30s in h1)
+                ("b1", h0 + 70_000, "s2", "goose:20261124_1", "max", 30_000), # [h0+40s, h0+70s] (30s in h0)
+                ("c1", h0 + 50_000, None, "cfp:unrouted", "max", 10_000),     # excluded
+            ],
+        )
+        self.conn.commit()
+        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours=None)
+
+        conc = {
+            r[0]: r[1:]
+            for r in self.conn.execute(
+                "SELECT hour, agent_seconds, max_concurrent, active_sessions "
+                "FROM host_concurrency_hourly WHERE host='cloudbox'"
+            )
+        }
+        # h0: s1 has 70s + 30s = 100s, s2 has 30s -> total 130s, peak 2, active_sessions 2
+        self.assertAlmostEqual(conc[h0][0], 130.0, places=3)
+        self.assertEqual(conc[h0][1], 2)
+        self.assertEqual(conc[h0][2], 2)
+        # h1: s1 has 30s -> total 30s, peak 1, active_sessions 1
+        self.assertAlmostEqual(conc[h1][0], 30.0, places=3)
+        self.assertEqual(conc[h1][1], 1)
+        self.assertEqual(conc[h1][2], 1)
+
+        # Incremental rebuild on just h1 must match full rebuild
+        llm_ledger.step_agent_activity_rollup(self.conn, touched_hours={h1})
+        conc2 = self.conn.execute(
+            "SELECT agent_seconds, max_concurrent FROM host_concurrency_hourly WHERE host='cloudbox' AND hour=?",
+            (h1,),
+        ).fetchone()
+        self.assertAlmostEqual(conc2[0], 30.0, places=3)
+        self.assertEqual(conc2[1], 1)
+
+    def test_import_remote_activity_week_file(self):
+        repo = os.path.join(self.tmp.name, "telemetry")
+        os.makedirs(os.path.join(repo, "devbox"))
+        act_path = os.path.join(repo, "devbox", "activity-2026-W48.jsonl")
+        with open(act_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "host": "devbox",
+                "hour_utc": "2026-11-24T12:00Z",
+                "agent_seconds": 5400.0,
+                "avg_concurrent": 1.5,
+                "max_concurrent": 4,
+                "active_sessions": 6,
+            }) + "\n")
+        res = llm_ledger.import_remote(
+            db_path=self.db_path, repo_dir=repo, local_host="cloudbox", take_lock=False
+        )
+        self.assertEqual(res["files"], 1)
+        row = self.conn.execute(
+            "SELECT agent_seconds, avg_concurrent, max_concurrent, active_sessions "
+            "FROM host_concurrency_hourly WHERE host='devbox'"
+        ).fetchone()
+        self.assertEqual(row, (5400.0, 1.5, 4, 6))
+        act_row = self.conn.execute(
+            "SELECT attr_key, agent_seconds FROM agent_activity_hourly WHERE host='devbox'"
+        ).fetchone()
+        self.assertEqual(act_row, ("fleet:devbox", 5400.0))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import datetime
 import fcntl
@@ -114,6 +115,23 @@ CREATE TABLE IF NOT EXISTS teamclaude_hourly (
   input INTEGER, output INTEGER, cache_read INTEGER,
   cache_write_5m INTEGER, cache_write_1h INTEGER, cost_usd REAL,
   PRIMARY KEY (hour, host, account, model));
+
+CREATE TABLE IF NOT EXISTS agent_activity_hourly (
+  hour INTEGER NOT NULL,
+  host TEXT NOT NULL,
+  attr_key TEXT NOT NULL,
+  agent_seconds REAL NOT NULL,
+  PRIMARY KEY (hour, host, attr_key));
+CREATE INDEX IF NOT EXISTS agent_activity_hourly_host_hour ON agent_activity_hourly(host, hour);
+
+CREATE TABLE IF NOT EXISTS host_concurrency_hourly (
+  hour INTEGER NOT NULL,
+  host TEXT NOT NULL,
+  agent_seconds REAL NOT NULL,
+  avg_concurrent REAL NOT NULL,
+  max_concurrent INTEGER NOT NULL,
+  active_sessions INTEGER NOT NULL,
+  PRIMARY KEY (hour, host));
 """ + QUOTA_WATCH_SCHEMA_SQL
 
 # Source: claude-failover-proxy src/price.ts (standard tier, 2026-11-23).
@@ -399,6 +417,53 @@ class LedgerLock:
             self.acquired = False
 
 
+def _migrate_empty_model(conn: sqlite3.Connection) -> None:
+    """Idempotently normalize legacy empty-string model rows to 'unknown'.
+
+    Empty model strings sort first in Grafana's `$model` template variable query
+    and can cause Grafana to select `''` instead of `All`, blanking dashboards.
+    """
+    has_empty_hourly = conn.execute("SELECT 1 FROM hourly WHERE model = '' LIMIT 1").fetchone()
+    if has_empty_hourly:
+        conn.execute("""
+            INSERT INTO hourly (hour, attr_key, backend, model, n, input, output, cache_read, cache_write, cost_usd)
+            SELECT hour, attr_key, backend, 'unknown', n, input, output, cache_read, cache_write, cost_usd
+            FROM hourly
+            WHERE model = ''
+            ON CONFLICT(hour, attr_key, backend, model) DO UPDATE SET
+              n = COALESCE(hourly.n, 0) + COALESCE(excluded.n, 0),
+              input = COALESCE(hourly.input, 0) + COALESCE(excluded.input, 0),
+              output = COALESCE(hourly.output, 0) + COALESCE(excluded.output, 0),
+              cache_read = COALESCE(hourly.cache_read, 0) + COALESCE(excluded.cache_read, 0),
+              cache_write = COALESCE(hourly.cache_write, 0) + COALESCE(excluded.cache_write, 0),
+              cost_usd = COALESCE(hourly.cost_usd, 0.0) + COALESCE(excluded.cost_usd, 0.0)
+        """)
+        conn.execute("DELETE FROM hourly WHERE model = ''")
+
+    has_empty_remote = conn.execute("SELECT 1 FROM remote_hourly WHERE model = '' LIMIT 1").fetchone()
+    if has_empty_remote:
+        conn.execute("""
+            INSERT INTO remote_hourly (
+              host, hour, account, backend, model, requests, input, output,
+              cache_read, cache_write_5m, cache_write_1h, cost_usd
+            )
+            SELECT
+              host, hour, account, backend, 'unknown', requests, input, output,
+              cache_read, cache_write_5m, cache_write_1h, cost_usd
+            FROM remote_hourly
+            WHERE model = ''
+            ON CONFLICT(host, hour, account, backend, model) DO UPDATE SET
+              requests = COALESCE(remote_hourly.requests, 0) + COALESCE(excluded.requests, 0),
+              input = COALESCE(remote_hourly.input, 0) + COALESCE(excluded.input, 0),
+              output = COALESCE(remote_hourly.output, 0) + COALESCE(excluded.output, 0),
+              cache_read = COALESCE(remote_hourly.cache_read, 0) + COALESCE(excluded.cache_read, 0),
+              cache_write_5m = COALESCE(remote_hourly.cache_write_5m, 0) + COALESCE(excluded.cache_write_5m, 0),
+              cache_write_1h = COALESCE(remote_hourly.cache_write_1h, 0) + COALESCE(excluded.cache_write_1h, 0),
+              cost_usd = COALESCE(remote_hourly.cost_usd, 0.0) + COALESCE(excluded.cost_usd, 0.0)
+        """)
+        conn.execute("DELETE FROM remote_hourly WHERE model = ''")
+
+
 def open_ledger_db(db_path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     conn = sqlite3.connect(db_path)
@@ -407,6 +472,7 @@ def open_ledger_db(db_path: str) -> sqlite3.Connection:
         raise RuntimeError(f"Failed to set journal_mode=DELETE (got {res})")
     conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(SCHEMA_SQL)
+    _migrate_empty_model(conn)
     conn.commit()
     return conn
 
@@ -1183,7 +1249,7 @@ def step_hourly_rollup(
               (ts / 3600000) * 3600000 AS hour,
               attr_key,
               COALESCE(backend, '') AS backend,
-              COALESCE(model, '') AS model,
+              COALESCE(NULLIF(model, ''), 'unknown') AS model,
               COUNT(*) AS n,
               COALESCE(SUM(input), 0) AS input,
               COALESCE(SUM(output), 0) AS output,
@@ -1191,7 +1257,7 @@ def step_hourly_rollup(
               COALESCE(SUM(cache_write), 0) AS cache_write,
               COALESCE(SUM(cost_usd), 0.0) AS cost_usd
             FROM requests
-            GROUP BY (ts / 3600000) * 3600000, attr_key, COALESCE(backend, ''), COALESCE(model, '')
+            GROUP BY (ts / 3600000) * 3600000, attr_key, COALESCE(backend, ''), COALESCE(NULLIF(model, ''), 'unknown')
         """)
         conn.commit()
         count_row = conn.execute("SELECT count(DISTINCT hour) FROM hourly").fetchone()
@@ -1211,7 +1277,7 @@ def step_hourly_rollup(
               (ts / 3600000) * 3600000 AS hour,
               attr_key,
               COALESCE(backend, '') AS backend,
-              COALESCE(model, '') AS model,
+              COALESCE(NULLIF(model, ''), 'unknown') AS model,
               COUNT(*) AS n,
               COALESCE(SUM(input), 0) AS input,
               COALESCE(SUM(output), 0) AS output,
@@ -1220,10 +1286,196 @@ def step_hourly_rollup(
               COALESCE(SUM(cost_usd), 0.0) AS cost_usd
             FROM requests
             WHERE ts >= ? AND ts < ?
-            GROUP BY (ts / 3600000) * 3600000, attr_key, COALESCE(backend, ''), COALESCE(model, '')
+            GROUP BY (ts / 3600000) * 3600000, attr_key, COALESCE(backend, ''), COALESCE(NULLIF(model, ''), 'unknown')
         """, (start_ms, end_ms))
     conn.commit()
     return len(touched_hours)
+
+
+# Busy-interval parameters for agent-hours and concurrent busy agents:
+# Consecutive LLM requests from the same session separated by <= 3 minutes are
+# merged into a continuous busy interval (covering LLM wait + tool execution);
+# gaps > 3 minutes end the busy interval (session idle).
+ACTIVITY_IDLE_GAP_MS = 180_000
+ACTIVITY_MIN_DUR_MS = 1_000
+ACTIVITY_DEFAULT_DUR_MS = 5_000
+ACTIVITY_MAX_DUR_MS = 600_000
+
+
+def compute_hourly_activity(
+    events_by_session: dict[str, list[tuple[int, int]]],
+    allowed_hours: set[int] | None = None,
+    idle_gap_ms: int = ACTIVITY_IDLE_GAP_MS,
+) -> tuple[dict[tuple[int, str], float], dict[int, tuple[float, float, int, int]]]:
+    """Compute hourly agent-seconds and host concurrency from per-session request spans.
+
+    Args:
+        events_by_session: mapping of attr_key -> list of (start_ms, end_ms) spans.
+        allowed_hours: if provided, only emit hours in this set (ms epoch aligned to 1h).
+        idle_gap_ms: max gap between consecutive requests to bridge into one busy interval.
+
+    Returns:
+        (per_session_secs, per_hour_host) where:
+          per_session_secs[(hour, attr_key)] = agent_seconds in [hour, hour + 3600s)
+          per_hour_host[hour] = (agent_seconds, avg_concurrent, max_concurrent, active_sessions)
+    """
+    hour_sess_ms: dict[tuple[int, str], int] = collections.defaultdict(int)
+    hour_events: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
+    hour_sessions: dict[int, set[str]] = collections.defaultdict(set)
+
+    for attr_key, spans in events_by_session.items():
+        if not spans:
+            continue
+        spans_sorted = sorted(spans)
+        cur_s, cur_e = spans_sorted[0]
+        merged: list[tuple[int, int]] = []
+        for s, e in spans_sorted[1:]:
+            if s <= cur_e + idle_gap_ms:
+                if e > cur_e:
+                    cur_e = e
+            else:
+                if cur_e > cur_s:
+                    merged.append((cur_s, cur_e))
+                cur_s, cur_e = s, e
+        if cur_e > cur_s:
+            merged.append((cur_s, cur_e))
+
+        for s, e in merged:
+            h0 = (s // 3_600_000) * 3_600_000
+            h1 = ((e - 1) // 3_600_000) * 3_600_000
+            h = h0
+            while h <= h1:
+                if allowed_hours is None or h in allowed_hours:
+                    cs = max(s, h)
+                    ce = min(e, h + 3_600_000)
+                    if ce > cs:
+                        hour_sess_ms[(h, attr_key)] += ce - cs
+                        hour_events[h].append((cs, 1))
+                        hour_events[h].append((ce, -1))
+                        hour_sessions[h].add(attr_key)
+                h += 3_600_000
+
+    per_session_secs: dict[tuple[int, str], float] = {
+        k: round(ms / 1000.0, 3) for k, ms in hour_sess_ms.items()
+    }
+    per_hour_host: dict[int, tuple[float, float, int, int]] = {}
+    for h, evs in hour_events.items():
+        # Sort -1 (end) before +1 (start) at identical timestamps so back-to-back
+        # intervals don't artificially inflate peak concurrency.
+        evs.sort(key=lambda x: (x[0], x[1]))
+        cur = 0
+        mx = 0
+        for _, delta in evs:
+            cur += delta
+            if cur > mx:
+                mx = cur
+        total_ms = sum(ms for (hh, _), ms in hour_sess_ms.items() if hh == h)
+        secs = round(total_ms / 1000.0, 3)
+        per_hour_host[h] = (secs, round(secs / 3600.0, 4), mx, len(hour_sessions[h]))
+
+    return per_session_secs, per_hour_host
+
+
+def step_agent_activity_rollup(
+    conn: sqlite3.Connection,
+    touched_hours: set[int] | None = None,
+    local_host: str = "cloudbox",
+) -> int:
+    """Rebuild agent_activity_hourly and host_concurrency_hourly for local_host."""
+    has_activity = conn.execute(
+        "SELECT 1 FROM host_concurrency_hourly WHERE host = ? LIMIT 1",
+        (local_host,),
+    ).fetchone() is not None
+    has_requests = conn.execute(
+        "SELECT 1 FROM requests WHERE host = ? AND attr_key NOT LIKE 'cfp:%' LIMIT 1",
+        (local_host,),
+    ).fetchone() is not None
+    is_fresh = (not has_activity) and has_requests
+
+    def _span_from_row(ts: int, backend: str | None, dur_raw: int | None) -> tuple[int, int]:
+        if isinstance(dur_raw, int) and 0 < dur_raw <= ACTIVITY_MAX_DUR_MS:
+            dur = max(dur_raw, ACTIVITY_MIN_DUR_MS)
+        else:
+            dur = ACTIVITY_DEFAULT_DUR_MS
+        if backend == GATEWAY_BACKEND:
+            return (ts, ts + dur)
+        return (ts - dur, ts)
+
+    if is_fresh or touched_hours is None:
+        events: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
+        for attr_key, ts, backend, dur_raw in conn.execute(
+            "SELECT attr_key, ts, backend, duration_ms FROM requests "
+            "WHERE host = ? AND attr_key NOT LIKE 'cfp:%'",
+            (local_host,),
+        ):
+            events[attr_key].append(_span_from_row(ts, backend, dur_raw))
+        per_sess, per_host = compute_hourly_activity(events, allowed_hours=None)
+        with conn:
+            conn.execute("DELETE FROM agent_activity_hourly WHERE host = ?", (local_host,))
+            conn.execute("DELETE FROM host_concurrency_hourly WHERE host = ?", (local_host,))
+            if per_sess:
+                conn.executemany(
+                    "INSERT INTO agent_activity_hourly (hour, host, attr_key, agent_seconds) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(h, local_host, ak, secs) for (h, ak), secs in per_sess.items()],
+                )
+            if per_host:
+                conn.executemany(
+                    "INSERT INTO host_concurrency_hourly "
+                    "(hour, host, agent_seconds, avg_concurrent, max_concurrent, active_sessions) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    [(h, local_host, s, avg, mx, n) for h, (s, avg, mx, n) in per_host.items()],
+                )
+        return len(per_host)
+
+    if not touched_hours:
+        return 0
+
+    # Expand touched hours by +/- 1h so busy intervals bridging an hour boundary
+    # are recomputed accurately on both sides.
+    expanded: set[int] = set()
+    for h in touched_hours:
+        expanded.add(h - 3_600_000)
+        expanded.add(h)
+        expanded.add(h + 3_600_000)
+    ranges = coalesce_hour_ranges(expanded)
+
+    for start_ms, end_ms in ranges:
+        # Fetch 1h lookback/lookahead around the range for cross-boundary bridging.
+        fetch_start = start_ms - 3_600_000
+        fetch_end = end_ms + 3_600_000
+        range_hours = set(range(start_ms, end_ms, 3_600_000))
+        events = collections.defaultdict(list)
+        for attr_key, ts, backend, dur_raw in conn.execute(
+            "SELECT attr_key, ts, backend, duration_ms FROM requests "
+            "WHERE ts >= ? AND ts < ? AND host = ? AND attr_key NOT LIKE 'cfp:%'",
+            (fetch_start, fetch_end, local_host),
+        ):
+            events[attr_key].append(_span_from_row(ts, backend, dur_raw))
+        per_sess, per_host = compute_hourly_activity(events, allowed_hours=range_hours)
+        with conn:
+            conn.execute(
+                "DELETE FROM agent_activity_hourly WHERE host = ? AND hour >= ? AND hour < ?",
+                (local_host, start_ms, end_ms),
+            )
+            conn.execute(
+                "DELETE FROM host_concurrency_hourly WHERE host = ? AND hour >= ? AND hour < ?",
+                (local_host, start_ms, end_ms),
+            )
+            if per_sess:
+                conn.executemany(
+                    "INSERT INTO agent_activity_hourly (hour, host, attr_key, agent_seconds) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(h, local_host, ak, secs) for (h, ak), secs in per_sess.items()],
+                )
+            if per_host:
+                conn.executemany(
+                    "INSERT INTO host_concurrency_hourly "
+                    "(hour, host, agent_seconds, avg_concurrent, max_concurrent, active_sessions) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    [(h, local_host, s, avg, mx, n) for h, (s, avg, mx, n) in per_host.items()],
+                )
+    return len(expanded)
 
 
 def step_session_program_snapshot(
@@ -2387,6 +2639,7 @@ def run_ingest(
 
             hours_rebuilt = step_hourly_rollup(conn=conn, touched_hours=touched_hours)
             counts["hours_rebuilt"] = hours_rebuilt
+            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours)
 
             snapshot_rows = step_session_program_snapshot(
                 conn=conn,
@@ -2432,6 +2685,7 @@ def rebuild_hourly(
         try:
             hours_rebuilt = step_hourly_rollup(conn, touched_hours=None)
             step_teamclaude_hourly_rollup(conn, touched_hours=None)
+            step_agent_activity_rollup(conn, touched_hours=None)
             return {
                 "new_routes": 0,
                 "new_requests": 0,
@@ -2548,6 +2802,7 @@ def import_events(
 
             # Step 5: rollup for touched hours
             hours_rebuilt = step_hourly_rollup(conn=conn, touched_hours=touched_hours)
+            step_agent_activity_rollup(conn=conn, touched_hours=touched_hours)
 
             # Step 6: snapshot
             snapshot_rows = 0
@@ -2784,6 +3039,115 @@ def import_remote(
                                 "requests, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 file_rows,
+                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+                            (state_key, blob_id),
+                        )
+                    state[state_key] = blob_id
+                    total_files += 1
+
+                # Activity week files: activity-YYYY-Www.jsonl
+                for fname in sorted(os.listdir(host_path)):
+                    am = re.match(r"^activity-(\d{4})-W(\d{2})\.jsonl$", fname)
+                    if not am:
+                        continue
+                    file_path = os.path.join(host_path, fname)
+                    if not os.path.isfile(file_path):
+                        continue
+
+                    with open(file_path, "rb") as f:
+                        content = f.read()
+
+                    blob_id = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+                    state_key = f"remote_blob:{host}/{fname}"
+                    if state.get(state_key) == blob_id:
+                        continue
+
+                    year = int(am.group(1))
+                    week = int(am.group(2))
+                    try:
+                        monday = datetime.date.fromisocalendar(year, week, 1)
+                    except ValueError:
+                        continue
+                    start_dt = datetime.datetime(
+                        monday.year, monday.month, monday.day, 0, 0, 0, tzinfo=datetime.timezone.utc
+                    )
+                    week_start = int(start_dt.timestamp() * 1000)
+                    week_end = week_start + 7 * 86400 * 1000
+
+                    conc_rows = []
+                    act_rows = []
+                    non_blank_lines = 0
+                    file_malformed = 0
+
+                    for raw_line in content.splitlines():
+                        line_str = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line_str:
+                            continue
+                        non_blank_lines += 1
+                        try:
+                            obj = json.loads(line_str)
+                        except (ValueError, TypeError):
+                            file_malformed += 1
+                            continue
+                        if not isinstance(obj, dict):
+                            file_malformed += 1
+                            continue
+                        row_host = obj.get("host")
+                        if row_host is not None and row_host != host:
+                            file_malformed += 1
+                            continue
+                        hour = parse_iso_ts(obj.get("hour_utc"))
+                        if hour is None or hour < week_start or hour >= week_end:
+                            file_malformed += 1
+                            continue
+                        try:
+                            agent_secs = float(obj["agent_seconds"])
+                            avg_conc = float(obj.get("avg_concurrent", agent_secs / 3600.0))
+                            max_conc = int(obj["max_concurrent"])
+                            active_sess = int(obj["active_sessions"])
+                        except (KeyError, ValueError, TypeError):
+                            file_malformed += 1
+                            continue
+                        if agent_secs < 0 or max_conc < 0 or active_sess < 0:
+                            file_malformed += 1
+                            continue
+                        conc_rows.append((host, hour, agent_secs, avg_conc, max_conc, active_sess))
+                        act_rows.append((hour, host, f"fleet:{host}", agent_secs))
+
+                    if non_blank_lines > 0 and (len(conc_rows) == 0 or file_malformed * 2 > non_blank_lines):
+                        total_malformed += file_malformed
+                        file_id = f"{host}/{fname}"
+                        rejected_files.append(file_id)
+                        sys.stderr.write(
+                            f"llm-ledger: rejected {file_id}: valid={len(conc_rows)} "
+                            f"malformed={file_malformed} of {non_blank_lines} non-blank lines "
+                            f"(>50% malformed or 0 valid rows); keeping previous rows\n"
+                        )
+                        continue
+
+                    with conn:
+                        conn.execute(
+                            "DELETE FROM host_concurrency_hourly WHERE host=? AND hour>=? AND hour<?",
+                            (host, week_start, week_end),
+                        )
+                        conn.execute(
+                            "DELETE FROM agent_activity_hourly WHERE host=? AND hour>=? AND hour<?",
+                            (host, week_start, week_end),
+                        )
+                        if conc_rows:
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO host_concurrency_hourly "
+                                "(host, hour, agent_seconds, avg_concurrent, max_concurrent, active_sessions) "
+                                "VALUES (?, ?, ?, ?, ?, ?)",
+                                conc_rows,
+                            )
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO agent_activity_hourly "
+                                "(hour, host, attr_key, agent_seconds) "
+                                "VALUES (?, ?, ?, ?)",
+                                act_rows,
                             )
                         conn.execute(
                             "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
