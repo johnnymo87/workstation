@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Tool-call output text bytes (excluding goose structuredContent duplication), size tail distribution (>=10K/16K/24K/32K/50K), spill-file re-read rates, and repeated polling-loop streaks across goose and opencode.",
+  "description": "Tool-call output text bytes (excluding goose structuredContent duplication), size tail distribution (>=10K/16K/24K/32K/50K), within-session spill-file re-read rates, and top repeated polling commands across goose and opencode. Telemetry begins 2026-11-16.",
   "editable": false,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -384,7 +384,7 @@
         "type": "frser-sqlite-datasource",
         "uid": "llm-ledger"
       },
-      "description": "Most-repeated shell/bash polling commands within sessions (normalized whitespace, >=3 total calls or >=2 consecutive calls per session).",
+      "description": "Most-repeated shell/bash commands within sessions whose last_ts falls in the window (normalized whitespace, >=3 total calls or >=2 consecutive calls per session; alternating sleep+check loops have Max Streak = 1).",
       "fieldConfig": {
         "defaults": {},
         "overrides": []
@@ -412,7 +412,7 @@
           "timeColumns": []
         }
       ],
-      "title": "Top Repeated Polling Streaks",
+      "title": "Top Repeated Polling Commands",
       "type": "table"
     }
   ],
