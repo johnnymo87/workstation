@@ -251,7 +251,7 @@ elif [ "$sig" != "$prev_sig" ] || [ $(( now - prev_at )) -ge $(( EM_CI_REMIND_H 
   [ "${#body}" -le 3500 ] || body="${body:0:3500}... (truncated; see the Actions tab)"
   msg="$head
 $body
-Runbook: $EM_CI_RUNBOOK (fallback: set repo variable FORCE_HOSTED=true)"
+Runbook: $EM_CI_RUNBOOK (no hosted fallback: CI needs an em-ci runner back)"
 fi
 
 if [ -n "$msg" ]; then
