@@ -19,9 +19,13 @@
 #                 Python venvs (~0.95G each, nothing else ever removes them) and
 #                 pruning of devenv's shell-*.sh caches (2026-10-01). Deletes
 #                 ONE cache directory per worktree, never the worktree. It
-#                 shares the /proc probe (pathsInUsePy) and the opencode-session
-#                 probe (sessionOwnsPy) with tmp-scratch-sweep. Cloudbox has no
-#                 devenv worktree population to speak of, so it gets no unit.
+#                 also unpins idle projects' devenv shells (the GC-root links
+#                 that keep their /nix/store closures alive; 2026-12-01); the
+#                 daily home-manager auto-expire GC (00:00) then frees the
+#                 unpinned closures. It shares the /proc probe (pathsInUsePy)
+#                 and the opencode-session probe (sessionOwnsPy) with
+#                 tmp-scratch-sweep. Cloudbox has no devenv worktree population
+#                 to speak of, so it gets no unit.
 #
 #   disk-watch    BOTH NixOS HOSTS. The between-cleanups threshold alarm. One
 #                 implementation, instantiated per host with its own thresholds
@@ -331,9 +335,11 @@ let
   # session that is USING the venv right now rather than about protecting data.
   # They are still written fail-safe: any "cannot tell" keeps the venv.
   #
-  # TWO PHASES, IN THIS ORDER, and the order is load-bearing:
+  # THREE PHASES, IN THIS ORDER, and the order is load-bearing:
   #   1. venv decisions, for registered linked worktrees only;
-  #   2. shell-*.sh cache pruning, for every .devenv dir.
+  #   2. shell-*.sh cache pruning, for every .devenv dir;
+  #   3. devenv GC-root pins: unpin the shells of idle projects (see the phase
+  #      itself, below, for why and for the knobs).
   # Phase 2 unlinks files, which bumps the mtime of the .devenv directory --
   # and .devenv is INSIDE the worktree phase 1 judges for idleness. Pruned
   # first, a worktree would look touched this minute and keep its venv for
@@ -343,8 +349,23 @@ let
   # times back after pruning (a cache prune is not activity); without that, a
   # worktree idling toward the window has its clock reset every night a prune
   # fires, and its venv goes at 5-6 days idle instead of 3.
+  #
+  # The same reasoning orders phase 3 after both: it judges idleness over the
+  # whole project tree, .devenv included, so anything phases 1 and 2 do to that
+  # tree must leave its times alone or a project would look touched tonight by
+  # the sweep's own hand. Phase 1's rmtree of the venv bumps .devenv/state, so
+  # it puts that directory's times back, exactly as phase 2 does for .devenv.
+  #
+  # Knobs, all environment, all supplied with shipped defaults by the wrapper:
+  #   VENV_SWEEP_AGE_DAYS / _MIN_MB / _SHELL_AGE_DAYS   phases 1 and 2
+  #   VENV_SWEEP_PIN_AGE_DAYS    (14)  phase 3: a project untouched this long
+  #                                    loses its devenv pins
+  #   VENV_SWEEP_PIN_ROOTS       ($HOME, space-separated) phase 3 only touches
+  #                                    pins whose project lives under one
+  #   VENV_SWEEP_GCROOTS_DIR     (/nix/var/nix/gcroots/auto) TEST SEAM: where
+  #                                    phase 3 enumerates GC-root entries
   venvSweepPy = ''
-    import fnmatch, os, shutil, sqlite3, stat, subprocess, time
+    import fnmatch, os, re, shutil, sqlite3, stat, subprocess, time
 
     ${pathsInUsePy}
 
@@ -353,6 +374,9 @@ let
     age_days = int(os.environ["VENV_SWEEP_AGE_DAYS"])
     min_mb = int(os.environ["VENV_SWEEP_MIN_MB"])
     shell_age_days = int(os.environ["VENV_SWEEP_SHELL_AGE_DAYS"])
+    pin_age_days = int(os.environ["VENV_SWEEP_PIN_AGE_DAYS"])
+    pin_roots = [r.rstrip("/") or "/" for r in os.environ["VENV_SWEEP_PIN_ROOTS"].split()]
+    GCROOTS_DIR = os.environ["VENV_SWEEP_GCROOTS_DIR"]
     roots = [r.rstrip("/") or "/" for r in os.environ["VENV_SWEEP_ROOTS"].split()]
     SESSION_DB = os.environ["VENV_SWEEP_SESSION_DB"]
     GOOSE_DB = os.environ.get("VENV_SWEEP_GOOSE_DB") or GOOSE_SESSION_DB_DEFAULT
@@ -367,6 +391,7 @@ let
     now = time.time()
     cutoff = now - age_days * 86400
     shell_cutoff = now - shell_age_days * 86400
+    pin_cutoff = now - pin_age_days * 86400
     uid = os.getuid()
     MB = 1024 * 1024
     VENV_REL = os.path.join(".devenv", "state", "venv")
@@ -432,8 +457,12 @@ let
             dirnames[:] = descend
         return total // MB, crossed
 
-    def last_activity(root, skip):
+    def last_activity(root, skip, cutoff=cutoff):
         """(newest_mtime, path, complete) -- stops at the first entry newer than `cutoff`.
+
+        `cutoff` defaults to the venv window (bound at definition, so phases 1
+        and 2 are unchanged); phase 3 passes its own, longer, pin window rather
+        than getting a second copy of this walk.
 
         "Idle" has to mean NOTHING ANYWHERE UNDER the worktree changed within
         the window. A directory's own mtime only moves when its top-level
@@ -693,7 +722,10 @@ let
     warned_proc = []
 
     def liveness_block(wt):
-        """None if the worktree is demonstrably unused, else the reason to keep it."""
+        """None if the directory is demonstrably unused, else the reason to keep it.
+
+        Shared by phases 1 and 3: a worktree for its venv, a project for its pins.
+        """
         paths = {wt: wt}
         try:
             paths[os.path.realpath(wt)] = wt
@@ -708,7 +740,7 @@ let
             # "Could not look" is not "nothing is there". Keep every venv.
             if not warned_proc:
                 warned_proc.append(1)
-                print("  WARN: cannot read %s (%s); keeping every venv this run" % (proc_dir, exc))
+                print("  WARN: cannot read %s (%s); keeping every venv and devenv pin this run" % (proc_dir, exc))
             return "liveness probe failed"
         owner = session_owns(wt, SESSION_DB, missing="unknown", goose_db_path=GOOSE_DB)
         if owner == "session":
@@ -746,11 +778,27 @@ let
             print("  would remove %dM %s (idle >%dd; %s)" % (mb, target, age_days, rebuild))
             freed += mb
             continue
+        # rmtree bumps the mtime of the venv's parent, .devenv/state, which is
+        # inside the tree phase 3 judges. Removing a venv is not activity (see
+        # the phase 2 comment on the same trap), so put the times back; without
+        # it a worktree whose venv goes tonight would look touched tonight and
+        # keep its devenv pins for another pin window.
+        parent = os.path.dirname(target)
+        try:
+            pst = os.lstat(parent)
+        except OSError:
+            pst = None
         try:
             shutil.rmtree(target)
         except OSError as exc:
             print("  WARN: could not fully remove %s: %s" % (target, exc))
             continue
+        finally:
+            if pst is not None:
+                try:
+                    os.utime(parent, ns=(pst.st_atime_ns, pst.st_mtime_ns))
+                except OSError:
+                    pass
         print("  removed %dM %s (idle >%dd; %s)" % (mb, target, age_days, rebuild))
         freed += mb
     print("  venv sweep %s %d MB" % ("would free" if dry_run else "freed", freed))
@@ -826,11 +874,222 @@ let
     print("  shell cache prune: %s %d files (%.1f MB), older than %dd, newest per dir kept"
           % ("would remove" if dry_run else "removed", shell_files,
              shell_bytes / MB, shell_age_days))
+
+    # ---- phase 3: devenv GC-root pins --------------------------------------
+    #
+    # WHY. devenv registers every shell it builds as a Nix GC root, a link in
+    # <project>/.devenv/gc/ that the daemon also lists under
+    # /nix/var/nix/gcroots/auto. Nothing ever drops them, so a project last
+    # entered months ago still pins its whole shell closure: on 2026-12-01, 33
+    # such links older than 14 days held ~19.7 GB that no other root did.
+    # This phase only DROPS the roots; it frees nothing itself. The closures are
+    # collected by the daily GC devbox already runs (home-manager's autoExpire,
+    # users/dev/home.devbox.nix, store.cleanup = true, 00:00 daily), so what is
+    # unpinned at 02:15 is freed at the next 00:00, within ~22 hours. The weekly
+    # nix.gc and hosts/devbox/nix-gc-floor.nix remain as before.
+    # Unpinning is safe for the same reason a venv removal is: the next
+    # `devenv shell` / direnv entry re-evaluates and re-pins, costing a rebuild
+    # (the log line says so). It is NOT safe to unpin under a live shell, whose
+    # closure would then be collected from beneath it, hence the guards.
+    #
+    # WHAT IS UNLINKED. Only the project's own links in .devenv, by an
+    # allowlist of the names devenv writes: gc/shell, gc/shell-<n>-link,
+    # gc/task-config-*, gc/procfilescript, bash, bash-bash. Never
+    # .devenv/profile, state/**/.python-gcroot or anything else, and never the
+    # gcroots/auto entry (it dangles afterwards and nix drops it itself). And
+    # never anything under ~/.local/share/devenv: it holds timestamped links
+    # that are not GC roots, and is not this sweeper's to touch.
+    #
+    # WHAT COUNTS AS IDLE. The project tree walk of phase 1 (last_activity), over
+    # the PIN window, with nothing skipped. The pin links and .devenv itself are
+    # in that walk ON PURPOSE: devenv rewrites gc/shell on every shell entry, so
+    # entering a project's shell keeps it pinned for pin_age_days more, which is
+    # exactly "somebody still uses this". A linked worktree must also have an
+    # idle admin gitdir; a primary checkout or a plain directory has no admin
+    # check. Any "cannot tell" (unreadable subtree, missing admin gitdir) keeps.
+    #
+    # Decisions are per PROJECT, once, and the liveness probe is repeated
+    # immediately before each project's unlink, as phase 1 does: the idleness
+    # walks are minutes of work on a box where a shell can start anywhere.
+    def pin_rel(p):
+        """(project_dir, rel_to_.devenv) if `p` is a pin devenv writes, else None."""
+        marker = os.sep + ".devenv" + os.sep
+        start = 0
+        while True:
+            i = p.find(marker, start)
+            if i < 0:
+                return None
+            rel = p[i + len(marker):]
+            if PIN_REL_RE.match(rel):
+                return p[:i], rel
+            start = i + 1
+
+    PIN_REL_RE = re.compile(
+        r"^(gc/shell|gc/shell-[0-9]+-link|gc/task-config-[^/]+|gc/procfilescript|bash|bash-bash)$")
+
+    def under_pin_root(p):
+        return any(p == r or p.startswith(r.rstrip("/") + "/") for r in pin_roots)
+
+    def pin_candidate(entry):
+        """(project_dir, pin_path) for a gcroots entry that is one of OUR devenv pins, else None.
+
+        Silent on every rejection: most of the gcroots dir is other people's
+        roots, and a dangling entry is nix's to remove. Only readlink() of the
+        entry and lstat() of the pin are used; nothing is followed.
+        """
+        try:
+            if not stat.S_ISLNK(os.lstat(entry).st_mode):
+                return None
+            p = os.readlink(entry)
+        except OSError:
+            return None
+        if not os.path.isabs(p) or os.path.normpath(p) != p:
+            return None
+        hit = pin_rel(p)
+        if hit is None:
+            return None
+        d, rel = hit
+        if not under_pin_root(d):
+            return None
+        try:
+            pst = os.lstat(p)
+            target = os.readlink(p)
+        except OSError:
+            return None
+        if not stat.S_ISLNK(pst.st_mode) or pst.st_uid != uid or not target.startswith("/nix/store/"):
+            return None
+        # No symlink between D and the pin (and D itself a real directory):
+        # lstat() of the pin alone would follow a symlinked .devenv or gc
+        # straight out of the project.
+        comps = [d, os.path.join(d, ".devenv")]
+        if rel.startswith("gc/"):
+            comps.append(os.path.join(d, ".devenv", "gc"))
+        if not all(real_dir(c) for c in comps):
+            return None
+        return d, p
+
+    pins = {}
+    pins_scan_ok = True
+    try:
+        gc_entries = sorted(os.listdir(GCROOTS_DIR))
+    except OSError as exc:
+        pins_scan_ok = False
+        gc_entries = []
+        print("  WARN: cannot read gcroots dir %s (%s); skipping devenv pin prune" % (GCROOTS_DIR, exc))
+    for name in gc_entries:
+        hit = pin_candidate(os.path.join(GCROOTS_DIR, name))
+        if hit is not None:
+            pins.setdefault(hit[0], set()).add(hit[1])
+
+    unpinned_links = 0
+    unpinned_dirs = 0
+    kept_dirs = 0
+    ready = []                       # (project, links, idle_days) past the idleness test
+
+    def pin_keep(d, links, why):
+        """Count a kept project; log it only if it had a pin past the cutoff."""
+        global kept_dirs
+        kept_dirs += 1
+        try:
+            oldest = min(os.lstat(l).st_mtime for l in links)
+        except (OSError, ValueError):
+            oldest = None
+        if oldest is not None and oldest < pin_cutoff:
+            print("  keep pins %s (%s)" % (d, why))
+
+    for d in sorted(pins):
+        links = sorted(pins[d])
+        newest, where, complete = last_activity(d, None, pin_cutoff)
+        if newest >= pin_cutoff:
+            pin_keep(d, links, "touched %.1fd ago: %s" % (
+                (now - newest) / 86400, os.path.relpath(where, d)))
+            continue
+        if not complete:
+            pin_keep(d, links, "could not read the whole project; cannot tell if idle")
+            continue
+        idle_days = (now - newest) / 86400
+        # A linked worktree's commits and checkouts touch only its admin gitdir.
+        try:
+            gst = os.lstat(os.path.join(d, ".git"))
+        except OSError:
+            gst = None
+        if gst is not None and stat.S_ISREG(gst.st_mode):
+            admin = admin_gitdir(d)
+            if admin is None:
+                pin_keep(d, links, "admin gitdir missing or unreadable; cannot see commit activity")
+                continue
+            anewest, awhere, acomplete = last_activity(admin, None, pin_cutoff)
+            if anewest >= pin_cutoff:
+                pin_keep(d, links, "git admin dir touched %.1fd ago: %s" % (
+                    (now - anewest) / 86400, os.path.relpath(awhere, admin)))
+                continue
+            if not acomplete:
+                pin_keep(d, links, "could not read the admin gitdir; cannot tell if idle")
+                continue
+            idle_days = min(idle_days, (now - anewest) / 86400)
+        ready.append((d, links, idle_days))
+
+    for d, links, idle_days in ready:
+        if pre_hook:
+            try:
+                subprocess.run([pre_hook, d], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30)
+            except Exception:
+                pass
+        why = liveness_block(d)
+        if why:
+            pin_keep(d, links, why)
+            continue
+        # An unpin is not activity either: unlinking bumps .devenv and .devenv/gc,
+        # and both are inside the tree phase 1 and the next night's phase 3 judge.
+        saved = []
+        for dd in (os.path.join(d, ".devenv"), os.path.join(d, ".devenv", "gc")):
+            try:
+                saved.append((dd, os.lstat(dd)))
+            except OSError:
+                pass
+        n = 0
+        for p in links:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            # Still a symlink, still ours, and STILL OLD: devenv rewrites a link
+            # on every shell entry, so one whose mtime has moved past the cutoff
+            # since the idleness walk was entered after it, and is in use.
+            if (not stat.S_ISLNK(st.st_mode) or st.st_uid != uid
+                    or st.st_mtime >= pin_cutoff):
+                continue
+            if not dry_run:
+                try:
+                    os.unlink(p)
+                except OSError as exc:
+                    print("  WARN: could not unpin %s: %s" % (p, exc))
+                    continue
+            n += 1
+        if not dry_run:
+            for dd, st in saved:
+                try:
+                    os.utime(dd, ns=(st.st_atime_ns, st.st_mtime_ns))
+                except OSError:
+                    pass
+        if n:
+            unpinned_links += n
+            unpinned_dirs += 1
+            print("  %s %s: %d links, idle %.1fd (rebuild: cd %s && devenv shell)" % (
+                "would unpin" if dry_run else "unpinned", d, n, idle_days, d))
+    if pins_scan_ok:
+        print("  devenv pin prune: %s %d links in %d projects, kept %d projects" % (
+            "would unpin" if dry_run else "unpinned", unpinned_links, unpinned_dirs, kept_dirs))
   '';
 
   venvSweepAgeDays = 3;
   venvSweepMinMb = 50;
   venvSweepShellAgeDays = 2;
+  # Phase 3: a project untouched for this long loses its devenv GC-root pins
+  # (Jonathan, 2026-12-01: "cleaning up shell pins older than N days"; N = 14).
+  venvSweepPinAgeDays = 14;
 
   # ==========================================================================
   # cargoReapPy: daytime reaping of idle cargo target/ directories.
@@ -3238,7 +3497,9 @@ lib.mkMerge [
 
   # ==========================================================================
   # DEVBOX venv-sweep: nightly removal of idle worktrees' devenv Python venvs,
-  # and pruning of devenv's shell-*.sh caches.
+  # pruning of devenv's shell-*.sh caches, unpinning of idle projects' devenv
+  # shells (phase 3, in venvSweepPy); the daily home-manager GC frees what they
+  # held.
   #
   # Why it exists and why deleting is safe: see venvSweepPy above. The short
   # form is ~0.95G per eternal-machinery worktree, nothing ever removing one,
@@ -3254,8 +3515,14 @@ lib.mkMerge [
   # NO sudo, for the same reason as tmp-scratch-sweep: every candidate is
   # rejected unless it is owned by this uid.
   #
+  # NO GC HERE. Unpinning frees nothing until the store is collected, and devbox
+  # already collects it every day at 00:00 (home-manager autoExpire,
+  # store.cleanup = true), so a pin dropped at 02:15 is freed within ~22 hours.
+  # nix-gc-floor and the weekly nix.gc stay as they are.
+  #
   # Rehearse before trusting it on a host it has never run on:
   #   VENV_SWEEP_DRY_RUN=1 ~/.local/bin/venv-sweep
+  # The first pass over the real tree is the one nobody can check afterwards.
   # ==========================================================================
   (lib.mkIf isDevbox {
     home.file.".local/bin/venv-sweep" = {
@@ -3278,10 +3545,16 @@ lib.mkMerge [
         export VENV_SWEEP_MIN_MB="''${VENV_SWEEP_MIN_MB:-${toString venvSweepMinMb}}"
         export VENV_SWEEP_SHELL_AGE_DAYS="''${VENV_SWEEP_SHELL_AGE_DAYS:-${toString venvSweepShellAgeDays}}"
         export VENV_SWEEP_SESSION_DB="''${VENV_SWEEP_SESSION_DB:-$HOME/.local/share/opencode/opencode.db}"
+        # Phase 3. PIN_ROOTS bounds which projects' pins may be touched (the
+        # python also demands the .devenv/gc shape, ownership and a /nix/store
+        # target). GCROOTS_DIR is a test seam: nothing shipped overrides it.
+        export VENV_SWEEP_PIN_AGE_DAYS="''${VENV_SWEEP_PIN_AGE_DAYS:-${toString venvSweepPinAgeDays}}"
+        export VENV_SWEEP_PIN_ROOTS="''${VENV_SWEEP_PIN_ROOTS:-$HOME}"
+        export VENV_SWEEP_GCROOTS_DIR="''${VENV_SWEEP_GCROOTS_DIR:-/nix/var/nix/gcroots/auto}"
 
         log() { echo "[venv-sweep] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
-        log "Sweeping idle worktree venvs in $VENV_SWEEP_ROOTS (idle >''${VENV_SWEEP_AGE_DAYS}d, >=''${VENV_SWEEP_MIN_MB}MB; shell caches >''${VENV_SWEEP_SHELL_AGE_DAYS}d)..."
+        log "Sweeping idle worktree venvs in $VENV_SWEEP_ROOTS (idle >''${VENV_SWEEP_AGE_DAYS}d, >=''${VENV_SWEEP_MIN_MB}MB; shell caches >''${VENV_SWEEP_SHELL_AGE_DAYS}d; devenv pins under $VENV_SWEEP_PIN_ROOTS idle >''${VENV_SWEEP_PIN_AGE_DAYS}d)..."
         # A python failure is logged, not propagated: a unit in `failed` is a
         # state nobody reads, and tomorrow's run is the retry.
         python3 - <<'PYEOF' || log "WARN: venv sweep failed"
@@ -3293,7 +3566,7 @@ lib.mkMerge [
 
     systemd.user.services.venv-sweep = {
       Unit = {
-        Description = "Sweep idle worktrees' devenv Python venvs";
+        Description = "Sweep idle worktrees' devenv venvs and unpin idle devenv shells";
       };
       Service = {
         Type = "oneshot";

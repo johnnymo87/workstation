@@ -1681,8 +1681,8 @@
           echo "GATE FAILURE: venv-sweep suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")" = 80 ] || {
-          echo "GATE FAILURE: expected 80 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")" = 133 ] || {
+          echo "GATE FAILURE: expected 133 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")." >&2
           exit 1
         }
