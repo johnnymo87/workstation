@@ -272,5 +272,6 @@ longer poll or self-wake:
 ## After merge
 
 On a repo that deploys, merged is not live. When the user cares that it
-deploys, hand off to `monitoring-deployments`. Any other post-merge step is in
+deploys, hand off to `monitoring-deployments`: one pass, and where lgtm watches
+the rollout, its wake brings you back, so no loop there either. Any other post-merge step is in
 the repo's `AGENTS.md` or skills, or in your instructions.

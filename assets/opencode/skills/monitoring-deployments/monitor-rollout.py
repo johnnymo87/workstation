@@ -10,13 +10,15 @@ merge green and still fail to reach prod (image build fails, the GitOps
 trigger never fires, the new pods crashloop). This script holds the rollout
 the way monitor-pr.py holds the PR.
 
-Each invocation polls for up to --budget-seconds (default 60), then returns.
-The caller re-invokes in a loop until exit 0/1/2. The 60s cap is
-deliberate: Anthropic prompt-cache TTL is 5 min, so any
-single bash call that blocks the model longer than that expires warm cache
-and costs full prompt input on the next turn. Capping at 60s keeps the model
-in the loop for fix-as-you-go work AND keeps the cache warm. Do NOT raise the
-budget to "just wait it out" -- re-invoke instead.
+Each invocation is ONE PASS: it polls for up to --budget-seconds (default
+60), then returns. Do not wrap it in a loop. lgtm-shepherd's rollout sweep
+already runs this script every few minutes for the repos in its rollout
+config and wakes the PR's author on an outcome; the skill says when an
+agent may wait instead, and caps it (SKILL.md, "Exit 3: who is watching?").
+The 60s cap is deliberate: Anthropic prompt-cache TTL is 5 min, so a single
+bash call that blocks the model longer than that expires warm cache and
+costs full prompt input on the next turn. Do NOT raise the budget to "just
+wait it out".
 
 This script is intentionally topology-agnostic: it takes every cluster
 context, namespace, and deployment as arguments and hardcodes nothing about
@@ -35,7 +37,8 @@ Exit codes:
      deployment, bad args, malformed JSON). Surface to the user; do not
      silently retry.
   3  Still rolling -- PR not merged yet, deployment spec not yet bumped to the
-     new tag, or pods mid-update. Legitimate idle-wait; re-invoke.
+     new tag, or pods mid-update. Not a cue to run again: see SKILL.md,
+     "Exit 3: who is watching?".
   4  Rolled out AS AN ANCESTOR of a later commit, and healthy. The deployed
      tag is not your commit's tag, but the commit it names provably CONTAINS
      your commit, so your change IS live. This is the merge-queue batching
@@ -64,19 +67,10 @@ Merge-queue batching (why exit 4 exists):
   cannot resolve or cannot prove containment for stays "still rolling"
   (exit 3), which is the safe direction to be wrong in.
 
-Usage in the SKILL.md loop body:
-    while true; do
-      python monitor-rollout.py --pr 1234 \
-        --target UAT:my-uat-ctx:uat-ns:my-service \
-        --target PROD:my-prod-ctx:prod-ns:my-service
-      case $? in
-        0) break ;;                # rolled out & healthy
-        1) <investigate per stdout>; ;;   # then re-invoke
-        2) <surface to user>; exit ;;
-        3) ;;                      # still rolling, re-invoke
-        4) break ;;                # live as an ancestor of a batch head
-      esac
-    done
+Usage (one pass; the exit code decides what happens next, per SKILL.md):
+    python monitor-rollout.py --merge-sha <sha> --repo <owner>/<repo> \
+      --target UAT:my-uat-ctx:uat-ns:my-service \
+      --target PROD:my-prod-ctx:prod-ns:my-service
 """
 import argparse
 import hashlib
@@ -863,7 +857,7 @@ def parse_args(argv=None):
         "--budget-seconds", type=int, default=DEFAULT_BUDGET_SEC,
         help=f"Max wall-clock budget per invocation (default: "
              f"{DEFAULT_BUDGET_SEC}). Capped by the Anthropic prompt-cache TTL; "
-             f"re-invoke in a loop rather than raising this.",
+             f"do not raise it to wait out a rollout.",
     )
     parser.add_argument(
         "--interval", type=int, default=DEFAULT_INTERVAL_SEC,
@@ -871,6 +865,16 @@ def parse_args(argv=None):
              f"{DEFAULT_INTERVAL_SEC}).",
     )
     return parser.parse_args(argv)
+
+
+# Last line of every exit-3 run. lgtm-shepherd reads only the exit code, so
+# this is written for an agent: it used to say "Re-invoke.", and agents re-ran
+# the script for as long as a deploy took (lgtm-0q1b.53).
+STILL_ROLLING_NEXT = (
+    "One pass done. Do not re-run this in a loop: see monitoring-deployments, "
+    "\"Exit 3: who is watching?\" -- where lgtm-shepherd's rollout watcher "
+    "covers the repo, end the turn and it wakes you."
+)
 
 
 def main(argv=None):
@@ -902,7 +906,8 @@ def main(argv=None):
                 break
             print(f"  PR #{args.pr}: state={state}, not merged yet")
             if not sleep_within_budget(deadline, args.interval):
-                print("\nBudget elapsed; PR not merged yet. Re-invoke.")
+                print("\nBudget elapsed; PR not merged yet.")
+                print(STILL_ROLLING_NEXT)
                 sys.exit(EXIT_STILL_WAITING)
 
     if len(merge_sha) < SHORT_SHA_LEN:
@@ -947,7 +952,8 @@ def main(argv=None):
             print(f"\n{msg}")
             sys.exit(code)
         if not sleep_within_budget(deadline, args.interval):
-            print(f"\nBudget elapsed; still rolling ({msg}). Re-invoke.")
+            print(f"\nBudget elapsed; still rolling ({msg}).")
+            print(STILL_ROLLING_NEXT)
             sys.exit(EXIT_STILL_WAITING)
         print(f"  ...sleeping {args.interval}s ({msg})")
 
