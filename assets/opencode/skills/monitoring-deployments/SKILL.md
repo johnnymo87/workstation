@@ -41,9 +41,8 @@ cluster/namespace/registry names back into this SKILL.md or the script.
 
 ## Tooling: monitor-rollout.py
 
-A companion script polls the rollout and prints the next action. It mirrors
-`shepherding-pull-requests/monitor-pr.py`: each invocation has a ~60s
-wall-clock budget (Anthropic prompt-cache TTL is 5 min; a longer blocking call
+A companion script polls the rollout and prints the next action. Each
+invocation has a ~60s wall-clock budget (Anthropic prompt-cache TTL is 5 min; a longer blocking call
 expires warm cache), so **you re-invoke it in a loop** — the script owns the
 within-60s pacing, you own the loop and the fix step.
 

@@ -6,6 +6,7 @@ which is why the reasoning is preserved rather than compressed to a rule.
 
 ## Contents
 
+- Two reviews, two roles: the bot review and the gating lgtm review
 - Determining whether a PR is lgtm-bound, and the config-shape trap
 - The failure asymmetry that decides which way to fail when unsure
 - Re-requesting review: who to re-request and who to leave alone
@@ -13,9 +14,25 @@ which is why the reasoning is preserved rather than compressed to a rule.
 - Why `reviewDecision` behaves the way it does, with measured values
 - Never use a bot trigger comment
 
-### Once, before the loop: determine if this PR is lgtm-bound
+### Two reviews, two roles
 
-`~/projects/lgtm` runs an AI review daemon on a configured set of repos. If this PR is in scope, you MUST wait for a non-bot reviewer (lgtm dispatches under a real human GitHub identity) to APPROVE before exiting -- CI green + comments resolved is necessary but not sufficient. lgtm typically dispatches within ~10 min of CI going green.
+On an lgtm-bound PR expect two reviews at very different times:
+
+| Reviewer | When | Identity in the API | Role |
+|---|---|---|---|
+| Gemini or another review bot | minutes after opening or pushing | `user.type: "Bot"` | **Advisory.** Answer its threads on the merits; its verdict never gates, and it is never re-requested |
+| lgtm's dispatched session | ~10 min after CI goes green | `user.type: "User"` (a pool identity under a real human PAT) | **Gating** on lgtm-bound repos: the approval you are waiting for |
+
+The bot arrives early and its threads are done within one wake, which makes the
+PR feel finished. It is not, on an lgtm-bound repo: the gating review is still
+coming. You do not wait for it in the turn: its threads wake you, and its
+approval goes to the human. Auto-merge waits for that approval only where the
+base branch requires one; see `SKILL.md`, "Merging". On repos lgtm does not
+review, no second review is coming.
+
+### Determine whether this PR is lgtm-bound
+
+`~/projects/lgtm` runs an AI review daemon on a configured set of repos. If this PR is in scope, it is not landable until a non-bot reviewer (lgtm dispatches under a real human GitHub identity) APPROVES -- CI green + comments resolved is necessary but not sufficient, and a report that calls it ready without that approval is wrong. lgtm typically dispatches within ~10 min of CI going green.
 
 **Two conditions, and repo presence is only the first.** A PR is lgtm-bound iff the repo is listed AND the PR's **author** is admitted. The effective allowlist is `authors ∪ reviewers ∪ repos[R].authors` (plus `onRequestAuthors`, which is admitted only when an lgtm reviewer is explicitly requested). **`reviewers` is in that union** — lgtm treats its reviewer pool as implicitly-trusted authors, since they are already trusted enough to review as. Source of truth is `filterByAuthors` in `lgtm/src/discover.ts`; `monitor-pr.py` implements it, including the back-compat rule that no author config at all means no filtering.
 
@@ -47,9 +64,8 @@ If `~/projects/lgtm/lgtm.yml` doesn't exist on this machine (e.g. devbox), treat
 >
 > A safety argument that holds for a bounded delay and gets silently reused for an unbounded one is its own defect class — which is why the check is worth having even though the case that prompted it turned out not to be an instance.
 >
-> **Fail toward lgtm-bound (keep waiting) when unsure.** Over-waiting is visible and interruptible; a wrong early exit looks like a decision and silently drops the PR. Note this is the opposite of what an earlier draft of this section said.
+> **Fail toward lgtm-bound when unsure** (report the PR as still awaiting lgtm's approval). Over-waiting is visible and interruptible; a wrong "ready" looks like a decision and silently drops the PR. Note this is the opposite of what an earlier draft of this section said.
 
-Cache the answer in a shell var (e.g. `LGTM_BOUND=yes`) for the loop.
 
 
 ### Re-requesting review
@@ -94,7 +110,7 @@ Why the field behaves that way: `reviewDecision` is only ever `REVIEW_REQUIRED` 
 | #191 | APPROVED | 0 | APPROVED |
 | #38 | none | 0 | *(null)* |
 
-`js-repo#208` is the incident this paragraph exists for: CI green, all eight threads resolved, settled head — the exact state tier 0b is for — and an agent following the previous wording of this section waited on a lane that had never once fired on that repo (12 tier-0b firings in the surrounding week, every one on one of three work repos; zero on `js-repo` or a deploy-config repo, which have **no** open PR reporting `REVIEW_REQUIRED`). What rescued it was tier 0, three minutes after a human re-requested by hand. That is the "stalled-but-healthy trap" below, reached by following this skill.
+`js-repo#208` is the incident this paragraph exists for: CI green, all eight threads resolved, settled head — the exact state tier 0b is for — and an agent following the previous wording of this section waited on a lane that had never once fired on that repo (12 tier-0b firings in the surrounding week, every one on one of three work repos; zero on `js-repo` or a deploy-config repo, which have **no** open PR reporting `REVIEW_REQUIRED`). What rescued it was tier 0, three minutes after a human re-requested by hand. That is the "stalled-but-healthy" state in `SKILL.md`, reached by following this skill.
 
 **`monitor-pr.py` is the tiebreaker when the prose and the script disagree.** On #208 it said `Stale non-APPROVED review(s) from @<reviewer> predate current HEAD. Re-request review:` — and it was right. The script keys on "has this reviewer seen the current head", which is the question that actually matters, and it does not carry the `REVIEW_REQUIRED` assumption this section used to. If it tells you to re-request, do it.
 
