@@ -333,25 +333,25 @@ configured. Check before you send; do not assume it works.
   not start with "Sessions on machines other than" or "No sessions on other
   machines", the machine's pigeon predates remote discovery: treat
   cross-machine as unavailable.
-- **Send as usual.** Use the same `swarm_send` with the session's `ses_` id.
-  `msg_id`, `kind`, `priority` and `reply_to` are carried across unchanged.
-  Normally it lands within seconds. If the target's machine is asleep (or
-  down), pigeon's worker holds the message for up to 24 hours. It is then
+- **Send as usual.** Use the same `swarm_send` with the session's `ses_` or
+  `gse_` id. `msg_id`, `kind`, `priority` and `reply_to` are carried across
+  unchanged. Normally it lands within seconds. If the target's machine is asleep
+  (or down), pigeon's worker holds the message for up to 24 hours. It is then
   delivered when the machine wakes, or you get a failure notice about a day
-  later. You are not told separately that it is being held. So silence proves nothing, and a payload whose meaning depends on time
-  should say when it was written.
-- **A goose session (`gse_…`) on another machine is reachable only once it
-  has reached out across machines itself**: it launched you with
-  `swarm_launch`, or a message it sent to another machine was accepted. So a
-  session a goose session launched can always `swarm_send` its report back to
-  the `gse_` id named in the launch framing. **Stall-watch program
-  coordinators are the exception**: they accept relayed messages without
-  having reached out, and `swarm_list remote: true` lists them (and
-  `coordinator <tag>` finds them). Any other `gse_` on another machine is
-  refused at once with a 409. If the 409 says "no machine has registered it
-  with the relay" and that session contacted you just now, retry in a few
-  minutes. `swarm_list remote: true` lists no other goose sessions, so get
-  the id from the message or the launch that named it.
+  later. You are not told separately that it is being held. So silence proves
+  nothing, and a payload whose meaning depends on time should say when it was
+  written.
+- **A goose session (`gse_…`) on another machine is reachable only if** it has
+  reached out across machines itself (it launched you with `swarm_launch`, or a
+  message it sent to another machine was accepted), **or** it was started by
+  `swarm_launch` (pigeon grants remote reachability at launch, so you can send
+  follow-ups to the `gse_` id named in `launch.result`), **or** it is a
+  **stall-watch program coordinator** (listed by `swarm_list remote: true` and
+  found by `coordinator <tag>`). Any other `gse_` on another machine is refused
+  at once with a 409. If the 409 says "no machine has registered it with the
+  relay" and that session contacted you just now, retry in a few minutes.
+  `swarm_list remote: true` lists no other goose sessions, so get the id from
+  the message or the launch that named it.
 - **Read the failure notice's verb; it tells you what to do.** A cross-machine
   `delivery.failed` comes from the receiving machine or the worker:
   - "was NOT received … safe to resend": resend once (but see
@@ -388,22 +388,33 @@ configured. Check before you send; do not assume it works.
 ## Starting a session on another machine: `swarm_launch`
 
 `swarm_launch {machine, directory, prompt, tag?}` starts a **fresh** headless
-opencode session on another machine with your prompt. Use it when work has to
-happen on that machine (a deploy, a rebuild check, something only it can
-reach) instead of asking the human to paste commands, or borrowing an existing
-session there that was doing something else.
+**goose** session (`gse_…`) on another machine with your prompt. Use it when
+work has to happen on that machine (a deploy, a rebuild check, something only
+it can reach) instead of asking the human to paste commands, or borrowing an
+existing session there that was doing something else.
 
-Goose sessions have the same tool (from honk's swarm extension, along with
-`swarm_schedule` and `swarm_scheduled`). The launched session is opencode
-either way, and it reports back to the launching `ses_` or `gse_` id.
+Both goose and opencode sessions have `swarm_launch` (in goose from honk's
+swarm extension, along with `swarm_schedule` and `swarm_scheduled`). Since
+`pigeon#272` (`workstation-i0hi.9`), the launched session is **goose** on every
+host, regardless of which harness called `swarm_launch`, and it reports back to
+the launching `gse_` or `ses_` id. **Write the prompt in goose terms**
+(`delegate` with `source:`, `shell`, `load_skill` — never opencode's `Task`
+tool or `-opus` subagent handles).
 
+- **Never start another session to stand in for an in-session reviewer or
+  oracle.** Reviewers and oracles run **in-session** (`delegate` with
+  `source: "adversarial-reviewer"` or `"oracle"` in goose; the `Task` tool in
+  opencode). If the reviewer tool is unavailable in your session, stop and
+  report — never work around it by starting another session (whether via
+  `swarm_launch`, `opencode run`, `opencode-launch`, `honk launch`, or
+  `goose run`).
 - **It is off unless both machines opt in.** Yours needs
   `PIGEON_REMOTE_LAUNCH_SEND=1` (otherwise the tool errors with
   `launch_send_disabled`), and the target must list your machine in
   `PIGEON_REMOTE_LAUNCH_FROM` (otherwise `not_accepted`). Both are
   host-configuration changes for the human; do not attempt them. If the tool is
   missing from your tool list, your session predates it: it appears after the
-  serve pool restarts (the nightly reset at the latest).
+  serve restarts (the nightly reset at the latest).
 - **Refusals at call time are final for now; do not retry in a loop.** The tool
   errors at once with the reason: `launch_send_disabled` and `not_accepted` (see
   above) and `target_offline` (that machine has not polled for over a minute,
@@ -426,16 +437,21 @@ either way, and it reports back to the launching `ses_` or `gse_` id.
   cannot chain.
 - **Call it once per launch.** The tool answers at once with `accepted` or
   `pending`. The outcome arrives later as a `launch.result` swarm message from
-  `pigeon`, saying the session started (with its `ses_` id to `swarm_send`), was
-  refused, or is unconfirmed. `pending` means the daemon may already have the
-  request, so **do not call again**: a second call is a new launch and can start
-  a duplicate session. Read the result's verb as with relay failures: "Safe to
-  retry" means retry once; "UNCONFIRMED … Do NOT launch again" means message the
-  session it names, or check `swarm_list remote: true` first.
-- **A serve pool restart on the target kills the launched session**, because it
-  runs inside that pool. A launched session that upgrades pigeon may restart the
-  pigeon daemon, but must restart the pool last, from a delayed detached job,
-  after it has reported. See pigeon's `cross-device-deployment` skill.
+  `pigeon`, saying the session started (with its `gse_` id to `swarm_send`),
+  was refused, or is unconfirmed. `pending` means the daemon may already have
+  the request, so **do not call again**: a second call is a new launch and can
+  start a duplicate session. Read the result's verb as with relay failures:
+  "Safe to retry" means retry once; "UNCONFIRMED … Do NOT launch again" means
+  message the session it names, or check `swarm_list remote: true` first.
+- **Switching or restarting services on the target can cut the launched
+  session's turn.** On macOS, `home-switch` restarts `goose-serve` whenever its
+  plist changes and drops in-flight turns with no automatic resume. On cloudbox
+  and devbox, `goose-serve` has `restartIfChanged = false` and
+  `goose-turn-resume` recovers cut turns, while a home switch that adds,
+  removes, or renames the `goose-agent` slice kills running tool commands. Check
+  `predicting-switch-restarts` before switching, and run any disruptive restart
+  last from a delayed detached job after reporting back. See pigeon's
+  `cross-device-deployment` skill.
 - **Every launch is visible.** The target posts a `🚀 Remote launch from …`
   notice to the chat, and the launched session gets its own channel. There is no
   per-launch approval, so the human sees launches only after they start; launch
