@@ -138,7 +138,9 @@ Check:
       TimeoutStartSec = "5min";
       StateDirectory = "llm-quota-watch";
       StateDirectoryMode = "0700";
-      ExecStart = "${llmLedger}/bin/llm-ledger quota-watch --state-dir /var/lib/llm-quota-watch --alert-cmd ${driftAlert} --outlook-pushed-file /var/lib/llm-fleet/outlook-pushed --alert-stale-hosts devbox";
+      # --fleet-k is intentionally OFF: 2026-12-01 7d replay showed 0/2139 verdict diffs
+      # (k_fleet is still computed and recorded in quota_watch_runs for observation).
+      ExecStart = "${llmLedger}/bin/llm-ledger quota-watch --state-dir /var/lib/llm-quota-watch --alert-cmd ${driftAlert} --outlook-pushed-file /var/lib/llm-fleet/outlook-pushed --alert-stale-hosts devbox --account-map /var/lib/llm-fleet/telemetry/account-map.json";
       ExecStartPost = "${pkgs.coreutils}/bin/rm -f /var/lib/llm-quota-watch-failure/alerted";
       Environment = [ "HOME=/home/dev" ];
       NoNewPrivileges = true;

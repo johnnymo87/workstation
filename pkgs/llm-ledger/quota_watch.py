@@ -17,8 +17,16 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+# Import oc_tags (sibling directory in repo checkout or beside this file in store)
+try:
+    import oc_tags
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "oc-tags"))
+    import oc_tags
 
 CAP: float = 0.98
 RESET_DROP: float = 0.05
@@ -37,8 +45,15 @@ BLIND_MS: int = 60 * 60 * 1000  # 60 min
 GATEWAY_FEED_ALERT_MS = 30 * 60 * 1000
 HORIZON_MS: int = 24 * 60 * 60 * 1000  # 24 h
 STEP_MS: int = 5 * 60 * 1000  # 5 min
+HOUR_MS: int = 3600 * 1000  # 1 h
+WEEK_MS: int = 7 * 24 * 3600 * 1000  # 7 d
 K_MIN_BURN: float = 0.5
 STALE_INPUT_MS: int = 20 * 60 * 1000  # 20 min
+FLEET_WATERMARK_LAG_MS: int = 3 * 3600 * 1000  # 3 h (matches fleet-stale)
+FLEET_K_HOLD_MS: int = 48 * 3600 * 1000  # 48 h hold when a watermark lags
+FLEET_MIN_COVERAGE_MS: int = 24 * 3600 * 1000  # minimum shared remote coverage window
+FLEET_SHARE_MIN: float = 0.01  # plausibility floor (1%): avoids runaway k_fleet when local_u ~ 0
+DEFAULT_ACCOUNT_MAP: str = "/var/lib/llm-fleet/telemetry/account-map.json"
 
 NY_TZ = ZoneInfo("America/New_York")
 RECORD_TIMEOUT_S: float = 30.0
@@ -595,6 +610,348 @@ def subtract_excluded_max_7d(
     return max(0.0, max_7d - excl_7d)
 
 
+def load_account_map(
+    path: str | None,
+    warn_missing: bool = False,
+) -> dict[str, str | None] | None:
+    """Load remote email -> short account name map (null value = explicit ignore).
+
+    Returns None if path is None, missing, unreadable, or invalid.
+    """
+    if path is None:
+        return None
+    expanded = os.path.expanduser(path)
+    try:
+        with open(expanded, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        if warn_missing:
+            sys.stderr.write(f"quota-watch: account map not found at {expanded}\n")
+        return None
+    except Exception as e:
+        sys.stderr.write(f"quota-watch: could not read account map {expanded}: {e}\n")
+        return None
+
+    if not isinstance(raw, dict):
+        sys.stderr.write(f"quota-watch: account map {expanded} must be a JSON object\n")
+        return None
+
+    parsed: dict[str, str | None] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or (v is not None and not isinstance(v, str)):
+            sys.stderr.write(
+                f"quota-watch: invalid entry in account map {expanded} for key {k!r}; ignoring map\n"
+            )
+            return None
+        parsed[k] = v
+    return parsed
+
+
+def load_fleet_max_units(
+    conn: sqlite3.Connection,
+    since_ms: int,
+    host: str | None = None,
+) -> tuple[
+    dict[str, tuple[int | None, int | None]],
+    dict[int, float],
+    dict[str, dict[int, float]],
+    dict[str, dict[int, float]],
+]:
+    """Load remote coverage/watermarks and hourly Max list-price token units (opus_list_cost).
+
+    Returns (remote_hosts_info, local_max_units, local_tc_acct_units, remote_max_acct_units),
+    where remote_hosts_info maps host -> (first_hour, exported_through).
+    All tables beyond `hourly` are optional so older DBs degrade cleanly.
+    """
+    remote_hosts_info: dict[str, tuple[int | None, int | None]] = {}
+    try:
+        if host is not None:
+            wm_rows = conn.execute(
+                "SELECT host, first_hour, exported_through FROM remote_hosts WHERE host != ?",
+                (host,),
+            ).fetchall()
+        else:
+            wm_rows = conn.execute(
+                "SELECT host, first_hour, exported_through FROM remote_hosts"
+            ).fetchall()
+        for r_host, r_first, r_exp in wm_rows:
+            remote_hosts_info[str(r_host)] = (
+                int(r_first) if r_first is not None else None,
+                int(r_exp) if r_exp is not None else None,
+            )
+    except sqlite3.OperationalError:
+        pass
+
+    local_max_units: dict[int, float] = {}
+    try:
+        h_rows = conn.execute(
+            "SELECT hour, SUM(input), SUM(output), SUM(cache_read), SUM(cache_write) "
+            "FROM hourly WHERE backend = 'max' AND hour >= ? GROUP BY hour",
+            (since_ms,),
+        ).fetchall()
+        for h, inp, out, cr, cw in h_rows:
+            if h is not None:
+                local_max_units[int(h)] = oc_tags.opus_list_cost(
+                    inp or 0, out or 0, cr or 0, cw or 0
+                )
+    except sqlite3.OperationalError:
+        pass
+
+    local_tc_acct_units: dict[str, dict[int, float]] = collections.defaultdict(dict)
+    try:
+        if host is not None:
+            tc_rows = conn.execute(
+                "SELECT account, hour, SUM(input), SUM(output), SUM(cache_read), "
+                "SUM(cache_write_5m + cache_write_1h) "
+                "FROM teamclaude_hourly WHERE host = ? AND hour >= ? "
+                "GROUP BY account, hour",
+                (host, since_ms),
+            ).fetchall()
+        else:
+            tc_rows = conn.execute(
+                "SELECT account, hour, SUM(input), SUM(output), SUM(cache_read), "
+                "SUM(cache_write_5m + cache_write_1h) "
+                "FROM teamclaude_hourly WHERE hour >= ? "
+                "GROUP BY account, hour",
+                (since_ms,),
+            ).fetchall()
+        for acct, h, inp, out, cr, cw in tc_rows:
+            if not acct or h is None:
+                continue
+            short_acct = acct.split("@")[0] if "@" in acct else acct
+            u = oc_tags.opus_list_cost(inp or 0, out or 0, cr or 0, cw or 0)
+            local_tc_acct_units[short_acct][int(h)] = (
+                local_tc_acct_units[short_acct].get(int(h), 0.0) + u
+            )
+    except sqlite3.OperationalError:
+        pass
+
+    remote_max_acct_units: dict[str, dict[int, float]] = collections.defaultdict(dict)
+    try:
+        if host is not None:
+            r_rows = conn.execute(
+                "SELECT account, hour, SUM(input), SUM(output), SUM(cache_read), "
+                "SUM(cache_write_5m + cache_write_1h) "
+                "FROM remote_hourly WHERE backend = 'max' AND host != ? AND hour >= ? "
+                "GROUP BY account, hour",
+                (host, since_ms),
+            ).fetchall()
+        else:
+            r_rows = conn.execute(
+                "SELECT account, hour, SUM(input), SUM(output), SUM(cache_read), "
+                "SUM(cache_write_5m + cache_write_1h) "
+                "FROM remote_hourly WHERE backend = 'max' AND hour >= ? "
+                "GROUP BY account, hour",
+                (since_ms,),
+            ).fetchall()
+        for acct, h, inp, out, cr, cw in r_rows:
+            if h is None:
+                continue
+            raw_acct = acct or ""
+            u = oc_tags.opus_list_cost(inp or 0, out or 0, cr or 0, cw or 0)
+            remote_max_acct_units[raw_acct][int(h)] = (
+                remote_max_acct_units[raw_acct].get(int(h), 0.0) + u
+            )
+    except sqlite3.OperationalError:
+        pass
+
+    return (
+        remote_hosts_info,
+        local_max_units,
+        dict(local_tc_acct_units),
+        dict(remote_max_acct_units),
+    )
+
+
+def sum_hourly_window(hourly_map: dict[int, float], w_start_ms: int, w_end_ms: int) -> float:
+    """Sum hourly bucket values over [w_start_ms, w_end_ms)."""
+    return sum(v for h, v in hourly_map.items() if w_start_ms <= h < w_end_ms)
+
+
+def compute_fleet_share(
+    w_end_ms: int,
+    local_max_units: dict[int, float],
+    local_tc_acct_units: dict[str, dict[int, float]],
+    remote_max_acct_units: dict[str, dict[int, float]],
+    account_map: dict[str, str | None],
+    active_pool_accounts: set[str],
+    excluded_accounts: set[str],
+    warned_unmapped: set[str] | None = None,
+    w_start_ms: int | None = None,
+) -> float | None:
+    """Compute local host's share s of fleet Max usage over [w_start_ms, w_end_ms).
+
+    Defaults to a 7-day window [w_end_ms - 7d, w_end_ms), or a clipped window when
+    w_start_ms is supplied (e.g. clipped to remote coverage start).
+    Both sides are measured in oc_tags.opus_list_cost token units.
+    Remote rows count only if their account maps (via account_map) to a member of
+    active_pool_accounts (pool members with non-null u7d). Accounts mapped to None
+    are explicitly ignored; unmapped accounts warn once to stderr and are excluded.
+    Returns None if the pool is empty, if non-ignored remote rows exist but none
+    match the pool, or if s < FLEET_SHARE_MIN.
+    """
+    if not active_pool_accounts:
+        return None
+
+    start_ms = w_end_ms - WEEK_MS if w_start_ms is None else w_start_ms
+    if w_end_ms - start_ms < FLEET_MIN_COVERAGE_MS:
+        return None
+
+    local_u = sum_hourly_window(local_max_units, start_ms, w_end_ms)
+    if excluded_accounts and local_tc_acct_units:
+        excl_short = {a.split("@")[0] if "@" in a else a for a in excluded_accounts if a}
+        excl_u = sum(
+            sum_hourly_window(local_tc_acct_units[a], start_ms, w_end_ms)
+            for a in excl_short
+            if a in local_tc_acct_units
+        )
+        local_u = max(0.0, local_u - excl_u)
+
+    remote_u = 0.0
+    remote_non_ignored_u = 0.0
+    for raw_acct, h_map in remote_max_acct_units.items():
+        u = sum_hourly_window(h_map, start_ms, w_end_ms)
+        if u <= 0.0:
+            continue
+        if raw_acct not in account_map:
+            remote_non_ignored_u += u
+            if warned_unmapped is None or raw_acct not in warned_unmapped:
+                if warned_unmapped is not None:
+                    warned_unmapped.add(raw_acct)
+                sys.stderr.write(
+                    f"quota-watch: unmapped remote account {raw_acct!r}; excluding from fleet k\n"
+                )
+            continue
+        mapped = account_map[raw_acct]
+        if mapped is None:
+            continue
+        remote_non_ignored_u += u
+        if mapped in active_pool_accounts:
+            remote_u += u
+
+    if remote_non_ignored_u > 0.0 and remote_u <= 0.0:
+        return None
+
+    fleet_u = local_u + remote_u
+    if local_u <= 0.0 or fleet_u <= 0.0:
+        return None
+    s = local_u / fleet_u
+    if s < FLEET_SHARE_MIN:
+        return None
+    return s
+
+
+def _valid_hold(hold_state: Any, T: int) -> float | None:
+    """Return held k_fleet if hold_state is valid and <= FLEET_K_HOLD_MS old."""
+    if not isinstance(hold_state, dict):
+        return None
+    kf = _safe_float(hold_state.get("k_fleet"))
+    ts = _safe_int(hold_state.get("ts"))
+    if kf is None or kf <= 0.0 or ts is None:
+        return None
+    age_ms = T - ts
+    if 0 <= age_ms <= FLEET_K_HOLD_MS:
+        return kf
+    return None
+
+
+def _parse_host_list(hosts: str | Sequence[str] | None) -> list[str]:
+    if hosts is None:
+        return []
+    if isinstance(hosts, str):
+        return [h.strip() for h in hosts.split(",") if h.strip()]
+    return [str(h).strip() for h in hosts if str(h).strip()]
+
+
+def resolve_fleet_k(
+    k_local: float | None,
+    T: int,
+    remote_watermarks: dict[str, int | None | tuple[int | None, int | None]],
+    local_max_units: dict[int, float],
+    local_tc_acct_units: dict[str, dict[int, float]],
+    remote_max_acct_units: dict[str, dict[int, float]],
+    account_map: dict[str, str | None] | None,
+    active_pool_accounts: set[str],
+    excluded_accounts: set[str],
+    hold_state: Any,
+    fleet_k_enabled: bool,
+    warned_unmapped: set[str] | None = None,
+    required_hosts: Sequence[str] | None = None,
+) -> tuple[float | None, float | None, str, dict[str, Any] | None]:
+    """Resolve (k_burn, k_fleet_recorded, k_scope, new_hold_state).
+
+    `remote_watermarks` maps host -> exported_through OR host -> (first_hour, exported_through).
+    When `required_hosts` is non-empty (e.g. `--alert-stale-hosts`, defaulting to `devbox`),
+    only those hosts gate watermark lag (so a legitimately sleeping Mac does not trigger holds);
+    otherwise all remote hosts in `remote_watermarks` are gated.
+    The share window ends at the oldest gated watermark (capped at T) and starts at
+    max(w_end - 7d, max_first_hour_of_gated_hosts) so both sides are compared over identical
+    coverage. When gated watermarks lag (>3h) or fresh computation fails, holds the last good
+    k_fleet for up to FLEET_K_HOLD_MS (48 h) without refreshing its timestamp, then falls back
+    to k_local.
+    """
+    if k_local is None:
+        return None, None, "local", hold_state if isinstance(hold_state, dict) else None
+
+    # Normalize remote_watermarks values to (first_hour, exported_through)
+    norm_hosts: dict[str, tuple[int | None, int | None]] = {}
+    for h, val in remote_watermarks.items():
+        if isinstance(val, tuple):
+            norm_hosts[h] = (val[0], val[1])
+        else:
+            norm_hosts[h] = (None, val)
+
+    gated = [h for h in (required_hosts or []) if h]
+    if not gated:
+        gated = list(norm_hosts.keys())
+
+    watermarks_fresh = False
+    oldest_wm: int | None = None
+    max_first_hour: int | None = None
+    if account_map is not None and gated and all(
+        h in norm_hosts and norm_hosts[h][1] is not None for h in gated
+    ):
+        wm_vals = [norm_hosts[h][1] for h in gated if norm_hosts[h][1] is not None]
+        oldest_wm = min(wm_vals)
+        first_vals = [norm_hosts[h][0] for h in gated if norm_hosts[h][0] is not None]
+        if first_vals:
+            max_first_hour = max(first_vals)
+        if T - oldest_wm <= FLEET_WATERMARK_LAG_MS:
+            watermarks_fresh = True
+
+    if watermarks_fresh and oldest_wm is not None and account_map is not None:
+        w_end_ms = (min(T, oldest_wm) // HOUR_MS) * HOUR_MS
+        w_start_ms = w_end_ms - WEEK_MS
+        if max_first_hour is not None and max_first_hour > w_start_ms:
+            w_start_ms = max_first_hour
+        s = compute_fleet_share(
+            w_end_ms=w_end_ms,
+            w_start_ms=w_start_ms,
+            local_max_units=local_max_units,
+            local_tc_acct_units=local_tc_acct_units,
+            remote_max_acct_units=remote_max_acct_units,
+            account_map=account_map,
+            active_pool_accounts=active_pool_accounts,
+            excluded_accounts=excluded_accounts,
+            warned_unmapped=warned_unmapped,
+        )
+        if s is not None:
+            k_fleet = k_local / s
+            new_hold = {"k_fleet": k_fleet, "ts": T}
+            if fleet_k_enabled:
+                return k_fleet, k_fleet, "fleet", new_hold
+            return k_local, k_fleet, "local(fleet)", new_hold
+
+    held_k = _valid_hold(hold_state, T)
+    if held_k is not None:
+        kept_hold = {"k_fleet": held_k, "ts": int(hold_state["ts"])}
+        if fleet_k_enabled:
+            return held_k, held_k, "fleet-held", kept_hold
+        return k_local, held_k, "local(fleet-held)", kept_hold
+
+    return k_local, None, "local", None
+
+
 def load_or_seed_state(
     state_path: str,
     pool: dict[str, tuple[float, int | None]],
@@ -634,17 +991,36 @@ def load_or_seed_state(
     return state, is_fresh
 
 
-def ensure_verdict_column(conn: Any) -> None:
-    """Ensure the 'verdict' column exists on quota_watch_runs (migration for existing DBs)."""
+def ensure_quota_watch_columns(conn: Any) -> None:
+    """Ensure verdict, k_fleet, and k_scope exist on quota_watch_runs (in that order)."""
     cols = [row[1] for row in conn.execute("PRAGMA table_info(quota_watch_runs)").fetchall()]
-    if "verdict" not in cols:
-        try:
-            conn.execute("ALTER TABLE quota_watch_runs ADD COLUMN verdict TEXT")
-        except sqlite3.OperationalError as e:
-            if "duplicate column name" in str(e).lower():
-                pass
-            else:
-                raise
+    for col_name, col_type in (
+        ("verdict", "TEXT"),
+        ("k_fleet", "REAL"),
+        ("k_scope", "TEXT"),
+    ):
+        if col_name not in cols:
+            try:
+                conn.execute(f"ALTER TABLE quota_watch_runs ADD COLUMN {col_name} {col_type}")
+                cols.append(col_name)
+            except sqlite3.OperationalError as e:
+                if "duplicate column name" in str(e).lower():
+                    pass
+                else:
+                    raise
+
+
+def ensure_verdict_column(conn: Any) -> None:
+    """Ensure the 'verdict' (and trailing fleet-k) columns exist on quota_watch_runs."""
+    ensure_quota_watch_columns(conn)
+
+
+def _normalize_run_row(row: Sequence[Any]) -> tuple[Any, ...]:
+    """Pad a 14-, 15-, or 16-element run tuple with trailing None to 17 elements."""
+    t = tuple(row)
+    if len(t) < 17:
+        t = t + (None,) * (17 - len(t))
+    return t
 
 
 def record_run(
@@ -678,12 +1054,12 @@ def record_run(
                 row["pool_n"],
                 row.get("source", "live"),
                 row.get("verdict"),
+                row.get("k_fleet"),
+                row.get("k_scope"),
             )
             run_ts = row["ts"]
         else:
-            row_tuple = tuple(row)
-            if len(row_tuple) == 14:
-                row_tuple = row_tuple + (None,)
+            row_tuple = _normalize_run_row(row)
             run_ts = row_tuple[0]
 
         conn = sqlite3.connect(db, timeout=t)
@@ -693,12 +1069,12 @@ def record_run(
                     stmt = stmt.strip()
                     if stmt:
                         conn.execute(stmt)
-                ensure_verdict_column(conn)
+                ensure_quota_watch_columns(conn)
                 conn.execute(
                     """INSERT OR REPLACE INTO quota_watch_runs (
   ts, h0, burn_h, burn_6h, burn_24h, spill_6h, spill_24h,
   k, zero_h, vertex_usd, next_refill_ts, next_refill_amt,
-  pool_n, source, verdict) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+  pool_n, source, verdict, k_fleet, k_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     row_tuple,
                 )
                 if path:
@@ -738,14 +1114,14 @@ def record_replay_runs(
                     stmt = stmt.strip()
                     if stmt:
                         conn.execute(stmt)
-                ensure_verdict_column(conn)
+                ensure_quota_watch_columns(conn)
                 changes_before_insert = conn.total_changes
-                norm_rows = [r + (None,) if len(r) == 14 else r for r in rows]
+                norm_rows = [_normalize_run_row(r) for r in rows]
                 conn.executemany(
                     """INSERT OR IGNORE INTO quota_watch_runs (
   ts, h0, burn_h, burn_6h, burn_24h, spill_6h, spill_24h,
   k, zero_h, vertex_usd, next_refill_ts, next_refill_amt,
-  pool_n, source, verdict) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+  pool_n, source, verdict, k_fleet, k_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     norm_rows,
                 )
                 inserted = conn.total_changes - changes_before_insert
@@ -815,6 +1191,8 @@ def run_live(
     host: str | None = None,
     alert_stale_hosts: str | Sequence[str] | None = "devbox",
     outlook_pushed_file: str | None = None,
+    fleet_k: bool = False,
+    account_map: str | None = None,
 ) -> int:
     """Run live quota watch check."""
     host = host or socket.gethostname()
@@ -975,6 +1353,12 @@ def run_live(
         since_ms = T - 8 * 24 * 3600 * 1000
         samples, spill_buckets, max_buckets = load_inputs(conn, since_ms, host=host)
         tc_acct_buckets = load_teamclaude_account_buckets(conn, since_ms, host=host)
+        (
+            remote_watermarks,
+            local_max_units,
+            local_tc_acct_units,
+            remote_max_acct_units,
+        ) = load_fleet_max_units(conn, since_ms, host=host)
     finally:
         conn.close()
 
@@ -992,6 +1376,9 @@ def run_live(
             acc.feed(ts, a, u, r)
 
     pool = tracker.pool()
+    state_path = os.path.join(state_dir, "state.json")
+    state, is_fresh = load_or_seed_state(state_path, pool)
+
     H0 = sum(max(0.0, CAP - u) for u, _ in pool.values())
     burn_7d = acc.burn(T, 7 * 24 * 3600 * 1000)
     max_7d = subtract_excluded_max_7d(
@@ -1002,11 +1389,30 @@ def run_live(
     )
     k = estimate_k(burn_7d, max_7d)
 
+    acct_map_data = load_account_map(account_map, warn_missing=fleet_k)
+    warned_unmapped: set[str] = set()
+    required_fleet_hosts = _parse_host_list(alert_stale_hosts)
+    k_burn, k_fleet_val, k_scope, new_fleet_k_hold = resolve_fleet_k(
+        k_local=k,
+        T=T,
+        remote_watermarks=remote_watermarks,
+        local_max_units=local_max_units,
+        local_tc_acct_units=local_tc_acct_units,
+        remote_max_acct_units=remote_max_acct_units,
+        account_map=acct_map_data,
+        active_pool_accounts=set(pool.keys()),
+        excluded_accounts=tracker.excluded_accounts(),
+        hold_state=state.get("fleet_k_hold"),
+        fleet_k_enabled=fleet_k,
+        warned_unmapped=warned_unmapped,
+        required_hosts=required_fleet_hosts,
+    )
+
     burn_6h = acc.burn(T, 6 * 3600 * 1000)
     burn_24h = acc.burn(T, 24 * 3600 * 1000)
     spill_6h = sum_buckets(spill_buckets, T, 6 * 3600 * 1000)
     spill_24h = sum_buckets(spill_buckets, T, 24 * 3600 * 1000)
-    B = burn_rate(burn_6h, burn_24h, spill_6h, spill_24h, k)
+    B = burn_rate(burn_6h, burn_24h, spill_6h, spill_24h, k_burn)
 
     all_refills = [
         (max(r, T + STEP_MS), min(u, CAP))
@@ -1014,13 +1420,11 @@ def run_live(
         if r is not None
     ]
     forecast_path: list[tuple[int, float]] = []
+    # vertex_usd always uses k (local): cloudbox's $ per fleet account-week
     zero_h, vertex_usd, next_refill = forecast(H0, B, all_refills, k, T, path=forecast_path)
 
     spill_15m = sum_buckets(spill_buckets, T, 15 * 60 * 1000)
     spill_30m = sum_buckets(spill_buckets, T, 30 * 60 * 1000)
-
-    state_path = os.path.join(state_dir, "state.json")
-    state, is_fresh = load_or_seed_state(state_path, pool)
 
     metrics = {
         "H0": H0,
@@ -1036,6 +1440,8 @@ def run_live(
     }
 
     new_state, actions = step_alerts(state, metrics)
+    if new_fleet_k_hold is not None:
+        new_state["fleet_k_hold"] = new_fleet_k_hold
 
     # Persist state atomically
     os.makedirs(state_dir, exist_ok=True)
@@ -1089,19 +1495,26 @@ def run_live(
         "pool_n": len(pool),
         "source": "live",
         "verdict": verdict_from_state(new_state),
+        "k_fleet": k_fleet_val,
+        "k_scope": k_scope,
     }
     record_run(db, run_row, forecast_path)
 
     # Print summary line
     t_et = datetime.datetime.fromtimestamp(T / 1000, tz=NY_TZ).strftime("%Y-%m-%d %H:%M")
     k_str = str(round(k)) if k is not None else "none"
+    kf_part = (
+        f" k(fleet)={round(k_fleet_val)}[{k_scope}]"
+        if k_fleet_val is not None
+        else (f" k_scope={k_scope}" if fleet_k else "")
+    )
     v_str = f"${round(vertex_usd)}" if vertex_usd is not None else "none"
     pool_dry_str = "yes" if new_state.get("pool_dry") else "no"
     short_str = "yes" if new_state.get("shortfall") else "no"
     acct_hi_cnt = sum(1 for v in new_state.get("acct_high", {}).values() if v)
 
     print(
-        f"quota-watch T={t_et} headroom={H0:.2f} burn={B:.3f}/h k(local)={k_str} "
+        f"quota-watch T={t_et} headroom={H0:.2f} burn={B:.3f}/h k(local)={k_str}{kf_part} "
         f"dry_h={zero_h:.1f} vertex≈{v_str} pool_dry={pool_dry_str} short={short_str} acct_hi={acct_hi_cnt}"
     )
     return 0
@@ -1228,6 +1641,9 @@ def replay(
     excluded: set[str] | None = None,
     host: str | None = None,
     record: bool = False,
+    fleet_k: bool = False,
+    account_map: str | None = None,
+    alert_stale_hosts: str | Sequence[str] | None = "devbox",
 ) -> list[ReplayEvent]:
     """Replay quota watch evaluation tick-by-tick."""
     host = host or socket.gethostname()
@@ -1236,8 +1652,18 @@ def replay(
         warmup_since = since_ms - 8 * 24 * 3600 * 1000
         samples, spill_buckets, max_buckets = load_inputs(conn, warmup_since, host=host)
         tc_acct_buckets = load_teamclaude_account_buckets(conn, warmup_since, host=host)
+        (
+            remote_watermarks,
+            local_max_units,
+            local_tc_acct_units,
+            remote_max_acct_units,
+        ) = load_fleet_max_units(conn, warmup_since, host=host)
     finally:
         conn.close()
+
+    acct_map_data = load_account_map(account_map, warn_missing=fleet_k)
+    warned_unmapped: set[str] = set()
+    fleet_k_hold: dict[str, Any] | None = None
 
     samples_by_tick: dict[int, list[tuple[str, float | None, int | None]]] = collections.defaultdict(list)
     for ts, a, u, r in samples:
@@ -1270,12 +1696,27 @@ def replay(
             tc_acct_buckets,
         )
         k = estimate_k(burn_7d, max_7d)
+        k_burn, k_fleet_val, k_scope, fleet_k_hold = resolve_fleet_k(
+            k_local=k,
+            T=T,
+            remote_watermarks=remote_watermarks,
+            local_max_units=local_max_units,
+            local_tc_acct_units=local_tc_acct_units,
+            remote_max_acct_units=remote_max_acct_units,
+            account_map=acct_map_data,
+            active_pool_accounts=set(pool.keys()),
+            excluded_accounts=tracker.excluded_accounts(),
+            hold_state=fleet_k_hold,
+            fleet_k_enabled=fleet_k,
+            warned_unmapped=warned_unmapped,
+            required_hosts=_parse_host_list(alert_stale_hosts),
+        )
 
         burn_6h = acc.burn(T, 6 * 3600 * 1000)
         burn_24h = acc.burn(T, 24 * 3600 * 1000)
         spill_6h = sum_buckets(spill_buckets, T, 6 * 3600 * 1000)
         spill_24h = sum_buckets(spill_buckets, T, 24 * 3600 * 1000)
-        B = burn_rate(burn_6h, burn_24h, spill_6h, spill_24h, k)
+        B = burn_rate(burn_6h, burn_24h, spill_6h, spill_24h, k_burn)
 
         all_refills = [
             (max(r, T + STEP_MS), min(u, CAP))
@@ -1320,6 +1761,8 @@ def replay(
                 len(pool),
                 "replay",
                 verdict,
+                k_fleet_val,
+                k_scope,
             )
         )
 
