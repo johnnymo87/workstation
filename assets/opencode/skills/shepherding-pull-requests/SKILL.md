@@ -86,30 +86,27 @@ owner. Exit codes and hand-offs: [reference/shepherd.md](reference/shepherd.md).
 ### 5. Merging
 
 Never `gh pr merge` without `--auto`. Arm auto-merge only where the human has
-said so, for this PR or as a standing rule for the repo or org, and only when CI
-is the one thing the merge should still wait for. `--auto` waits for what the
-base branch *requires*, nothing else, so check what that is:
+said so, for this PR or as a standing rule for the repo or org. `--auto` waits
+for what the base branch requires and nothing else; it does not wait for a
+review you are expecting. So arm only when CI is all that is left:
 
-```bash
-gh api repos/<owner>/<repo>/branches/<base>/protection \
-  --jq '{checks: .required_status_checks.contexts, threads: .required_conversation_resolution.enabled,
-         approvals: (.required_pull_request_reviews.required_approving_review_count // 0)}'
-gh pr list --repo <owner>/<repo> --state merged -L 5 --json number,reviews \
-  -q '.[] | {number, reviewers: [.reviews[].author.login] | unique}'   # does a review bot comment here?
-```
+- **No review is still coming:** none requested, not lgtm-bound, and any review
+  bot that reviews this repo has already posted on this PR. To see whether one
+  does:
+  ```bash
+  gh pr list --repo <owner>/<repo> --state merged -L 5 --json number,reviews \
+    -q '.[] | {number, reviewers: [.reviews[].author.login] | unique}'
+  ```
+- **Or the reviews are in:** every thread resolved and any approval the PR needs
+  given, typically at the end of a wake.
 
-- **Arm now** if every review still to come is gated by the base (it requires
-  resolved threads, and the approval an lgtm-bound PR needs), or if no review
-  is coming at all (none requested, not lgtm-bound, no bot reviews this repo's
-  PRs).
-- **Otherwise arm later**, on a pass where every thread is resolved and any
-  approval the PR needs is in, typically at the end of a wake.
-- **No required checks** (a 404 above, and nothing from
-  `gh api repos/<owner>/<repo>/rules/branches/<base>`): `--auto` merges at
-  once, so it is a plain merge. Arm only on a pass that shows CI green too.
-
-If no wake brings you back to arm it later, the human gets the `landable` line
-and the merge is theirs.
+Right before arming, read `gh pr view <n> --json mergeStateStatus`. `BLOCKED`
+means GitHub is holding the merge (required checks or approvals) and `--auto`
+arms. A mergeable state (`CLEAN`, `UNSTABLE`, `HAS_HOOKS`) means `--auto`
+merges now: arm then only if you would merge now, CI green included. A wake
+payload's "Do NOT merge" forbids a plain merge; arming under the human's
+allowance is still yours to do. If nothing brings you back to arm it, the human
+gets the `landable` line and the merge is theirs.
 
 ```bash
 gh repo view <owner>/<repo> --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed
@@ -217,8 +214,10 @@ any work that does not depend on it. Then use `monitor-pr.py <n> --loop`: each
 call polls up to 60 seconds (`--budget-seconds` up to 240), and you may call it
 again only while that dependency still holds, until the head's 10-minute
 allowance is spent. Then the script stops sleeping: end the turn, saying what
-is paused on which result. A red result wakes you; a green one wakes nobody
-unless it merges (auto-merge) and the merge notice arrives, so say that the
+is paused on which result. After a new push, a red result wakes you; after a
+re-run on the same commit it does not, so say in your report that a second
+failure there will reach nobody and the human should look. A green result wakes
+nobody unless it merges (auto-merge) and the merge notice arrives, so say that
 paused work resumes when the human or a merge brings you back.
 
 Never use it to see a green tick before reporting. The exception is the human

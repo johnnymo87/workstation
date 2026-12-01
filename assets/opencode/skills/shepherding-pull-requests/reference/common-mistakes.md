@@ -66,9 +66,9 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   because the PR was `BLOCKED`. A guardrail that holds by accident is not the
   instruction working.
 - **Arming auto-merge as if it waited for reviews.** It waits only for what the
-  base requires. On a base that does not require resolved threads, a bot or
-  lgtm review landing after you arm can be merged over unanswered; on a base
-  with no required checks, `--auto` merges at once. See `SKILL.md`, "Merging".
+  base requires, so a review still on its way can be merged over, and on a PR
+  that is already mergeable (`mergeStateStatus` `CLEAN`) `--auto` merges at
+  once. See `SKILL.md`, "Merging".
 - **Re-running a flaky check and ending the turn.** The shepherd wakes once per
   head commit; a re-run that fails again on the same commit reaches nobody.
   Watch the re-run with `--loop`.
