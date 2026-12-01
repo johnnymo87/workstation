@@ -502,6 +502,53 @@ class EvaluateRollout(unittest.TestCase):
         self.assertIn("pods updating", msg)
 
 
+class StillRollingMessage(unittest.TestCase):
+    """Exit 3 is read by agents, and its last line is what they act on. It said
+    "Re-invoke.", and agents re-ran the script for as long as a deploy took,
+    although lgtm-shepherd's rollout sweep already watches configured repos
+    (lgtm-0q1b.53). The sweep judges by exit code; the text is for agents,
+    including eng-agent-platform's rollout lane, which receives the stdout tail
+    through lgtm --rollout-check, so it points at the skill rather than
+    telling any one caller to end its turn."""
+
+    def run_main(self, argv, fake):
+        buf = io.StringIO()
+        original = mr.run_cmd
+        mr.run_cmd = fake
+        try:
+            with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                mr.main(argv)
+        finally:
+            mr.run_cmd = original
+        return cm.exception.code, buf.getvalue()
+
+    def assert_no_loop_instruction(self, out):
+        last = out.strip().splitlines()[-1]
+        self.assertNotIn("re-invoke", out.lower())
+        self.assertIn("monitoring-deployments", last)
+        self.assertIn("who is watching", last)
+
+    def test_still_rolling_does_not_tell_the_caller_to_loop(self):
+        fake = FakeCluster(OLDER[:9], [pod_simple("p1", OLDER[:9], OLDER[:9])])
+        code, out = self.run_main(
+            ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET,
+             "--budget-seconds", "0", "--no-batch-head-detect"],
+            fake,
+        )
+        self.assertEqual(code, mr.EXIT_STILL_WAITING)
+        self.assert_no_loop_instruction(out)
+
+    def test_unmerged_pr_does_not_tell_the_caller_to_loop(self):
+        def fake(cmd):
+            return json.dumps({"state": "OPEN", "mergeCommit": None})
+        code, out = self.run_main(
+            ["--pr", "1", "--repo", REPO, "--target", TARGET, "--budget-seconds", "0"],
+            fake,
+        )
+        self.assertEqual(code, mr.EXIT_STILL_WAITING)
+        self.assert_no_loop_instruction(out)
+
+
 class SpecImageTag(unittest.TestCase):
     def test_deployment_spec_tag_is_read_from_the_first_container(self):
         fake = FakeCluster(LATER, [])
