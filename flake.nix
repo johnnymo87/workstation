@@ -3946,6 +3946,11 @@
       # pod that restarted earlier is NOT a wedge; an unready one with the same
       # count still is) plus the sidecar-naming case. Losing either direction
       # there prints "OK" too.
+      #
+      # 27 -> 34 on 2026-12-01 with the persistent full-SHA lookup cache
+      # (PersistentLookupCache): the rollout sweep's repeated lookups were
+      # emptying the GitHub REST quota hourly, and a lost "served from disk"
+      # test would bring that back while still printing "OK".
       monitor-rollout = devboxPkgs.runCommand "monitor-rollout-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
@@ -3957,8 +3962,8 @@
         python3 ${self}/assets/opencode/skills/monitoring-deployments/test_monitor_rollout.py 2>&1 \
           | tee "$TMPDIR/out.txt"
 
-        grep -q '^Ran 27 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 27 tests'. If you added or removed" >&2
+        grep -q '^Ran 34 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 34 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }

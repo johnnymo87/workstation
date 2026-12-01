@@ -33,11 +33,20 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+
+# Every test except PersistentLookupCache runs with the on-disk lookup cache
+# OFF: fixtures reuse the same SHAs with different GitHub answers, and a cache
+# shared between them would make results depend on test order. Set before the
+# module loads so nothing can touch the real ~/.cache.
+os.environ["MONITOR_ROLLOUT_CACHE_DIR"] = ""
 
 # The script is `monitor-rollout.py` -- a hyphen, so it is not importable by
 # name. Load it by path rather than renaming a file the SKILL.md, the lgtm
@@ -508,6 +517,117 @@ class SpecImageTag(unittest.TestCase):
         self.assertEqual("abc1234", mr.image_tag("localhost:5000/svc:abc1234"))
         self.assertIsNone(mr.image_tag("registry/svc@sha256:deadbeef"))
         self.assertIsNone(mr.image_tag(""))
+
+
+class PersistentLookupCache(unittest.TestCase):
+    """The containment lookups between two FULL SHAs are facts about immutable
+    commits, so they are remembered on disk across invocations.
+
+    Why this exists, measured on cloudbox 2026-12-01: lgtm-shepherd's rollout
+    sweep invokes this script ~135 times a sweep, every 4-6 minutes, and each
+    invocation re-asked GitHub the same `commits/<sha>` and
+    `compare/<ours>...<deployed>` questions -- ~480 core REST calls a sweep,
+    enough to spend the owner's whole 5000/hour quota in ~47 minutes and break
+    every `gh` user on every host. The per-invocation memo could not help: it
+    died with the process."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.prev = os.environ.get(mr.CACHE_DIR_ENV)
+        os.environ[mr.CACHE_DIR_ENV] = self.tmp.name
+
+    def tearDown(self):
+        if self.prev is None:
+            os.environ.pop(mr.CACHE_DIR_ENV, None)
+        else:
+            os.environ[mr.CACHE_DIR_ENV] = self.prev
+
+    def run_once(self, spec_tag, pods, **cluster_kw):
+        fake = FakeCluster(spec_tag, list(pods), **cluster_kw)
+        original = mr.run_cmd
+        mr.run_cmd = fake
+        try:
+            with redirect_stdout(io.StringIO()):
+                code, _ = mr.evaluate_rollout(
+                    [mr.parse_target(TARGET)], OURS[: mr.SHORT_SHA_LEN],
+                    mr.DEFAULT_SELECTOR, merge_sha=OURS, repo=REPO,
+                )
+        finally:
+            mr.run_cmd = original
+        gh = [c for c in fake.calls if c[0] == "gh"]
+        return code, gh
+
+    def test_full_sha_lookups_are_served_from_disk_on_the_next_invocation(self):
+        pods = [pod_simple("p1", LATER, LATER)]
+        code1, gh1 = self.run_once(LATER, pods)
+        code2, gh2 = self.run_once(LATER, pods)
+        self.assertEqual(mr.EXIT_DEPLOYED_AS_ANCESTOR, code1)
+        self.assertEqual(code1, code2)
+        self.assertEqual(2, len(gh1))  # commits/<LATER>, compare/<OURS>...<LATER>
+        self.assertEqual([], gh2)
+
+    def test_a_proof_of_NON_containment_is_remembered_too(self):
+        # "behind" between two fixed commits is as immutable as "ahead".
+        pods = [pod_simple("p1", OLDER, OLDER)]
+        code1, gh1 = self.run_once(OLDER, pods)
+        code2, gh2 = self.run_once(OLDER, pods)
+        self.assertEqual(code1, code2)
+        self.assertEqual(2, len(gh1))
+        self.assertEqual([], gh2)
+
+    def test_a_short_prefix_is_never_persisted(self):
+        # A short prefix is not an identity: a later commit can share it.
+        short = LATER[: mr.SHORT_SHA_LEN]
+        pods = [pod_simple("p1", short, short)]
+        _, gh1 = self.run_once(short, pods)
+        _, gh2 = self.run_once(short, pods)
+        commits = lambda calls: [c for c in calls if "/commits/" in c[2]]
+        self.assertEqual(1, len(commits(gh1)))
+        self.assertEqual(1, len(commits(gh2)))
+        # ...but the compare it led to was between two full SHAs.
+        compares = [c for c in gh2 if "/compare/" in c[2]]
+        self.assertEqual([], compares)
+
+    def test_a_failed_lookup_is_not_remembered(self):
+        pods = [pod_simple("p1", DESCENDANT, DESCENDANT)]
+        # DESCENDANT unknown to GitHub on the first run...
+        _, gh1 = self.run_once(DESCENDANT, pods)
+        self.assertEqual(1, len(gh1))
+        # ...and known on the second: it must be asked again, not "unknown".
+        code2, gh2 = self.run_once(DESCENDANT, pods, descendant=DESCENDANT)
+        self.assertEqual(2, len(gh2))
+        self.assertEqual(mr.EXIT_DEPLOYED_AS_ANCESTOR, code2)
+
+    def test_an_unusable_cache_dir_degrades_to_asking_github(self):
+        blocker = Path(self.tmp.name) / "a-file"
+        blocker.write_text("not a directory")
+        os.environ[mr.CACHE_DIR_ENV] = str(blocker / "cache")
+        pods = [pod_simple("p1", LATER, LATER)]
+        code1, gh1 = self.run_once(LATER, pods)
+        code2, gh2 = self.run_once(LATER, pods)
+        self.assertEqual(mr.EXIT_DEPLOYED_AS_ANCESTOR, code2)
+        self.assertEqual(2, len(gh1))
+        self.assertEqual(2, len(gh2))
+
+    def test_empty_cache_dir_env_disables_the_cache(self):
+        os.environ[mr.CACHE_DIR_ENV] = ""
+        pods = [pod_simple("p1", LATER, LATER)]
+        _, gh1 = self.run_once(LATER, pods)
+        _, gh2 = self.run_once(LATER, pods)
+        self.assertEqual(2, len(gh2))
+        self.assertEqual([], os.listdir(self.tmp.name))
+
+    def test_prune_removes_only_entries_past_the_age_limit(self):
+        pods = [pod_simple("p1", LATER, LATER)]
+        self.run_once(LATER, pods)
+        files = [p for p in Path(self.tmp.name).rglob("*") if p.is_file()]
+        self.assertEqual(2, len(files))
+        old = time.time() - (mr.CACHE_MAX_AGE_DAYS + 1) * 86400
+        os.utime(files[0], (old, old))
+        mr.prune_cache()
+        left = [p for p in Path(self.tmp.name).rglob("*") if p.is_file()]
+        self.assertEqual([files[1]], left)
 
 
 if __name__ == "__main__":
