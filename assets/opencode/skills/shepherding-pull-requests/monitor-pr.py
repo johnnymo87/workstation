@@ -2,11 +2,21 @@
 """
 PR monitoring primitive for the shepherding-pull-requests skill.
 
-Each invocation polls for up to --budget-seconds (default 60), then returns.
-Claude re-invokes in a loop until exit code 0 or 1. The 60s cap is intentional:
-Anthropic prompt-cache TTL is 5 min, and any single bash call that blocks
-the model for >5 min expires the warm cache. Capping at 60s keeps the model
-in the loop for fix-as-you-go work AND keeps the cache warm.
+By default each invocation makes ONE evaluation pass and returns; it never
+sleeps. Waiting is not this script's job: lgtm-shepherd sweeps open PRs every
+4-6 minutes and wakes the authoring session on ci_red, needs_reply,
+conflicted and base_merged, so an agent that polls CI is paying for a watch
+that already exists (and spending the GitHub API quota every session shares).
+
+--loop polls instead, for the one case the skill allows: right after your own
+push, when your next step needs the result. It is capped twice:
+  - per call, at --budget-seconds (default 60, max MAX_LOOP_BUDGET_SEC), so a
+    single bash call returns inside the 5-minute prompt-cache TTL;
+  - per PR head, at MAX_LOOP_PER_HEAD_SEC in total across calls, recorded in
+    $XDG_STATE_HOME/monitor-pr/loop-ledger.json. Once that is spent the
+    script makes one pass and tells you to end the turn.
+--budget-seconds N on its own implies --loop. --once is accepted and is the
+default.
 
 Exit codes:
   0  All exit conditions met -- PR is landable (CI green, all inline threads
@@ -17,23 +27,12 @@ Exit codes:
      HEAD (re-request needed). Stdout explains the specific action.
   2  Unrecoverable error (could not query GitHub, malformed responses,
      or PR closed without merging).
-  3  Budget elapsed with the PR still in a legitimate idle-wait state
-     with CI green (e.g. lgtm-bound waiting on non-bot APPROVAL, or waiting on
-     reviewer post-HEAD review). Re-invoke / sleep long.
-  4  Budget elapsed with CI still moving / not yet settled (pending/queued/
-     in-progress checks). Re-invoke / keep polling.
+  3  Idle with CI green (e.g. lgtm-bound waiting on non-bot APPROVAL, or
+     waiting on a reviewer's post-HEAD review). End the turn.
+  4  Idle with CI still moving (pending/queued/in-progress checks). End the
+     turn: a red CI wakes you. --loop only if your next step needs the result.
 
-Usage in the SKILL.md loop body:
-    while true; do
-      python monitor-pr.py [PR]
-      case $? in
-        0) break ;;                # done
-        1) <fix per stdout> ;;     # then re-invoke
-        2) <surface to user>; exit ;;
-        3) ;;                      # idle-wait (CI green, waiting on review), sleep long
-        4) ;;                      # idle-wait (CI pending), keep polling tightly
-      esac
-    done
+Do not wrap this script in a loop of your own; see SKILL.md.
 """
 import argparse
 import collections
@@ -45,11 +44,22 @@ import time
 from pathlib import Path
 
 # --- Constants (justified, not voodoo) -------------------------------------
-# Total wall-clock budget per invocation. Capped at the Anthropic prompt-cache
-# TTL (5 min) -- a single bash call that blocks the model longer than that
-# expires warm cache and costs full prompt input on the next turn. 60s gives
-# enough headroom to catch a fast CI flip without holding the model captive.
+# Wall-clock budget of one --loop call. 60s catches a fast CI flip without
+# holding the model captive.
 DEFAULT_BUDGET_SEC = 60
+
+# Hard ceiling on one --loop call. A bash call that blocks the model past the
+# 5-minute prompt-cache TTL expires the warm cache and the next turn pays full
+# prompt input; 240s leaves a minute of headroom for the turn around it.
+MAX_LOOP_BUDGET_SEC = 240
+
+# Total --loop time allowed per PR head, across calls. The skill permits a
+# loop only right after your own push when the next step needs the result;
+# past ten minutes the shepherd's ci_red wake (at most ~6 min late) is the
+# cheaper instrument, and re-invoking --loop is the 60-second CI poll this
+# script stopped doing by default. Keyed by head SHA, so a new push gets a
+# fresh allowance.
+MAX_LOOP_PER_HEAD_SEC = 600
 
 # Time between polls within a single invocation. 15s is short enough that a
 # 60s budget yields ~4 samples (catches fast state changes) and long enough
@@ -763,6 +773,61 @@ def latest_non_bot_review(reviews, author_login=None):
     return latest
 
 
+# --- Loop ledger -----------------------------------------------------------
+
+def effective_budget(requested, used):
+    """Seconds this --loop call may poll: the request, clamped to the per-call
+    ceiling and to what is left of the per-head allowance."""
+    left = max(0, MAX_LOOP_PER_HEAD_SEC - max(0, used))
+    return max(0, min(requested, MAX_LOOP_BUDGET_SEC, left))
+
+
+def loop_ledger_path():
+    import os
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "monitor-pr" / "loop-ledger.json"
+
+
+def read_loop_ledger():
+    """{key: seconds granted}. Unreadable -> empty (fail open: the cap is a
+    brake on habit, not a security boundary, and a broken ledger must not
+    stop the one pass from running)."""
+    try:
+        data = json.loads(loop_ledger_path().read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def charge_loop_ledger(key, seconds):
+    """Record a grant BEFORE polling, so a call killed mid-loop still counts."""
+    ledger = read_loop_ledger()
+    ledger[key] = int(ledger.get(key, 0)) + int(seconds)
+    path = loop_ledger_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ledger))
+        tmp.replace(path)
+    except OSError as e:
+        print(f"  WARNING: could not write loop ledger {path}: {e}", file=sys.stderr)
+
+
+IDLE_ADVICE = {
+    EXIT_CI_MOVING: (
+        "CI is still running. END THE TURN: report the state in plain text. "
+        "lgtm-shepherd wakes this session if CI goes red. Do not re-run this "
+        "script to watch CI; only if your very next step needs this result, "
+        "run it once with --loop."
+    ),
+    EXIT_STILL_WAITING: (
+        "Waiting on a reviewer. END THE TURN: report the state in plain text. "
+        "Review threads wake this session; an approval or a quiet PR goes to "
+        "the human."
+    ),
+}
+
+
 # --- Main loop -------------------------------------------------------------
 
 def evaluate_iteration(pr_num, owner, repo, lgtm_bound):
@@ -834,8 +899,9 @@ def evaluate_iteration(pr_num, owner, repo, lgtm_bound):
             "exit_code": EXIT_ACTION_NEEDED,
             "message": (
                 f"{len(unresolved)} unresolved inline thread(s). "
-                f"Address each (reply + resolveReviewThread) per the "
-                f"reviewing-github-prs and receiving-code-review skills."
+                f"Address each (reply + resolveReviewThread) per "
+                f"shepherding-pull-requests reference/threads.md and the "
+                f"receiving-code-review skill."
             ),
         }
 
@@ -959,27 +1025,31 @@ def main():
              "~/projects/lgtm/lgtm.yml.",
     )
     parser.add_argument(
-        "--budget-seconds", type=int, default=DEFAULT_BUDGET_SEC,
-        help=f"Max wall-clock budget for this invocation in seconds "
-             f"(default: {DEFAULT_BUDGET_SEC}). Capped at 5 min by the "
-             f"Anthropic prompt-cache TTL; the skill expects you to re-invoke "
-             f"in a loop rather than raise this.",
+        "--loop", action="store_true",
+        help=f"Poll instead of making one pass. Only right after your own push "
+             f"when your next step needs the result. Capped at "
+             f"{MAX_LOOP_BUDGET_SEC}s per call and {MAX_LOOP_PER_HEAD_SEC}s per "
+             f"PR head across calls.",
+    )
+    parser.add_argument(
+        "--budget-seconds", type=int, default=None,
+        help=f"--loop budget for this call in seconds (default "
+             f"{DEFAULT_BUDGET_SEC}, max {MAX_LOOP_BUDGET_SEC}). Implies --loop.",
     )
     parser.add_argument(
         "--interval", type=int, default=DEFAULT_INTERVAL_SEC,
-        help=f"Seconds between polls within a single invocation "
+        help=f"Seconds between polls within a --loop call "
              f"(default: {DEFAULT_INTERVAL_SEC}).",
     )
     parser.add_argument(
         "--once", action="store_true",
-        help="Run exactly one evaluation pass and exit; never sleep. For the "
-             "watchdog wake in the skill, where the session is awake only long "
-             "enough to check state and either act or reschedule.",
+        help="One evaluation pass, never sleep. This is the default; the flag "
+             "is kept so older instructions still work.",
     )
     args = parser.parse_args()
 
-    if args.once:
-        args.budget_seconds = 0
+    looping = (args.loop or (args.budget_seconds or 0) > 0) and not args.once
+    requested = args.budget_seconds if args.budget_seconds is not None else DEFAULT_BUDGET_SEC
 
     try:
         pr = get_pr_info(args.pr_num)
@@ -1028,9 +1098,25 @@ def main():
               f"a confirmation. Re-read lgtm/src/discover.ts before trusting the "
               f"override -- `reviewers:` is unioned into the author allowlist.",
               file=sys.stderr)
-    print(f"  budget: {args.budget_seconds}s @ {args.interval}s intervals")
+    budget = 0
+    cap_spent = False
+    if looping:
+        key = f"{owner}/{repo}#{pr_num}@{pr.get('headRefOid') or 'unknown'}"
+        used = int(read_loop_ledger().get(key, 0) or 0)
+        budget = effective_budget(requested, used)
+        if requested > MAX_LOOP_BUDGET_SEC:
+            print(f"  NOTE: --budget-seconds {requested} clamped to "
+                  f"{MAX_LOOP_BUDGET_SEC} (prompt-cache TTL).", file=sys.stderr)
+        if budget == 0:
+            cap_spent = True
+        else:
+            charge_loop_ledger(key, budget)
+        print(f"  mode: --loop, budget {budget}s @ {args.interval}s intervals "
+              f"({used}s of the {MAX_LOOP_PER_HEAD_SEC}s per-head allowance already used)")
+    else:
+        print("  mode: one pass")
 
-    deadline = time.monotonic() + args.budget_seconds
+    deadline = time.monotonic() + budget
     iteration = 0
     last_message = "no observations yet"
     last_ci_status = None
@@ -1052,14 +1138,21 @@ def main():
         # is wasted work).
         remaining = deadline - time.monotonic()
         if remaining <= args.interval:
-            print(f"\nBudget elapsed (~{args.budget_seconds}s); still idle: "
-                  f"{last_message}")
-            if args.once:
-                print("Single pass complete; still idle. Reschedule the next "
-                      "wake and END THE TURN -- do not re-invoke in a loop.")
-            else:
-                print("Re-invoke this script to keep polling.")
             exit_code = EXIT_CI_MOVING if last_ci_status == "pending" else EXIT_STILL_WAITING
+            print(f"\nStill idle: {last_message}")
+            if cap_spent:
+                print(f"Loop cap spent: this head has had its "
+                      f"{MAX_LOOP_PER_HEAD_SEC}s of --loop. Further --loop calls "
+                      f"make one pass.")
+            elif looping:
+                print(f"--loop budget ({budget}s) elapsed. Do not call --loop "
+                      f"again for this head unless your next step still needs "
+                      f"the result.")
+            if exit_code == EXIT_CI_MOVING and (looping or cap_spent):
+                print("END THE TURN: report the state in plain text. "
+                      "lgtm-shepherd wakes this session if CI goes red.")
+            else:
+                print(IDLE_ADVICE[exit_code])
             sys.exit(exit_code)
 
         print(f"  ...idle; sleeping {args.interval}s ({last_message})")
