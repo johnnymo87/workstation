@@ -686,8 +686,8 @@ lib.mkIf isDarwin {
     # talks to it at :4280 (PIGEON_GOOSE_ACP_URL below), so a goose turn survives
     # a pigeon or honkd restart, every client's turns reach the session's
     # Slack channel (--turn-hook-url), and goose sessions get swarm tools
-    # (--swarm-default) and opencode's MCP servers per session (--mcp-catalog,
-    # --mcp-self-grant, --project-mcp).
+    # (--swarm-default) and MCP servers per session (--mcp-catalog,
+    # --mcp-self-grant, --project-mcp) from ~/.config/honk/mcp-catalog.json.
     #
     # Mac differences: the shared secret lives in the Keychain, so the wrapper
     # writes it to the two files honkd reads (0600, rewritten each start).
@@ -730,7 +730,7 @@ lib.mkIf isDarwin {
               --allow-production-upstream \
               --upstream-secret-file "$state/upstream-secret" \
               --turn-hook-url http://127.0.0.1:4731/goose/turn-event \
-              --mcp-catalog ${config.home.homeDirectory}/.config/opencode/opencode.json \
+              --mcp-catalog ${config.home.homeDirectory}/.config/honk/mcp-catalog.json \
               --mcp-no-confirm slack-ro,figma \
               ${import ./honk-mcp-allow-tools.nix { inherit lib; }} \
               --mcp-remote-bin ${config.home.homeDirectory}/.nix-profile/bin/mcp-remote \
