@@ -4007,6 +4007,9 @@
       # (PersistentLookupCache): the rollout sweep's repeated lookups were
       # emptying the GitHub REST quota hourly, and a lost "served from disk"
       # test would bring that back while still printing "OK".
+      #
+      # 34 -> 36 on 2026-12-01 (StillRollingMessage): exit 3 must not tell the
+      # caller to re-invoke in a loop (lgtm-0q1b.53).
       monitor-rollout = devboxPkgs.runCommand "monitor-rollout-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
@@ -4018,8 +4021,8 @@
         python3 ${self}/assets/opencode/skills/monitoring-deployments/test_monitor_rollout.py 2>&1 \
           | tee "$TMPDIR/out.txt"
 
-        grep -q '^Ran 34 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 34 tests'. If you added or removed" >&2
+        grep -q '^Ran 36 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 36 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
