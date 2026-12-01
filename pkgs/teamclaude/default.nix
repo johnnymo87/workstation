@@ -91,7 +91,7 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "teamclaude";
-  version = "1.1.21-balanced-fw-ub-cap-seat-ttl-acct-names-adaptive"; # upstream v1.1.21 + local patches + balanced port + finalWindowHours + usage-based seat exemption + maxDailySpend + usageSeatFirst + per-session cache TTL / usage ledger (#6) + served-account header / pins that hold (#7)
+  version = "1.1.21-balanced-fw-ub-cap-seat-ttl-acct-names-adaptive-status"; # upstream v1.1.21 + local patches + balanced port + finalWindowHours + usage-based seat exemption + maxDailySpend + usageSeatFirst + per-session cache TTL / usage ledger (#6) + served-account header / pins that hold (#7) + name rule (#8) + adaptive cache-ttl (#9) + cache-ttl status (#10)
 
   src = fetchFromGitHub {
     # SMALL FORK. Branch feat/balanced-on-v1121 = upstream v1.1.21 (3d5bb6f) +
@@ -243,8 +243,8 @@ stdenvNoCC.mkDerivation rec {
     # ~/.config/teamclaude.json, which this bump removes.
     owner = "johnnymo87";
     repo = "teamclaude";
-    rev = "d0831f13da51bff2501bc920b9e892d2f395390f"; # feat/balanced-on-v1121 (+ #7 served-account header, #8 cache-ttl name rule, #9 adaptive cache-ttl)
-    hash = "sha256-jR7eIglYF5J8yuJDctI+7ZEURjXT7gVwbUoQ12SHqPs=";
+    rev = "6780ad2fbd301d452d89d081ee0e780ed071ffb3"; # feat/balanced-on-v1121 (+ #7 served-account header, #8 cache-ttl name rule, #9 adaptive cache-ttl, #10 cache-ttl status)
+    hash = "sha256-sSNYs+nuGKfhIf+5degNaTp3fWMgAN+FAum7KBII1gs=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
