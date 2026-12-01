@@ -86,7 +86,30 @@ owner. Exit codes and hand-offs: [reference/shepherd.md](reference/shepherd.md).
 ### 5. Merging
 
 Never `gh pr merge` without `--auto`. Arm auto-merge only where the human has
-said so, for this PR or as a standing rule for the repo or org:
+said so, for this PR or as a standing rule for the repo or org, and only when CI
+is the one thing the merge should still wait for. `--auto` waits for what the
+base branch *requires*, nothing else, so check what that is:
+
+```bash
+gh api repos/<owner>/<repo>/branches/<base>/protection \
+  --jq '{checks: .required_status_checks.contexts, threads: .required_conversation_resolution.enabled,
+         approvals: (.required_pull_request_reviews.required_approving_review_count // 0)}'
+gh pr list --repo <owner>/<repo> --state merged -L 5 --json number,reviews \
+  -q '.[] | {number, reviewers: [.reviews[].author.login] | unique}'   # does a review bot comment here?
+```
+
+- **Arm now** if every review still to come is gated by the base (it requires
+  resolved threads, and the approval an lgtm-bound PR needs), or if no review
+  is coming at all (none requested, not lgtm-bound, no bot reviews this repo's
+  PRs).
+- **Otherwise arm later**, on a pass where every thread is resolved and any
+  approval the PR needs is in, typically at the end of a wake.
+- **No required checks** (a 404 above, and nothing from
+  `gh api repos/<owner>/<repo>/rules/branches/<base>`): `--auto` merges at
+  once, so it is a plain merge. Arm only on a pass that shows CI green too.
+
+If no wake brings you back to arm it later, the human gets the `landable` line
+and the merge is theirs.
 
 ```bash
 gh repo view <owner>/<repo> --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed
@@ -94,9 +117,7 @@ gh pr merge <n> --repo <owner>/<repo> --auto --squash   # or the method the repo
 gh pr view <n> --repo <owner>/<repo> --json autoMergeRequest,state
 ```
 
-Where the base branch has no required checks, `--auto` merges at once: arm it
-there only once CI is green and threads are answered. Otherwise leave merging to
-the human and say it is theirs.
+Where you may not arm it, leave merging to the human and say it is theirs.
 
 ### 6. One pass
 
@@ -124,8 +145,10 @@ It also reports whether lgtm must approve the PR (`lgtm-bound`). Trust its
 A PR can be green, fully answered, and pending on nobody, and then it never
 moves again. Before stopping, one of these must be true: a human has a live
 review request, lgtm will review it (lgtm-bound), auto-merge is armed and only
-CI stands in its way (`reviewDecision` is not `REVIEW_REQUIRED`), or the user
-knows it is theirs to merge.
+CI stands in its way, or the user knows it is theirs to merge.
+
+A **draft** gets no shepherd wakes and no lines to the human. Mark it ready
+(`gh pr ready <n>`), or say in your report that nothing watches it.
 
 ```bash
 gh pr view <n> --json reviewRequests,reviewDecision,autoMergeRequest \
@@ -142,10 +165,10 @@ who is pending, whether auto-merge is armed, and what happens next (below).
 
 | Event | Who hears |
 |---|---|
-| CI red, a thread waiting on your reply, a merge conflict, a moved base | **you**: a wake in this session, with what the sweep saw |
-| Green and approved (`landable`), or no movement for hours (`idle`) | the human, one chat line |
+| CI red on a new head, a thread waiting on your reply, a merge conflict, a moved base | **you**: a wake in this session, with what the sweep saw, usually 10-20 minutes after the event |
+| CI red again on a head it already woke you about (a re-run that failed) | **nobody**, for days |
+| Green, threads clear, and approved or needing no approval (`landable`); or no movement for hours (`idle`) | the human, one chat line |
 | Merged | you: a merge notice, your cue for any post-merge step |
-| Green CI alone | nobody. Auto-merge, a reviewer or the human moves it next |
 
 Say which applies; never that a daemon will finish the work. Coverage (which
 repos, which hosts), the wake budget, and how to check it is working:
@@ -157,8 +180,10 @@ repos, which hosts), the wake budget, and how to check it is working:
    from the PR branch if it is gone; never work at a shared repo root). If the
    head has commits you do not recognise, stop and say so.
 2. Run one `monitor-pr.py` pass. The payload is what a sweep saw; this is now.
-3. Fix: real failures in your diff; re-run a flake rather than editing code;
-   if trunk itself is red, say so and stop. Put the payload's
+3. Fix: real failures in your diff; re-run a flake rather than editing code
+   (a re-run is not a push: if it fails again on the same commit, nobody is
+   woken, so watch it with `--loop` below); if trunk itself is red, say so and
+   stop. Put the payload's
    `X-Shepherd-Wake: <owner>/<repo>#<n>` trailer on each commit.
 4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human
@@ -183,6 +208,8 @@ If they differ, push explicitly (`git push origin HEAD:refs/heads/<branch>`)
 without `-q` or `| tail`, and check again.
 
 ## The one allowed wait
+
+After re-running a flaky check (see above), use it to see the re-run through.
 
 Right after your own push, if your next step genuinely depends on that CI
 result (a check you cannot run locally decides what you build next), first do

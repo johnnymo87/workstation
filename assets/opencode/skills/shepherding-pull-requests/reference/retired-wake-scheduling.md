@@ -23,9 +23,9 @@ minutes, so a wait of a few minutes was cheaper polled than slept through.
 Two things undid that argument. Every pass is also four or five GitHub API calls
 from one identity shared by every session and daemon, and on 2026-12-01 devbox's
 REST quota hit 0/5000 with agent polling a suspected consumer. And the
-shepherd's `ci_red` wake arrives within one sweep (4-6 minutes on cloudbox) at
-no cost while nothing happens, so the loop bought latency on red CI only, and
-nothing on green CI, where nobody needs waking.
+shepherd's `ci_red` wake arrives 10-20 minutes after the failure at no cost
+while nothing happens, so the loop bought latency on red CI only, and nothing
+on green CI, where nobody needs waking.
 
 ## What replaced both
 

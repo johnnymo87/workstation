@@ -169,15 +169,15 @@ fi
 make_stub "$pending" "OPEN"
 start=$(date +%s)
 set +e
-out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --budget-seconds 3 --interval 1 --lgtm-bound no 1 2>&1)
+out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --budget-seconds 11 --interval 10 --lgtm-bound no 1 2>&1)
 code=$?
 set -e
 elapsed=$(( $(date +%s) - start ))
 if ! grep -q -- "--- iteration 2 ---" <<<"$out"; then
   echo "FAIL [case 6]: --loop did not poll a second time"; fail=1
 fi
-if [ "$elapsed" -ge 10 ]; then
-  echo "FAIL [case 6]: --loop overran its 3s budget (${elapsed}s)"; fail=1
+if [ "$elapsed" -ge 20 ]; then
+  echo "FAIL [case 6]: --loop overran its 11s budget (${elapsed}s)"; fail=1
 fi
 if [ "$code" -ne 4 ]; then
   echo "FAIL [case 6]: expected exit 4 on pending CI, got $code"; fail=1
@@ -190,7 +190,7 @@ fi
 rm -rf "$XDG_STATE_HOME"
 make_stub "$pending" "OPEN"
 set +e
-out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --budget-seconds 3 --interval 1 --lgtm-bound no 1 2>&1)
+out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --budget-seconds 11 --interval 10 --lgtm-bound no 1 2>&1)
 set -e
 if ! grep -q -- "--- iteration 2 ---" <<<"$out"; then
   echo "FAIL [case 7]: --budget-seconds without --loop did not loop"; fail=1
@@ -209,7 +209,7 @@ mkdir -p "$XDG_STATE_HOME/monitor-pr"
 printf '{"o/r#1@unknown": %s}\n' "$cap" > "$XDG_STATE_HOME/monitor-pr/loop-ledger.json"
 start=$(date +%s)
 set +e
-out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --interval 1 --lgtm-bound no 1 2>&1)
+out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --interval 10 --lgtm-bound no 1 2>&1)
 code=$?
 set -e
 elapsed=$(( $(date +%s) - start ))
@@ -224,6 +224,26 @@ if ! grep -qi "loop cap" <<<"$out"; then
 fi
 if [ "$code" -ne 4 ]; then
   echo "FAIL [case 8]: expected exit 4 on pending CI, got $code"; fail=1
+fi
+
+# Case 8b: --interval below the floor is raised (the ledger caps time, not calls)
+rm -rf "$XDG_STATE_HOME"
+make_stub "$pending" "OPEN"
+set +e
+out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --budget-seconds 11 --interval 1 --lgtm-bound no 1 2>&1)
+set -e
+if grep -q -- "--- iteration 3 ---" <<<"$out"; then
+  echo "FAIL [case 8b]: --interval 1 was not raised to the floor"; fail=1
+fi
+
+# Case 8c: --loop --budget-seconds 0 is one pass, not a spent cap
+rm -rf "$XDG_STATE_HOME"
+make_stub "$pending" "OPEN"
+set +e
+out=$(PATH="$stub:$PATH" python3 "$SCRIPT" --loop --budget-seconds 0 --lgtm-bound no 1 2>&1)
+set -e
+if grep -qi "loop cap" <<<"$out"; then
+  echo "FAIL [case 8c]: a zero budget reported a spent loop cap"; fail=1
 fi
 
 # Case 9: budget arithmetic (pure function): per-call cap, and what is left of the per-head cap

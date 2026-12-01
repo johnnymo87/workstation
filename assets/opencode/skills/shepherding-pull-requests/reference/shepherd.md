@@ -15,27 +15,36 @@ tick reads every open PR authored by our GitHub identity, decides one signal
 per PR, and sends at most a few wakes. No LLM runs unless there is something to
 say.
 
-| Host | Cadence | PRs it sweeps |
-|---|---|---|
-| cloudbox | every 4-6 min | repos in `~/projects/lgtm/lgtm.yml` plus every repo in its `shepherd.orgs` (the work orgs and `johnnymo87`) |
-| devbox | every 10 min | devbox's own projects (eternal-machinery and the others in devbox's `lgtm.yml`) |
+| Host | Cadence |
+|---|---|
+| cloudbox | every 4-6 min |
+| devbox | every 10 min |
 
-To see cloudbox's list: `sed -n '/^shepherd:/,/^[a-z]/p' ~/projects/lgtm/lgtm.yml`.
-A PR in a repo neither covers (an upstream OSS repo, another org) has no
-watcher. Say so in your report: nothing will wake you or the human about it.
+Which box watches which repo is the `ownership:` map in `lgtm.yml`:
+
+```bash
+sed -n '/^ownership:/,/^$/p' ~/projects/lgtm/lgtm.yml
+```
+
+A repo it does not name (a new personal repo, an upstream OSS repo) is watched
+by neither box and gets no merge notice. So is any **draft** PR. Say so in your
+report: nothing will wake you or the human about it.
+
+Latency: a red CI must still be red on a sweep at least 8 minutes after it was
+first seen, wakes for one PR are at least 10 minutes apart, and a session is
+woken only after 5 quiet minutes. Expect 10-20 minutes, not one sweep.
 
 ## What it sends, and to whom
 
 | Signal | Goes to |
 |---|---|
-| `ci_red`, `needs_reply` (a thread whose last comment is not yours), `conflicted` | a wake to the session that opened the PR |
+| `ci_red` (once per head commit: a re-run that fails again on the same commit wakes nobody for 3 days), `needs_reply` (a thread whose last comment is not yours), `conflicted` | a wake to the session that opened the PR |
 | `base_merged` (stacked parent merged, or the PR was retargeted) | a wake asking for a rebase; to the human instead if the branch has commits by another login or authorship cannot be read |
-| `landable` (green, threads clear, approved), `idle` (no movement for hours) | one chat line to the human; nobody is woken |
+| `landable` (green, threads clear, and approved, or needing no approval on a repo lgtm does not review), `idle` (no movement for hours) | one chat line to the human; nobody is woken |
 | merged | a merge notice to the authoring session (or a rollout wake, where lgtm watches the rollout). It is your cue for post-merge work |
 
-Green CI on its own wakes nobody. That is why the skill tells you to arm
-auto-merge where allowed: the merge then happens without anyone polling, and
-its notice brings you back.
+Green CI never wakes you. Where the human allows auto-merge, the merge happens
+without anyone polling, and its notice brings you back.
 
 The wake payload describes what the sweep saw; re-read the PR before acting on
 it. It asks you to put `X-Shepherd-Wake: <owner>/<repo>#<n>` as the last line of

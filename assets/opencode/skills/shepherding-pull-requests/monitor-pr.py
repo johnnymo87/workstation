@@ -55,8 +55,8 @@ MAX_LOOP_BUDGET_SEC = 240
 
 # Total --loop time allowed per PR head, across calls. The skill permits a
 # loop only right after your own push when the next step needs the result;
-# past ten minutes the shepherd's ci_red wake (at most ~6 min late) is the
-# cheaper instrument, and re-invoking --loop is the 60-second CI poll this
+# past ten minutes the shepherd's ci_red wake (typically 10-20 min after the
+# failure, at no cost while nothing happens) is the cheaper instrument, and re-invoking --loop is the 60-second CI poll this
 # script stopped doing by default. Keyed by head SHA, so a new push gets a
 # fresh allowance.
 MAX_LOOP_PER_HEAD_SEC = 600
@@ -65,6 +65,11 @@ MAX_LOOP_PER_HEAD_SEC = 600
 # 60s budget yields ~4 samples (catches fast state changes) and long enough
 # that we're not hammering the GitHub API.
 DEFAULT_INTERVAL_SEC = 15
+
+# Floor on --interval. The ledger caps loop TIME, not API calls; each pass is
+# four or five GitHub calls from an identity every session shares, so a
+# 240s call at a 10s floor is at most ~24 passes.
+MIN_INTERVAL_SEC = 10
 
 # GitHub GraphQL caps page size at 100 for these connections. We page through
 # explicitly via endCursor to avoid silently dropping threads on PRs with >100.
@@ -1048,6 +1053,10 @@ def main():
     )
     args = parser.parse_args()
 
+    if args.interval < MIN_INTERVAL_SEC:
+        print(f"  NOTE: --interval {args.interval} raised to {MIN_INTERVAL_SEC}.",
+              file=sys.stderr)
+        args.interval = MIN_INTERVAL_SEC
     looping = (args.loop or (args.budget_seconds or 0) > 0) and not args.once
     requested = args.budget_seconds if args.budget_seconds is not None else DEFAULT_BUDGET_SEC
 
@@ -1107,8 +1116,10 @@ def main():
         if requested > MAX_LOOP_BUDGET_SEC:
             print(f"  NOTE: --budget-seconds {requested} clamped to "
                   f"{MAX_LOOP_BUDGET_SEC} (prompt-cache TTL).", file=sys.stderr)
-        if budget == 0:
+        if budget == 0 and used >= MAX_LOOP_PER_HEAD_SEC:
             cap_spent = True
+        elif budget == 0:
+            looping = False
         else:
             charge_loop_ledger(key, budget)
         print(f"  mode: --loop, budget {budget}s @ {args.interval}s intervals "

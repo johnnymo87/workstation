@@ -25,8 +25,9 @@ On an lgtm-bound PR expect two reviews at very different times:
 
 The bot arrives early and its threads are done within one wake, which makes the
 PR feel finished. It is not, on an lgtm-bound repo: the gating review is still
-coming. You do not wait for it in the turn: its threads wake you, its approval
-goes to the human (or lets auto-merge land the PR). On repos lgtm does not
+coming. You do not wait for it in the turn: its threads wake you, and its
+approval goes to the human. Auto-merge waits for that approval only where the
+base branch requires one; see `SKILL.md`, "Merging". On repos lgtm does not
 review, no second review is coming.
 
 ### Determine whether this PR is lgtm-bound
