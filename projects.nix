@@ -33,6 +33,10 @@
     url = "git@github.com:johnnymo87/my-podcasts.git";
     platforms = [ "devbox" ];
   };
+  reading-archive = {
+    url = "git@github.com:johnnymo87/reading-archive.git";
+    platforms = [ "devbox" ];
+  };
   citadels = {
     url = "https://github.com/livia0804/citadels.git";
     platforms = [ "devbox" ];

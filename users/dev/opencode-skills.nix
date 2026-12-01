@@ -49,6 +49,10 @@ let
     "reviewing-github-prs"
     "reviving-worktree-orphaned-sessions"
     "scheduling-wakes"
+    # Cross, not devbox-only: the archive lives on devbox, but the question
+    # ("that Zvi post where...") gets asked on every host, and the skill says
+    # how to reach devbox from elsewhere.
+    "searching-reading-archive"
     "searching-sessions"
     # Cross, not work-only: PR shepherding applies to personal repos and this
     # one too, and the skill already anticipates devbox (it tells you to treat a
