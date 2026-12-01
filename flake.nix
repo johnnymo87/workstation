@@ -2891,8 +2891,8 @@
         GOOSE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/goose-breakglass { }}/bin/goose-breakglass";
       } ''
         bash ${self}/pkgs/goose-breakglass/test.sh | tee "$TMPDIR/out.txt"
-        grep -q '^goose-breakglass: 24 passed, 0 failed$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 24 goose-breakglass assertions." >&2; exit 1; }
+        grep -q '^goose-breakglass: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 25 goose-breakglass assertions." >&2; exit 1; }
         touch $out
       '';
 

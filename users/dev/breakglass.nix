@@ -1,13 +1,15 @@
 # Break-glass recovery tools behind Goose (epic workstation-i0hi, Phase 1):
 #   1. goose-breakglass: isolated standalone Goose CLI (/var/lib/goose/recovery
 #      on NixOS, pinned Goose on Darwin) with private GOOSE_PATH_ROOT and direct
-#      Vertex via ADC (cloudbox/Mac) or cfp-shaper/direct key (devbox).
+#      Vertex via ADC (cloudbox/Mac) or cfp-shaper -> teamclaude (devbox).
 #   2. pkgs.claude-code + claude-breakglass: stock heterogeneous CLI (Vertex
 #      direct via ADC on cloudbox/Mac; direct Claude Max OAuth login on devbox),
 #      sharing ~/.agents/AGENTS.md via ~/.claude/CLAUDE.md and ~/.agents/skills
-#      via ~/.claude/skills.
+#      via ~/.claude/skills (non-destructive activation so pre-existing files
+#      never abort home-switch / pull-workstation).
 #   3. breakglass-probe: weekly alert-only smoke test executing one read-only
-#      tool call per wrapper (Linux systemd user timer on cloudbox & devbox).
+#      tool call per wrapper using each wrapper's default model (Linux systemd
+#      user timer on cloudbox & devbox).
 { config, pkgs, lib, isDevbox, isCloudbox, isDarwin, ... }:
 
 let
@@ -27,9 +29,6 @@ let
   breakglassProbe = pkgs.callPackage ../../pkgs/breakglass-probe { };
 
   hostName = if isCloudbox then "cloudbox" else if isDevbox then "devbox" else "darwin";
-  # Cheap Sonnet model for the weekly smoke probe (~$0.01/week).
-  probeGooseModel = if isDevbox then "claude-sonnet-5-5" else "claude-sonnet-4-5@20250929";
-  probeClaudeModel = if isDevbox then "sonnet" else "claude-sonnet-4-5@20250929";
 in
 lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
   {
@@ -40,12 +39,18 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
       breakglassProbe
     ];
 
-    # Share global instructions and skills with Claude Code without duplication.
-    home.file.".claude/CLAUDE.md".text = ''
-      @~/.agents/AGENTS.md
+    # Share global instructions and skills with Claude Code without clobbering
+    # pre-existing user files (home.file would abort activation on collision).
+    home.activation.ensureClaudeBreakglassLinks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      claude_dir="${config.home.homeDirectory}/.claude"
+      run mkdir -p "$claude_dir"
+      if [ ! -e "$claude_dir/CLAUDE.md" ] && [ ! -L "$claude_dir/CLAUDE.md" ]; then
+        run cp --no-preserve=mode ${pkgs.writeText "claude-breakglass-md" "@~/.agents/AGENTS.md\n"} "$claude_dir/CLAUDE.md"
+      fi
+      if [ ! -e "$claude_dir/skills" ] && [ ! -L "$claude_dir/skills" ]; then
+        run ln -s "${config.home.homeDirectory}/.agents/skills" "$claude_dir/skills"
+      fi
     '';
-    home.file.".claude/skills".source =
-      config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/.agents/skills";
   }
 
   (lib.mkIf (isCloudbox || isDevbox) {
@@ -61,8 +66,6 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
           "BREAKGLASS_PROBE_ALERT=${driftAlert}"
           "BREAKGLASS_PROBE_GOOSE_BIN=${gooseBreakglass}/bin/goose-breakglass"
           "BREAKGLASS_PROBE_CLAUDE_BIN=${claudeBreakglass}/bin/claude-breakglass"
-          "BREAKGLASS_PROBE_GOOSE_MODEL=${probeGooseModel}"
-          "BREAKGLASS_PROBE_CLAUDE_MODEL=${probeClaudeModel}"
           "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.bash ]}:/home/dev/.nix-profile/bin:/run/current-system/sw/bin"
         ];
         ExecStart = "${breakglassProbe}/bin/breakglass-probe";

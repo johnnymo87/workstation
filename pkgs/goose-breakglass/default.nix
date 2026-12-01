@@ -1,19 +1,20 @@
 # goose-breakglass: standalone break-glass Goose CLI wrapper (bead workstation-i0hi.1).
 #
-# Runs a known-good Goose binary completely isolated from goose-serve, honkd,
-# ~/.local/share/goose/sessions/sessions.db, and local proxies (cfp/aigateway):
+# Runs a known-good Goose binary isolated from goose-serve, honkd, and
+# ~/.local/share/goose/sessions/sessions.db:
 #   - Binary: /var/lib/goose/recovery/bin/goose on NixOS (falls back to
 #     /var/lib/goose/current/bin/goose if recovery link is absent, or pinned
 #     goose on Darwin / pre-L6 hosts). Overridable via --bin <path>.
 #   - State: private GOOSE_PATH_ROOT (default ~/.local/state/goose-breakglass),
 #     with a minimal config.yaml enabling only the builtin developer extension.
 #   - Provider:
-#     * cloudbox / darwin: gcp_vertex_ai direct via ADC (no GCP_VERTEX_HOST,
-#       no cfp, no aigateway). Project ID read dynamically from
+#     * cloudbox / darwin: gcp_vertex_ai direct via ADC (bypasses cfp and
+#       aigateway). Project ID read dynamically from
 #       /run/secrets/google_cloud_project, GOOGLE_CLOUD_PROJECT env, or
 #       macOS Keychain (google-cloud-project).
-#     * devbox: anthropic via cfp-shaper (http://127.0.0.1:3457) or direct
-#       /run/secrets/anthropic_api_key if present.
+#     * devbox: anthropic via cfp-shaper -> teamclaude (http://127.0.0.1:3457),
+#       covering goose binary/sessions.db/honkd failures; claude-breakglass
+#       (direct Claude Max OAuth) covers local proxy outages on devbox.
 #
 # Defaults to interactive `session` when called with no positional args;
 # otherwise passes all remaining args straight to goose (e.g. `run --no-session ...`).
@@ -34,7 +35,6 @@ writeShellApplication {
     pinned_bin="''${GOOSE_BREAKGLASS_PINNED_BIN:-${pinnedGooseBin}}"
     root="''${GOOSE_BREAKGLASS_ROOT:-$HOME/.local/state/goose-breakglass}"
     project_file="''${GOOSE_BREAKGLASS_PROJECT_FILE:-/run/secrets/google_cloud_project}"
-    anthropic_key_file="''${GOOSE_BREAKGLASS_ANTHROPIC_KEY_FILE:-/run/secrets/anthropic_api_key}"
     model="${defaultModel}"
     goose_bin=""
 
@@ -117,51 +117,60 @@ writeShellApplication {
         type: builtin
         name: developer
     EOF
-    elif [ "$host_mode" = "devbox" ]; then
-      anthropic_key="teamclaude-managed"
-      anthropic_host="http://127.0.0.1:3457"
-      if [ -r "$anthropic_key_file" ]; then
-        key_val="$(tr -d '[:space:]' < "$anthropic_key_file")"
-        if [ -n "$key_val" ]; then
-          anthropic_key="$key_val"
-          anthropic_host=""
-        fi
+      if [ $# -eq 0 ]; then
+        set -- session
       fi
-      {
-        echo "GOOSE_PROVIDER: anthropic"
-        echo "GOOSE_MODEL: $model"
-        if [ -n "$anthropic_host" ]; then
-          echo "ANTHROPIC_HOST: $anthropic_host"
-        fi
-        echo "extensions:"
-        echo "  developer:"
-        echo "    enabled: true"
-        echo "    type: builtin"
-        echo "    name: developer"
-      } > "$root/config/config.yaml"
-      export ANTHROPIC_API_KEY="$anthropic_key"
+      # Strip inherited goose/proxy/OpenCode env vars so config.yaml wins and
+      # break-glass never routes through cfp/aigateway or touches opencode.db.
+      exec env \
+        -u GOOSE_PROVIDER \
+        -u GOOSE_MODEL \
+        -u GCP_VERTEX_HOST \
+        -u GCP_VERTEX_GEMINI_HOST \
+        -u GCP_VERTEX_SESSION_HEADER \
+        -u GCP_VERTEX_PARENT_SESSION_HEADER \
+        -u ANTHROPIC_HOST \
+        -u ANTHROPIC_API_KEY \
+        -u GOOSE_SERVER__SECRET_KEY \
+        -u GOOSE_SHELL \
+        -u OPENCODE_DB \
+        GOOSE_PATH_ROOT="$root" \
+        GOOSE_DISABLE_KEYRING="true" \
+        GOOSE_MODE="auto" \
+        "$goose_bin" "$@"
+    elif [ "$host_mode" = "devbox" ]; then
+      cat > "$root/config/config.yaml" <<EOF
+    GOOSE_PROVIDER: anthropic
+    GOOSE_MODEL: $model
+    ANTHROPIC_HOST: http://127.0.0.1:3457
+    extensions:
+      developer:
+        enabled: true
+        type: builtin
+        name: developer
+    EOF
+      if [ $# -eq 0 ]; then
+        set -- session
+      fi
+      exec env \
+        -u GOOSE_PROVIDER \
+        -u GOOSE_MODEL \
+        -u GCP_VERTEX_HOST \
+        -u GCP_VERTEX_GEMINI_HOST \
+        -u GCP_VERTEX_SESSION_HEADER \
+        -u GCP_VERTEX_PARENT_SESSION_HEADER \
+        -u ANTHROPIC_HOST \
+        -u GOOSE_SERVER__SECRET_KEY \
+        -u GOOSE_SHELL \
+        -u OPENCODE_DB \
+        ANTHROPIC_API_KEY="teamclaude-managed" \
+        GOOSE_PATH_ROOT="$root" \
+        GOOSE_DISABLE_KEYRING="true" \
+        GOOSE_MODE="auto" \
+        "$goose_bin" "$@"
     else
       echo "goose-breakglass: unknown host_mode '$host_mode'" >&2
       exit 2
     fi
-
-    if [ $# -eq 0 ]; then
-      set -- session
-    fi
-
-    # Strip production proxy, session, and OpenCode env vars so break-glass
-    # never accidentally routes through cfp/aigateway or touches opencode.db.
-    exec env \
-      -u GCP_VERTEX_HOST \
-      -u GCP_VERTEX_GEMINI_HOST \
-      -u GCP_VERTEX_SESSION_HEADER \
-      -u GCP_VERTEX_PARENT_SESSION_HEADER \
-      -u GOOSE_SERVER__SECRET_KEY \
-      -u GOOSE_SHELL \
-      -u OPENCODE_DB \
-      GOOSE_PATH_ROOT="$root" \
-      GOOSE_DISABLE_KEYRING="true" \
-      GOOSE_MODE="auto" \
-      "$goose_bin" "$@"
   '';
 }

@@ -53,6 +53,8 @@ def default_runner(cmd: Sequence[str], timeout: int) -> RunResult:
         out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
         return RunResult(124, out, f"timed out after {timeout}s: {err}")
+    except OSError as exc:
+        return RunResult(126, "", f"exec error: {exc}")
 
 
 @dataclass(frozen=True)
@@ -168,7 +170,11 @@ def emit_alert(
     names = ",".join(f.name for f in failures)
     sig = f"breakglass-probe:{host}:{names}"
     details = "; ".join(f"{f.name}: {f.detail}" for f in failures)
-    msg = f"[WARNING] breakglass-probe failed on {host}: {details}"
+    msg = (
+        f"[WARNING] breakglass-probe failed on {host}: {details}. "
+        "Remediation: verify ADC (gcloud auth application-default login) or devbox Claude Max login; "
+        "if recovery goose is stale, run `sudo goose-link recovery`."
+    )
     runner([alert_bin, str(state_file), sig, msg, "0"], 30)
 
 
@@ -242,18 +248,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
 
-    rc, outcomes = run_probes(
-        only=args.only,
-        timeout=args.timeout,
-        no_alert=args.no_alert,
-        host=host,
-        goose_bin=goose_bin,
-        claude_bin=claude_bin,
-        goose_model=goose_model,
-        claude_model=claude_model,
-        alert_bin=alert_bin,
-        state_dir=state_dir,
-    )
+    try:
+        rc, outcomes = run_probes(
+            only=args.only,
+            timeout=args.timeout,
+            no_alert=args.no_alert,
+            host=host,
+            goose_bin=goose_bin,
+            claude_bin=claude_bin,
+            goose_model=goose_model,
+            claude_model=claude_model,
+            alert_bin=alert_bin,
+            state_dir=state_dir,
+        )
+    except Exception as exc:  # pragma: no cover - defensive last-resort alert
+        outcome = ProbeOutcome("breakglass-probe", False, f"unhandled error: {exc}")
+        if not args.no_alert:
+            try:
+                emit_alert(default_runner, alert_bin, state_dir, host, [outcome])
+            except Exception:
+                pass
+        print(f"breakglass-probe: FAIL ({outcome.detail})", file=sys.stderr)
+        return 1
     for o in outcomes:
         status = "PASS" if o.ok else "FAIL"
         print(f"breakglass-probe: {o.name}: {status} ({o.detail})")

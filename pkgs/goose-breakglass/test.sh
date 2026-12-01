@@ -25,8 +25,11 @@ mk_fake_goose() {
 echo "TAG=$tag"
 echo "ARGS=\$*"
 echo "GOOSE_PATH_ROOT=\${GOOSE_PATH_ROOT:-<unset>}"
+echo "GOOSE_PROVIDER=\${GOOSE_PROVIDER:-<unset>}"
+echo "GOOSE_MODEL=\${GOOSE_MODEL:-<unset>}"
 echo "GCP_VERTEX_HOST=\${GCP_VERTEX_HOST:-<unset>}"
 echo "GCP_VERTEX_GEMINI_HOST=\${GCP_VERTEX_GEMINI_HOST:-<unset>}"
+echo "ANTHROPIC_HOST=\${ANTHROPIC_HOST:-<unset>}"
 echo "OPENCODE_DB=\${OPENCODE_DB:-<unset>}"
 echo "GOOSE_DISABLE_KEYRING=\${GOOSE_DISABLE_KEYRING:-<unset>}"
 echo "ANTHROPIC_API_KEY=\${ANTHROPIC_API_KEY:-<unset>}"
@@ -39,8 +42,11 @@ mk_fake_goose "$tmp/cur" "current"
 mk_fake_goose "$tmp/alt" "alt"
 printf 'proj-test-123\n' > "$tmp/project"
 
-# 1. Vertex mode prefers recovery link, strips proxy/opencode env, defaults to session
+# 1. Vertex mode prefers recovery link, strips inherited goose/proxy/opencode env, defaults to session
 out="$(
+  GOOSE_PROVIDER="anthropic" \
+  GOOSE_MODEL="leaked-model" \
+  ANTHROPIC_HOST="http://127.0.0.1:3457" \
   GCP_VERTEX_HOST="http://127.0.0.1:8789" \
   GCP_VERTEX_GEMINI_HOST="http://127.0.0.1:8080" \
   OPENCODE_DB="/tmp/should-be-stripped.db" \
@@ -55,6 +61,9 @@ check "vertex default exits 0" "0" "$rc"
 grep -q '^TAG=recovery$' <<<"$out" && ok || bad "expected recovery binary ($out)"
 grep -q '^ARGS=session$' <<<"$out" && ok || bad "expected default session arg ($out)"
 grep -q "^GOOSE_PATH_ROOT=$tmp/root1\$" <<<"$out" && ok || bad "expected isolated root ($out)"
+grep -q '^GOOSE_PROVIDER=<unset>$' <<<"$out" && ok || bad "GOOSE_PROVIDER leaked ($out)"
+grep -q '^GOOSE_MODEL=<unset>$' <<<"$out" && ok || bad "GOOSE_MODEL leaked ($out)"
+grep -q '^ANTHROPIC_HOST=<unset>$' <<<"$out" && ok || bad "ANTHROPIC_HOST leaked ($out)"
 grep -q '^GCP_VERTEX_HOST=<unset>$' <<<"$out" && ok || bad "GCP_VERTEX_HOST leaked ($out)"
 grep -q '^GCP_VERTEX_GEMINI_HOST=<unset>$' <<<"$out" && ok || bad "GCP_VERTEX_GEMINI_HOST leaked ($out)"
 grep -q '^OPENCODE_DB=<unset>$' <<<"$out" && ok || bad "OPENCODE_DB leaked ($out)"
@@ -107,31 +116,19 @@ out="$(
 )"; rc=$?
 check "missing project exits 1" "1" "$rc"
 
-# 5. Devbox mode writes anthropic config (cfp-shaper default, direct key if file exists)
+# 5. Devbox mode writes anthropic config via cfp-shaper and strips inherited GOOSE_MODEL
 out="$(
+  GOOSE_MODEL="leaked-model" \
   GOOSE_BREAKGLASS_HOST_MODE="devbox" \
   GOOSE_BREAKGLASS_RECOVERY_LINK="$tmp/rec" \
   GOOSE_BREAKGLASS_ROOT="$tmp/root5" \
-  GOOSE_BREAKGLASS_ANTHROPIC_KEY_FILE="$tmp/no-key" \
   "$BIN"
 )"; rc=$?
 check "devbox default exits 0" "0" "$rc"
+grep -q '^GOOSE_MODEL=<unset>$' <<<"$out" && ok || bad "GOOSE_MODEL leaked in devbox ($out)"
 grep -q '^ANTHROPIC_API_KEY=teamclaude-managed$' <<<"$out" && ok || bad "expected teamclaude-managed ($out)"
 cfg5="$(cat "$tmp/root5/config/config.yaml")"
 grep -q '^ANTHROPIC_HOST: http://127.0.0.1:3457$' <<<"$cfg5" && ok || bad "expected cfp-shaper host ($cfg5)"
-
-printf 'sk-ant-test-key\n' > "$tmp/ant-key"
-out="$(
-  GOOSE_BREAKGLASS_HOST_MODE="devbox" \
-  GOOSE_BREAKGLASS_RECOVERY_LINK="$tmp/rec" \
-  GOOSE_BREAKGLASS_ROOT="$tmp/root6" \
-  GOOSE_BREAKGLASS_ANTHROPIC_KEY_FILE="$tmp/ant-key" \
-  "$BIN"
-)"; rc=$?
-check "devbox direct key exits 0" "0" "$rc"
-grep -q '^ANTHROPIC_API_KEY=sk-ant-test-key$' <<<"$out" && ok || bad "expected direct key ($out)"
-cfg6="$(cat "$tmp/root6/config/config.yaml")"
-if grep -q '^ANTHROPIC_HOST:' <<<"$cfg6"; then bad "direct key should omit ANTHROPIC_HOST ($cfg6)"; else ok; fi
 
 echo "goose-breakglass: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
