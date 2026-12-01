@@ -169,6 +169,19 @@ in
         group = "dev";
         mode = "0400";
       };
+      # reading-archive's READ-ONLY R2 key for the my-podcasts bucket (it reads
+      # inbox/raw/*.eml; Cloudflare token "reading-archive R2 read-only
+      # (my-podcasts bucket)"). Never substitute the read-write r2_* keys above.
+      reading_archive_r2ro_access_key_id = {
+        owner = "dev";
+        group = "dev";
+        mode = "0400";
+      };
+      reading_archive_r2ro_secret_access_key = {
+        owner = "dev";
+        group = "dev";
+        mode = "0400";
+      };
       # GitHub API token (for gh CLI, GH_TOKEN)
       github_api_token = {
         owner = "dev";
@@ -1540,6 +1553,10 @@ Check:
     "L+ /home/dev/.ssh - - - - /persist/ssh"
     # My Podcasts persistent state
     "d /persist/my-podcasts 0755 dev dev -"
+    # reading-archive data root (users/dev/reading-archive.nix). Directory only:
+    # its .archive-root sentinel is created by hand, never here, so an
+    # unmounted /persist makes `ra` refuse instead of filling the root fs.
+    "d /persist/reading-archive 0755 dev dev -"
   ];
 
   # User account with stable UID/GID for persistent volume ownership
