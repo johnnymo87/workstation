@@ -97,6 +97,14 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', '**/*.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
+      - name: Secret and SOPS-encryption guard
+        run: |
+          set -euo pipefail
+          python3 scripts/check-sops-encrypted.py
+          bash scripts/test-check-sops-encrypted.sh
+          nix shell --inputs-from . nixpkgs#gitleaks -c \
+            gitleaks detect --source . --no-git --redact --no-banner
+
       - name: Disk space before
         run: df -h /
 
