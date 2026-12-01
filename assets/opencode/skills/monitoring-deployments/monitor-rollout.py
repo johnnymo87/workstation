@@ -79,10 +79,13 @@ Usage in the SKILL.md loop body:
     done
 """
 import argparse
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 # --- Constants (justified, not voodoo) -------------------------------------
@@ -148,6 +151,23 @@ HEX_PREFIX_RE = re.compile(r"^[0-9a-f]+")
 # same commit. "behind" and "diverged" prove the OPPOSITE and must never be
 # accepted -- that is the false-pass this whole mechanism has to avoid.
 CONTAINING_COMPARE_STATUSES = {"ahead", "identical"}
+
+# Every status GitHub's compare endpoint returns. Only these are cached: an
+# empty or unexpected answer is not a fact worth remembering.
+DEFINITE_COMPARE_STATUSES = {"ahead", "identical", "behind", "diverged"}
+
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# Persistent cache for the two GitHub lookups above, keyed by full SHAs only
+# (see resolve_commit / compare_status). lgtm-shepherd's rollout sweep runs
+# this script ~135 times a sweep every 4-6 minutes; a per-process memo left it
+# re-asking the same immutable questions ~480 times a sweep, which emptied the
+# owner's 5000/hour GitHub REST quota in ~47 minutes (cloudbox, 2026-12-01).
+CACHE_DIR_ENV = "MONITOR_ROLLOUT_CACHE_DIR"
+CACHE_KINDS = ("commit", "compare")
+# Entries are immutable facts; the age limit only bounds disk use. A pruned
+# entry costs one API call to relearn.
+CACHE_MAX_AGE_DAYS = 30
 
 # Exit codes -- documented so callers (and SKILL.md) can branch on them.
 EXIT_ALL_MET = 0
@@ -274,28 +294,127 @@ def tag_sha_candidate(tag):
     return m.group(0)
 
 
+def _cache_root():
+    """Directory for the persistent lookup cache, or None when disabled.
+
+    MONITOR_ROLLOUT_CACHE_DIR overrides; set it to "" to turn the cache off.
+    Default: $XDG_CACHE_HOME/monitor-rollout, else ~/.cache/monitor-rollout."""
+    if CACHE_DIR_ENV in os.environ:
+        return os.environ[CACHE_DIR_ENV] or None
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "monitor-rollout")
+
+
+def _cache_path(kind, *parts):
+    root = _cache_root()
+    if root is None:
+        return None
+    key = hashlib.sha256("\0".join(parts).encode()).hexdigest()
+    return os.path.join(root, kind, key)
+
+
+def _cache_get(kind, *parts):
+    path = _cache_path(kind, *parts)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def _cache_put(kind, value, *parts):
+    """Best effort: an unwritable cache only costs the API call next time."""
+    path = _cache_path(kind, *parts)
+    if path is None:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(value)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def prune_cache(max_age_days=None):
+    """Delete cache entries older than max_age_days (default
+    CACHE_MAX_AGE_DAYS). Best effort; never raises."""
+    root = _cache_root()
+    if root is None:
+        return
+    limit = time.time() - (max_age_days or CACHE_MAX_AGE_DAYS) * 86400
+    for kind in CACHE_KINDS:
+        try:
+            entries = list(os.scandir(os.path.join(root, kind)))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_file() and e.stat().st_mtime < limit:
+                    os.unlink(e.path)
+            except OSError:
+                pass
+
+
 def resolve_commit(repo, rev):
     """Full SHA for a rev (short SHA) in repo, or None if GitHub cannot
     resolve it -- unknown, ambiguous prefix, or simply not a commit. None
-    means "we learned nothing", which keeps the caller in the safe branch."""
+    means "we learned nothing", which keeps the caller in the safe branch.
+
+    Only a FULL 40-hex rev is answered from (and stored in) the persistent
+    cache: a full SHA names one immutable commit, while a short prefix can be
+    shared by a later commit. Failures are never stored."""
+    full = FULL_SHA_RE.match(rev.lower()) is not None
+    if full:
+        hit = _cache_get("commit", repo, rev.lower())
+        if hit is not None:
+            return hit
     try:
         out = run_cmd(["gh", "api", f"repos/{repo}/commits/{rev}", "--jq", ".sha"])
     except subprocess.CalledProcessError:
         return None
     out = out.strip()
+    if full and out.lower() == rev.lower():
+        _cache_put("commit", out, repo, rev.lower())
     return out or None
 
 
 def compare_status(repo, base, head):
     """`gh api repos/<repo>/compare/<base>...<head> --jq .status`, or None on
-    failure. "ahead" means head is ahead of base, i.e. head CONTAINS base."""
+    failure. "ahead" means head is ahead of base, i.e. head CONTAINS base.
+
+    Between two FULL SHAs the answer is a fact about two immutable commits'
+    ancestry, so a definite status is cached on disk across invocations.
+    lgtm-shepherd calls this script ~135 times per sweep; without the
+    persistent cache those repeated lookups spent the owner's entire GitHub
+    REST quota every hour (measured 2026-12-01)."""
+    cacheable = (FULL_SHA_RE.match(base.lower()) is not None
+                 and FULL_SHA_RE.match(head.lower()) is not None)
+    if cacheable:
+        hit = _cache_get("compare", repo, base.lower(), head.lower())
+        if hit in DEFINITE_COMPARE_STATUSES:
+            return hit
     try:
         out = run_cmd([
             "gh", "api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".status",
         ])
     except subprocess.CalledProcessError:
         return None
-    return out.strip() or None
+    out = out.strip()
+    if cacheable and out in DEFINITE_COMPARE_STATUSES:
+        _cache_put("compare", out, repo, base.lower(), head.lower())
+    return out or None
 
 
 def classify_deployed_tag(repo, merge_sha, deployed_tag, cache):
@@ -798,6 +917,7 @@ def main(argv=None):
     # "unknown"), it is never fatal.
     repo = None
     if not args.no_batch_head_detect:
+        prune_cache()
         repo = resolve_repo(args.repo)
         if repo is None:
             print("warning: could not determine owner/repo; merge-queue "

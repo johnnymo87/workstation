@@ -120,6 +120,13 @@ rolling). Disable the whole mechanism with `--no-batch-head-detect`, and pass
 containment check can't run and you silently get exit `3` forever — the script
 warns on stderr when this happens).
 
+Those two lookups are remembered on disk (`~/.cache/monitor-rollout/`, or
+`$MONITOR_ROLLOUT_CACHE_DIR`; set it to empty to disable) whenever both sides
+are full 40-hex SHAs, because the answer is a fact about immutable commits.
+Short prefixes and failed lookups are never stored. Without this, lgtm-shepherd's
+rollout sweep re-asked GitHub the same questions ~480 times a sweep and emptied
+the owner's 5000/hour REST quota in ~47 minutes (cloudbox, 2026-12-01).
+
 Exit `4` is deliberately not `0`: the tag in the registry and in the cluster is
 the batch head's, not yours. Report it that way.
 
