@@ -41,7 +41,9 @@ in
   systemd.tmpfiles.rules = [
     "d /var/lib/goose 0755 root root - -"
     "L /var/lib/goose/current - - - - ${goose-cli}"
+    "L /var/lib/goose/recovery - - - - ${goose-cli}"
     "L+ /nix/var/nix/gcroots/goose-current - - - - /var/lib/goose/current"
     "L+ /nix/var/nix/gcroots/goose-previous - - - - /var/lib/goose/previous"
+    "L+ /nix/var/nix/gcroots/goose-recovery - - - - /var/lib/goose/recovery"
   ];
 }
