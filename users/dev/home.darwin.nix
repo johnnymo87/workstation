@@ -930,9 +930,8 @@ lib.mkIf isDarwin {
           # the default harness run on this macbook". `--backend opencode` still
           # works per launch. If goose is unconfigured (no Keychain token unsets
           # the URL above), unnamed launches are refused in chat, never silently
-          # sent to opencode. swarm_launch (remote launch) is unaffected and
-          # still starts opencode. Rollback: delete this line and home-switch
-          # (restarts pigeon-daemon).
+          # sent to opencode. (`swarm_launch` also starts goose since pigeon#272.)
+          # Rollback: delete this line and home-switch (restarts pigeon-daemon).
           PIGEON_LAUNCH_DEFAULT_BACKEND = "goose";
           # Who may prompt a topic-bound goose session or leave a message for a
           # pull-mode session (pigeon config.ts pullAllowedUserIds): the owner's
@@ -971,8 +970,9 @@ lib.mkIf isDarwin {
           # delivery.failed (never_collected), nothing is lost silently.
           PIGEON_SWARM_RELAY_ACCEPT_FROM = "cloudbox,devbox";
           PIGEON_SWARM_RELAY_SEND = "1";
-          # Remote launch (pigeon-k0qn.18). FROM: machines whose agents may start a
-          # fresh headless opencode session HERE, with any prompt in any directory
+          # Remote launch (pigeon-k0qn.18, switched to goose in pigeon#272).
+          # FROM: machines whose agents may start a fresh headless goose
+          # session HERE, with any prompt in any directory
           # (pigeon's swarm_launch tool; no per-launch approval, by Jonathan's choice,
           # so listing a machine trusts it with a shell here). SEND=1: agents here may
           # launch on machines that list this one. Receiving also needs the relay SEND

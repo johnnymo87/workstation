@@ -73,9 +73,13 @@ devbox and cloudbox) and `-fable` (claude-fable-5-2) are opt-in: only when the
 user asked for that model.
 
 **If it is unavailable, stop and report** that the diff is unreviewed, and let
-the user decide. No silent fallback. If the user asked for astra and it fails,
-falling back to opus is fine; say so in one clause (unless they asked for both
-twins: then report it, since two opus reviews are not a second opinion).
+the user decide. No silent fallback — including when `delegate` or `Task` is
+missing from your session's tools: never start another session to stand in for
+an in-session reviewer (e.g. via `opencode run`, `opencode-launch`,
+`honk launch`, `goose run`, or `swarm_launch`). If the user asked for astra and
+it fails, falling back to opus is fine; say so in one clause (unless they asked
+for both twins: then report it, since two opus reviews are not a second
+opinion).
 
 **An empty result is never a review.** The `subagent-failure` plugin refuses an
 `-astra` dispatch when `astra-probe` says DOWN and rewrites a child that died on

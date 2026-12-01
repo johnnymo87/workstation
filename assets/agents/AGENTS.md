@@ -70,7 +70,11 @@ harnesses, generated from the same agent definitions
   `ro-shell` in place of the developer shell.
 
 Wherever a skill says "dispatch `adversarial-reviewer-opus`" (or the oracle),
-it names a role; use your harness's handle for it.
+it names a role; use your harness's handle for it. Always run reviewers and
+oracles in-session (`delegate` in goose, `Task` in opencode); if your session
+lacks that tool, stop and report rather than starting another session to stand
+in for it (e.g. via `opencode run`, `opencode-launch`, `honk launch`,
+`goose run`, or `swarm_launch`).
 
 ### Executing a plan (subagent-driven-development)
 
