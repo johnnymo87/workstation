@@ -671,6 +671,21 @@
         touch $out
       '';
 
+      # em-ci monitor: GitHub API failure wording (a REST rate limit is not a
+      # token problem; eternal-machinery bead bq50q). Pinned assertion count;
+      # see hosts/devbox/test-em-ci-monitor.sh.
+      em-ci-monitor-tests = devboxPkgs.runCommand "em-ci-monitor-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.jq ];
+      } ''
+        cd ${self}
+        bash hosts/devbox/test-em-ci-monitor.sh 2>&1 | tee "$TMPDIR/m.txt"
+        grep -q '^ALL PASS (10 assertions)' "$TMPDIR/m.txt" || {
+          echo "GATE FAILURE: em-ci-monitor suite did not reach ALL PASS (10 assertions)." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # slack_send, shared by the em-* monitors (#em-alerts, pigeon bead pigeon-4ogz.9).
       # Pinned assertion count; see hosts/devbox/test-em-slack.sh.
       em-slack-tests = devboxPkgs.runCommand "em-slack-tests" {

@@ -46,24 +46,53 @@ on_exit() {
     hc_ping /fail "em-ci monitor exited $rc; see journalctl -u em-ci-monitor on devbox"
   fi
 }
-trap on_exit EXIT
 
 send() { # $1: text. Returns non-zero when delivery failed. slack_send: em-slack.sh.
   if dry; then printf '[dry-run] slack:\n%s\n' "$1"; return 0; fi
   slack_send "$1"
 }
 
+# A rate-limited answer (403 or 429 with x-ratelimit-remaining: 0, or a "rate
+# limit exceeded" body) is not a token problem: the token's user spent its
+# shared 5000/h REST quota, often on something else entirely. gh_api records
+# the reset time in $rl_file, and gh_fail reports that instead of guessing at
+# the token. gh_api runs in a $(...) subshell, so a file carries it out.
+rl_file=$(mktemp)
+gh_tmp=$(mktemp -d)
+trap 'on_exit; rm -rf "$rl_file" "$gh_tmp"' EXIT
+
 gh_api() { # $1: path. Prints JSON; non-zero on HTTP error.
-  printf 'header = "Authorization: Bearer %s"\n' "$(cred gh_token)" |
-    curl -fsS -m 30 --retry 2 \
+  local code
+  rm -f "$gh_tmp/body" "$gh_tmp/head"
+  code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cred gh_token)" |
+    "${EM_CI_CURL_STUB:-curl}" -sS -m 30 --retry 2 -o "$gh_tmp/body" -D "$gh_tmp/head" -w '%{http_code}' \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
-      -K - "https://api.github.com$1"
+      -K - "https://api.github.com$1") || code=000
+  if [ "${code:0:1}" = 2 ]; then cat "$gh_tmp/body"; return 0; fi
+  if { [ "$code" = 403 ] || [ "$code" = 429 ]; } &&
+     { grep -qiE '^x-ratelimit-remaining: *0[[:space:]]*$' "$gh_tmp/head" ||
+       grep -qi 'rate limit exceeded' "$gh_tmp/body"; }; then
+    { sed -nE 's/^x-ratelimit-reset: *([0-9]+).*/\1/Ip' "$gh_tmp/head" | tail -n 1; echo limited; } >"$rl_file"
+  fi
+  echo "gh_api $1: HTTP $code" >&2
+  return 1
 }
 
 problems=()
 keys=()
 add() { keys+=("$1"); problems+=("$2"); } # $1: stable key, $2: text
+gh_fail() { # $1: stable key, $2: text, both used only when the quota was not the cause
+  local reset at
+  if [ -s "$rl_file" ]; then
+    case " ${keys[*]} " in *" gh:ratelimit "*) return 0 ;; esac
+    reset=$(head -n 1 "$rl_file")
+    case "$reset" in ''|*[!0-9]*) at="an unknown time" ;; *) at=$(date -u -d "@$reset" +%H:%MZ) ;; esac
+    add "gh:ratelimit" "GitHub REST rate limit exhausted, resets at $at (the token's user spent its 5000/h quota; not a token problem)"
+  else
+    add "$1" "$2"
+  fi
+}
 
 now=$(date +%s)
 since_iso=$(date -u -d "@$(( now - 3 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ)
@@ -90,7 +119,7 @@ if runners_json=$(gh_api "/repos/$EM_CI_REPO/actions/runners?per_page=100") &&
   done
 else
   idle1=0; idle1l=0
-  add "gh:runners" "cannot list runners via the GitHub API (token expired or lacks Administration:read?)"
+  gh_fail "gh:runners" "cannot list runners via the GitHub API (token expired or lacks Administration:read?)"
 fi
 
 # --- GitHub: collect the jobs of active and recent runs -------------------------
@@ -137,7 +166,7 @@ while read -r run_id; do
     obs_ok=0
   fi
 done < <(sort -u <<<"$run_ids")
-[ "$obs_ok" = 1 ] || add "gh:jobs" "cannot read workflow runs/jobs via the GitHub API (token lacks Actions:read, or an unexpected response)"
+[ "$obs_ok" = 1 ] || gh_fail "gh:jobs" "cannot read workflow runs/jobs via the GitHub API (token lacks Actions:read, or an unexpected response)"
 
 # --- Runners: second snapshot ------------------------------------------------------
 # Two runners take a 6-job run two at a time, so a busy PR alone keeps jobs
