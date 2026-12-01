@@ -72,7 +72,9 @@ private half `gclpr_private_key` in `secrets/devbox.yaml`. cloudbox: `assets/gcl
 and `secrets/cloudbox.yaml`. The private half is stored base64-encoded (the activation
 script base64-decodes it into `~/.gclpr/key`). The Mac trusts every host's public key, one
 hex line each in `.gclpr/trusted` in `users/dev/home.darwin.nix`; `#` lines are comments.
-Adding or replacing a host key therefore also needs a `darwin-switch` on the Mac.
+Adding or replacing a host key therefore also needs a `home-switch` on the Mac (user config, no root),
+and on the NixOS host a `nixos-rebuild switch` (refreshes `/run/secrets`) followed by a
+home-manager switch (re-runs the activation that copies it into `~/.gclpr/key`).
 
 ## Testing
 
