@@ -221,7 +221,7 @@ lib.mkIf isDarwin {
     ".gnupg/common.conf".text = "";
 
     # gclpr clipboard bridge trusted keys (macOS server)
-    ".gclpr/trusted".text = "122dcc14fa37068a2d604a736279c32f9aa1a38958a76f292f61812421544670\n";
+    ".gclpr/trusted".text = "482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92\n";
 
   };
 
