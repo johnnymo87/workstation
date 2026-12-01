@@ -245,6 +245,12 @@ lib.mkIf isDarwin {
       name = "screenshot-to-devbox";
       text = builtins.readFile "${assetsPath}/scripts/screenshot-to-devbox.sh";
     })
+    pkgs._1password-cli
+    (pkgs.writeShellApplication {
+      name = "share-to-agent";
+      runtimeInputs = [ pkgs._1password-cli pkgs.jq ];
+      text = builtins.readFile "${assetsPath}/scripts/share-to-agent.sh";
+    })
     # What the `mosh` alias actually runs. Exists to force
     # --experimental-remote-ip=local.
     #
@@ -494,12 +500,9 @@ lib.mkIf isDarwin {
     # rely on 9222 being up. It does not hold up logout or restart; launchd
     # does not respawn agents while the GUI session is ending. Its profile is
     # set to clear cookies on exit, so a quit is also how you sign it out of
-    # everything. SECURITY: 9222 is forwarded to devbox and cloudbox, and this
-    # profile's 1Password is linked to the desktop app (see
-    # linkOnePasswordNativeHost), so agents there can drive a browser whose
-    # vault is open whenever the app is, at any hour. That is the exposure the
-    # 9223 forward was removed for; for 9222 the human accepted it on
-    # 2026-11-23. Stop it for real with:
+    # everything. Chrome-Agent is kept unlinked from the 1Password desktop app
+    # (see linkOnePasswordNativeHost) so its extension runs standalone against
+    # a dedicated agent vault. Stop it for real with:
     #   launchctl bootout "gui/$(id -u)/org.nix-community.home.agent-chrome"
     agent-chrome = {
       enable = true;
@@ -1966,17 +1969,21 @@ EOF
   # 1Password's Touch ID unlock in a Chrome started with --user-data-dir.
   # The extension unlocks by asking the desktop app over native messaging, and
   # Chrome looks for the host manifest under <user-data-dir>/NativeMessagingHosts
-  # rather than the default profile's directory, so in the agent profiles the
-  # extension could not reach the app and fell back to the account password.
-  # Symlinked, not copied: 1Password rewrites the default-dir manifest when it
-  # starts. Chrome-gcloud is left alone on purpose (nobody browses in it).
+  # rather than the default profile's directory. Symlinked, not copied: 1Password
+  # rewrites the default-dir manifest when it starts. Chrome-gcloud is left alone
+  # (nobody browses in it), and Chrome-Agent is explicitly unlinked so its
+  # 1Password extension runs standalone against a dedicated agent vault.
   home.activation.linkOnePasswordNativeHost = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     appsup="$HOME/Library/Application Support"
     manifest="$appsup/Google/Chrome/NativeMessagingHosts/com.1password.1password.json"
+    agent_manifest="$appsup/Chrome-Agent/NativeMessagingHosts/com.1password.1password.json"
+    if [ -L "$agent_manifest" ] || [ -e "$agent_manifest" ]; then
+      run rm -f "$agent_manifest"
+    fi
     if [ ! -e "$manifest" ]; then
       echo "linkOnePasswordNativeHost: skipping ($manifest missing; is the 1Password app installed?)"
     else
-      for p in Chrome-Agent Chrome-VQA-Citadels; do
+      for p in Chrome-VQA-Citadels; do
         [ -d "$appsup/$p" ] || continue
         run mkdir -p "$appsup/$p/NativeMessagingHosts"
         run ln -sfn "$manifest" "$appsup/$p/NativeMessagingHosts/com.1password.1password.json"
