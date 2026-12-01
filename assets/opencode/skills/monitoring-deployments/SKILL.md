@@ -22,7 +22,9 @@ the turn; the rollout watcher brings you back when there is an outcome.
   (see "Merge queues" below — assume batching first).
 - A rollout wake from `lgtm-shepherd` arrived. Do the payload's `YOUR TASK`;
   the invocation it carries is one pass, not the start of a loop. Report and
-  end the turn.
+  end the turn. An interim wake ("landed in UAT ... N deployment(s) ship at
+  the scheduled build ...; checked then") has no task: PROD is not live yet,
+  and the watcher checks it after that build. Report that and end the turn.
 
 **When NOT to use:** non-k8s deploy targets (Lambda, serverless, static
 hosting); pre-merge work (that's `shepherding-pull-requests`).
@@ -46,11 +48,13 @@ cluster/namespace/registry names back into this SKILL.md or the script.
 
 **Do not re-invoke `monitor-rollout.py` in a loop.** `lgtm-shepherd`'s rollout
 sweep already watches merges to the repos it is configured for: it runs this
-same script every 4-6 minutes for up to 30 hours, and wakes the PR's author
-session once, when every watched target (UAT and PROD alike) is live and
-healthy, a pod wedges, or the 30 hours run out. A wedge or an expiry also
-reaches the human as a shepherd chat line, whether or not you are around.
-Polling it yourself pays for a watch that exists.
+same script every 4-6 minutes and wakes the PR's author session (on any host)
+when every watched target is live and healthy, when a pod wedges, or when it
+gives up: 30 hours after the merge, longer where PROD ships only at a
+scheduled build. Such a merge gets an interim wake first, when the targets
+that ship at merge have landed. A wedge or an expiry also reaches the human as
+a shepherd chat line, whether or not you are around. Polling it yourself pays
+for a watch that exists.
 
 ```bash
 python ~/.agents/skills/monitoring-deployments/monitor-rollout.py \
@@ -76,7 +80,7 @@ waits for the merge first; `--pod-selector` if pods aren't labeled
 
 ### Exit 3: who is watching?
 
-The sweep watches the repos under `repos:` in cloudbox's rollout config:
+On cloudbox, the sweep watches the repos under `repos:` in its rollout config:
 
 ```bash
 sed -n '/^repos:/,/^$/p' ~/.config/lgtm/rollout.yml   # cloudbox only
@@ -85,16 +89,22 @@ sed -n '/^repos:/,/^$/p' ~/.config/lgtm/rollout.yml   # cloudbox only
 - **Watched, and you opened the PR** (the shepherd finds you by the
   `agent-wait add --pr ... --watch` record from `shepherding-pull-requests`):
   **end the turn.** Report "still rolling as of `<time>`; the rollout watcher
-  wakes this session when it is live everywhere or wedges". Urgency ("make
-  sure it gets to PROD", "before the 9am batch") does not change this, and
-  neither does a repo's instruction to confirm the deploy: the wake is how
-  you confirm it.
-- **Unwatched:** the repo is not in that list, the merge notice said "no
-  rollout is being watched for these", or you are off cloudbox and cannot
-  read the file. Also when you did not open the PR, because its wakes go to
-  the session that did (take it over only if the human asks: `agent-wait add
-  --pr ... --watch`). Nobody else will look, so this is the one place a wait
-  is allowed.
+  wakes this session when it is live or wedges". Urgency ("make sure it gets
+  to PROD", "before the 9am batch") does not change this, and neither does a
+  repo's instruction to confirm the deploy: the wake is how you confirm it.
+  The wake lists the `Targets watched`; a target you care about that is not
+  on that list is unwatched (below).
+- **Off cloudbox**, you cannot read the config: end the turn anyway. A watched
+  merge brings a rollout wake; any other brings a merge notice saying "no
+  rollout is being watched for these", and that notice is your cue for the
+  unwatched case.
+- **You did not open the PR:** the watcher's wakes go to the session that did,
+  and a wedge or expiry to the human. Report what your pass saw and end the
+  turn. If the human asked you to see it live, take it over with
+  `agent-wait add --pr ... --watch` and it is watched for you.
+- **Unwatched:** the repo is not in the list, the notice said so, or the wake
+  left out your target. Nobody will look, so this is the one place a wait is
+  allowed.
 
 ### The one allowed wait
 
@@ -110,10 +120,14 @@ it, and passes already run count against it:
 1. **At most 15 passes in total**, back to back, with no `sleep` between them
    (each pass already waits up to 60 seconds). Do any work that does not
    depend on the rollout before you start.
-2. **Still exit 3 at the cap:** end the turn and schedule **one** wake
-   (`scheduling-wakes`; `agent-wait` has no rollout checker), at least 30
-   minutes out, whose payload carries the full invocation. On that wake: one
-   pass, no new 15.
+2. **Still exit 3 at the cap:** end the turn and schedule **one** wake an
+   hour out (`scheduling-wakes`; there is no rollout checker, so it is a timed
+   wake). On cloudbox, `agent-wait add --at +1h --note "<payload>"`: a merged
+   branch's worktree is pruned nightly, and a `swarm_schedule` wake into a
+   deleted directory never runs. Elsewhere, `swarm_schedule` with
+   `after: "1h"`. The payload carries the full invocation, "wake 1 of 2", and
+   that the 15 passes are spent, so the count survives compaction. On that
+   wake: one pass, no new 15.
 3. **At most two such wakes.** Still rolling after the second: stop and tell
    the human it has not landed and nothing is watching it.
 
@@ -216,7 +230,7 @@ fix-forward is a new merge: one pass on it, as above.
 
 | Thought | Reality |
 |---|---|
-| "The human needs it in PROD by morning; I'll keep re-invoking until it lands" | Watching lands nothing. On a watched repo the wake comes within one sweep of the outcome; end the turn |
+| "The human needs it in PROD by morning; I'll keep re-invoking until it lands" | Watching lands nothing. On a watched repo the wake follows the outcome, usually within minutes, and a wedge reaches the human too; end the turn |
 | "I've already run it three times; a few more and it'll be done" | Sunk cost. Watched: end the turn. Unwatched: the cap counts those three |
 | "Unwatched, so I'll stay until it finishes" | 15 passes per merge, then at most two scheduled wakes, then the human |
 | "They said make sure it lands" / "the repo says confirm it" | On a watched repo the wake is how you make sure. End the turn |

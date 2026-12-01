@@ -867,13 +867,14 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-# Last line of every exit-3 run. lgtm-shepherd reads only the exit code, so
-# this is written for an agent: it used to say "Re-invoke.", and agents re-ran
-# the script for as long as a deploy took (lgtm-0q1b.53).
+# Last line of every exit-3 run. It used to say "Re-invoke.", and agents re-ran
+# the script for as long as a deploy took (lgtm-0q1b.53). lgtm-shepherd's sweep
+# judges by exit code, but lgtm --rollout-check forwards the stdout tail to
+# eng-agent-platform's rollout lane, whose agent reads it too: so this says
+# only what is true for every caller.
 STILL_ROLLING_NEXT = (
-    "One pass done. Do not re-run this in a loop: see monitoring-deployments, "
-    "\"Exit 3: who is watching?\" -- where lgtm-shepherd's rollout watcher "
-    "covers the repo, end the turn and it wakes you."
+    "Exit 3 is not a cue to re-run this in a loop; "
+    "see monitoring-deployments, \"Exit 3: who is watching?\"."
 )
 
 
