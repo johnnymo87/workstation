@@ -39,3 +39,4 @@ __pycache__/
 
 # beads tracker (git-free/stealth dolt)
 .beads/
+.beads.gate.lock
