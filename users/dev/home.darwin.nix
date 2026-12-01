@@ -637,9 +637,15 @@ lib.mkIf isDarwin {
           GOOSE_MODE = "auto";
           GOOSE_DISABLE_KEYRING = "true";
           GOOSE_PROVIDER = "gcp_vertex_ai";
-          # Default for NEW sessions only (each can switch). By env, as on devbox:
-          # this Mac's config.yaml was left on gemini-2.5-flash by `goose configure`.
-          GOOSE_MODEL = "claude-opus-5-5";
+          # Default for NEW sessions only (each can switch, and pigeon's
+          # `/launch --model <id>` picks another). By env, as on devbox: this
+          # Mac's config.yaml was left on gemini-2.5-flash by `goose configure`.
+          # Neon since 2026-11-30 (Jonathan: "make neon the default model"),
+          # matching the fleet model-switch default (`model-switch status`), so
+          # a new session starts on the model the follower controller would
+          # move it to anyway instead of paying one Opus cache warm first.
+          # Rollback: set back to "claude-opus-5-5" and home-switch.
+          GOOSE_MODEL = "gemini-4-neon";
           GCP_LOCATION = "global";
           GOOGLE_APPLICATION_CREDENTIALS = "${config.home.homeDirectory}/.config/gcloud/application_default_credentials.json";
           GCP_VERTEX_GEMINI_HOST = "https://aiplatform.googleapis.com";
@@ -919,6 +925,15 @@ lib.mkIf isDarwin {
           # as on cloudbox and devbox. Same token as goose (honkd's downstream
           # secret is written from the same Keychain item).
           PIGEON_GOOSE_ACP_URL = "ws://127.0.0.1:4280/acp";
+          # A human /launch without --backend starts a goose session on this
+          # machine, as on devbox (pigeon#259). Jonathan, 2026-11-30: "make goose
+          # the default harness run on this macbook". `--backend opencode` still
+          # works per launch. If goose is unconfigured (no Keychain token unsets
+          # the URL above), unnamed launches are refused in chat, never silently
+          # sent to opencode. swarm_launch (remote launch) is unaffected and
+          # still starts opencode. Rollback: delete this line and home-switch
+          # (restarts pigeon-daemon).
+          PIGEON_LAUNCH_DEFAULT_BACKEND = "goose";
           # Who may prompt a topic-bound goose session or leave a message for a
           # pull-mode session (pigeon config.ts pullAllowedUserIds): the owner's
           # user id in the pigeon-macbook Slack workspace (pigeon-4ogz.17); the
