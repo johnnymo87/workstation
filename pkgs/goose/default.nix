@@ -13,9 +13,11 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.60.2, on top of tag v1.60.2; all platforms):
+# THE PATCHES (fork branch patched/v1.61.1, on top of tag v1.61.1; all platforms):
 #
-# CARRIED / REWRITTEN FOR v1.60.2:
+# CARRIED / ADAPTED FOR v1.61.1 (oi-kit crate renames, in-band compaction #13575,
+# subdirectory hints split #13616, MCP move #13617-#13620, final_output move #13639,
+# unadvertised tool calls #13605, upstream ThinkingRecoveryOperation #12499):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
@@ -80,6 +82,16 @@
 #  25. Claude thinking streams as it is generated: Anthropic SSE parser yields
 #      each thinking_delta immediately instead of buffering to content_block_stop
 #      (commits 1c7160156, 3e0fecf13, 747b7d452).
+#  26. Gemini content-filter refusals and abnormal empty-finish handling:
+#      content-filter blocks (promptFeedback.blockReason or SAFETY/PROHIBITED_CONTENT/
+#      RECITATION/BLOCKLIST/SPII/IMAGE_SAFETY/IMAGE_PROHIBITED_CONTENT) log at warn,
+#      flush usage, and return ProviderError::Refusal -> ACP turn_failed (kind: refusal).
+#      Non-content-filter abnormal empty finishes (MALFORMED_FUNCTION_CALL, MAX_TOKENS,
+#      OTHER, etc.) log at warn and attach ABNORMAL_FINISH_REASON_NOTE in inference.rs
+#      so EmptyResponseOperation retries even after a successful tool call and names the
+#      finish reason if retries exhaust (positive abnormal list; normal provider finishes
+#      such as completed/stop_sequence/pause_turn stay untouched). Thinking-only turns
+#      are recovered by upstream #12499 ThinkingRecoveryOperation (workstation-6w7i.34).
 #
 # DROPPED FROM 1.54 STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
@@ -147,6 +159,12 @@
 # patched-1.54.0.18 until patched-1.60.2.3 (bead workstation-6w7i.26.15). patched-1.60.2.3
 # (2026-11-24) extends patch 13 to the built-in skills (johnnymo87/goose#46);
 # no schema change.
+# patched-1.61.1.3 (2026-11-30) upgrades the fork base to upstream v1.61.1 (schema
+# stays v18), adapts the live stack to oi-kit renames and v1.61.1 loop changes
+# (preserving upstream 3cd0c503d stored-recipe security fix), includes upstream
+# #12499 ThinkingRecoveryOperation, and adds patch 26 (Gemini content-filter
+# refusal + abnormal empty-finish logging/retry/user-facing fallback;
+# workstation-6w7i.34).
 #
 # Release assets are byte-for-byte what upstream's workflow produces for the
 # patched source (gnu, default features), so measurements of upstream behaviour
@@ -178,23 +196,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.60.2-patched.3";
-  tag = "patched-1.60.2.3";
+  version = "1.61.1-patched.3";
+  tag = "patched-1.61.1.3";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-JfrgoXW3TXSA3Jvz1SqdDZi4dUf78IJ8yYeSBaLbTI4=";
+      hash = "sha256-HJwwxBVKsRVB9OSJ+OM6Zygwti0GuS2JSFbRr2lboyI=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-OlRcvp+HHOHS3WfgUYv/9iQnVrCjyv5mHsTkw/MaLeg=";
+      hash = "sha256-JxlAYitAbcDum/AZe0ibmfKe+p1XrbcMqlrO74Khkbw=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-qIztYlEhahqYdf45VKieLzFCZNNnN438ak4w8/Pm6qA=";
+      hash = "sha256-62m0Kw6UiXIUHEMXdHZfu22B/rhyYEsDC3lTUwwcQ2Q=";
     };
   };
 
