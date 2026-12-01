@@ -1704,8 +1704,8 @@
           echo "GATE FAILURE: em-scratch-db-gc suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")" = 131 ] || {
-          echo "GATE FAILURE: expected 131 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")" = 171 ] || {
+          echo "GATE FAILURE: expected 171 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")." >&2
           exit 1
         }

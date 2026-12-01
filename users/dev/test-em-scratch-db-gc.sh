@@ -132,20 +132,32 @@ run_rc=0
 run_gc() { # run_gc <outfile> [args...]: sets run_rc
   local out="$1"; shift
   run_rc=0
-  env EM_SCRATCH_DB_HOST="$sock" EM_SCRATCH_DB_PORT="$port" EM_SCRATCH_DB_USER="$su" \
-      EM_SCRATCH_DB_STATE="$state" PGAPPNAME=gc-run \
+  env EM_SCRATCH_DB_HOST="${GC_HOST:-$sock}" EM_SCRATCH_DB_PORT="${GC_PORT:-$port}" \
+      EM_SCRATCH_DB_USER="${GC_USER:-$su}" EM_SCRATCH_DB_STATE="$state" PGAPPNAME=gc-run \
       "$script_src" "$@" >"$out" 2>&1 || run_rc=$?
 }
-state_set() { # state_set <key> <epoch-offset-seconds>  (offset from now, may be negative)
+state_set() { # state_set <key> <epoch-offset-seconds>  (offset from now, may be negative): the seen map
   python3 - "$state" "$1" "$2" <<'PY'
 import json, sys, time
 p, k, off = sys.argv[1], sys.argv[2], float(sys.argv[3])
 d = json.load(open(p))
-d[k] = time.time() + off
+d["seen"][k] = time.time() + off
 json.dump(d, open(p, "w"))
 PY
 }
-state_has() { python3 -c "import json,sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)" "$state" "$1"; }
+state_sessions_set() { # state_sessions_set <key> <count>
+  python3 - "$state" "$1" "$2" <<'PY'
+import json, sys
+p, k, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+d = json.load(open(p))
+d["sessions"][k] = n
+json.dump(d, open(p, "w"))
+PY
+}
+state_get() { # state_get <map> <key>: prints the value or nothing
+  python3 -c "import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]].get(sys.argv[3]); print('' if v is None else v)" "$state" "$1" "$2"
+}
+state_has() { [ -n "$(state_get seen "$1")" ]; }
 
 # --- fixtures ----------------------------------------------------------------
 
@@ -162,9 +174,10 @@ mkdb scratch_conn         # old, a client is connected
 mkdb scratch_seen         # old, the state file saw a client 1 hour ago
 mkdb scratch_recreated    # a recreated name; the state holds the OLD oid
 q postgres 'create database scratch_new_empty' >/dev/null   # old files, but created 3 days ago
-mkdir -p "$tmpdir/ts"
-q postgres "create tablespace scratch_ts location '$tmpdir/ts'" >/dev/null
-q postgres 'create database scratch_in_ts tablespace scratch_ts' >/dev/null
+mkdb scratch_pin
+mkdb scratch_pin_other
+q postgres "comment on database scratch_pin is 'sidestack map. em-scratch-db-gc: keep (jonathan)'" >/dev/null
+q postgres "comment on database scratch_pin_other is 'please em-scratch-db-gc keep this'" >/dev/null
 mkdb scratch_noconn
 mkdb scratch_tmpl
 # Denylisted names: old and idle, never dropped.
@@ -215,7 +228,7 @@ for n in cartography_testold1 cartography_gl1129 cartography_fix1124b scratch_ol
   assert_kept "$n" "dry run does not drop $n"
 done
 assert_log "$tmpdir/dry.log" "(created)" "dry run names the signal that decided"
-assert_log "$tmpdir/dry.log" "summary: would drop 10" "dry run summary counts the would-drops"
+assert_log "$tmpdir/dry.log" "summary: would drop 11" "dry run summary counts the would-drops"
 assert_no_log "$tmpdir/dry.log" "drop FAILED" "dry run attempts no drop"
 state_has "$(oid_of scratch_conn):scratch_conn" && pass "dry run records the connected database in the state file" \
   || fail "dry run records the connected database in the state file"
@@ -225,7 +238,8 @@ state_has "$(oid_of scratch_conn):scratch_conn" && pass "dry run records the con
 assert_log "$tmpdir/dry.log" "keep scratch_new3d: last_use=" "created 3 days ago: kept"
 assert_log "$tmpdir/dry.log" "keep scratch_new_empty: last_use=" "PG_VERSION alone is 3 days old (no user data): kept"
 assert_log "$tmpdir/dry.log" "(created)" "the created term is the one named"
-assert_log "$tmpdir/dry.log" "keep scratch_in_ts: non-default tablespace" "a database in a non-default tablespace: kept"
+assert_log "$tmpdir/dry.log" "keep scratch_pin: pinned by database comment (em-scratch-db-gc: keep)" "a database whose comment says em-scratch-db-gc: keep is kept, with the reason"
+assert_log "$tmpdir/dry.log" "would drop scratch_pin_other " "a comment that is not the pin text does not pin"
 assert_log "$tmpdir/dry.log" "keep scratch_userwrite: last_use=" "old PG_VERSION, user-relation write 2 days ago: kept"
 assert_log "$tmpdir/dry.log" "(data write)" "the data-write term is the one named"
 assert_log "$tmpdir/dry.log" "keep scratch_fsm: last_use=" "fresh _fsm fork of a user relation: kept"
@@ -252,12 +266,14 @@ oid_seen="$(oid_of scratch_seen)"
 state_set "$oid_seen:scratch_seen" -3600
 state_set "$old_oid_recreated:scratch_recreated" -60
 state_set "999999:ghost_db" -60
+state_sessions_set "999999:ghost_db" 5
 run_gc "$tmpdir/dry2.log"
 assert_log "$tmpdir/dry2.log" "keep scratch_seen: last_use=" "seen connected 1 hour ago (state file): kept"
 assert_log "$tmpdir/dry2.log" "(seen connected)" "the seen-connected term is the one named"
 assert_log "$tmpdir/dry2.log" "would drop scratch_recreated " "a record for an OLD oid with the same name does not protect a recreated database"
-state_has "999999:ghost_db" && fail "state keys of databases that no longer exist are pruned" \
-  || pass "state keys of databases that no longer exist are pruned"
+[ -z "$(state_get sessions "999999:ghost_db")" ] && [ -z "$(state_get seen "999999:ghost_db")" ] \
+  && pass "state keys of databases that no longer exist are pruned, from both maps" \
+  || fail "state keys of databases that no longer exist are pruned, from both maps"
 state_has "$oid_seen:scratch_seen" && pass "state keys of live databases are kept" \
   || fail "state keys of live databases are kept"
 
@@ -268,11 +284,11 @@ run_gc "$tmpdir/apply.log" --apply
 assert_log "$tmpdir/apply.log" "mode=apply days=14" "apply header names mode"
 assert_log "$tmpdir/apply.log" "summary: dropped " "apply prints a dropped summary"
 for n in cartography_testold1 cartography_gl1129 cartography_fix1124b scratch_old_a1 flk flk_old_2 flk_ok \
-         scratch_recreated scratch_catfresh; do
+         scratch_recreated scratch_catfresh scratch_pin_other; do
   assert_dropped "$n" "apply drops idle old allowlisted $n"
   assert_log "$tmpdir/apply.log" "drop $n " "apply logs the drop of $n"
 done
-for n in scratch_new3d scratch_new_empty scratch_in_ts scratch_userwrite scratch_fsm scratch_seg scratch_conn scratch_seen \
+for n in scratch_new3d scratch_new_empty scratch_pin scratch_userwrite scratch_fsm scratch_seg scratch_conn scratch_seen \
          scratch_noconn scratch_tmpl; do
   assert_kept "$n" "apply keeps $n"
 done
@@ -332,8 +348,93 @@ assert_kept scratch_corrupt "unreadable state file: nothing is dropped"
 assert_log "$tmpdir/bad.log" "unreadable" "unreadable state file: says so"
 python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$state" && pass "unreadable state file: rewritten valid" \
   || fail "unreadable state file: rewritten valid"
+ls "$state".corrupt-* >/dev/null 2>&1 && [ "$(cat "$state".corrupt-* | head -c 9)" = 'not json{' ] \
+  && pass "unreadable state file: renamed aside as .corrupt-<epoch>, content intact" \
+  || fail "unreadable state file: renamed aside as .corrupt-<epoch>, content intact"
 run_gc "$tmpdir/bad2.log" --apply
 assert_dropped scratch_corrupt "after the rewrite the next run drops it"
+# The first-draft flat format ({key: epoch}) is not the current schema: same treatment.
+mkdb scratch_flat; backdate scratch_flat 30
+printf '{"1:x": 1.0}' > "$state"
+run_gc "$tmpdir/flat.log" --apply
+assert_kept scratch_flat "a state file of the wrong shape drops nothing"
+[ "$(ls "$state".corrupt-* | wc -l)" = 2 ] && pass "a state file of the wrong shape is renamed aside too" \
+  || fail "a state file of the wrong shape is renamed aside too"
+run_gc "$tmpdir/flat2.log" --apply
+assert_dropped scratch_flat "after the rewrite the next run drops it (flat)"
+
+# --- 7b. the sessions counter: a client that came and went between two runs ----
+
+wait_quiet() { # no client on any database but postgres (and scratch_conn if still there)
+  for _ in $(seq 1 100); do
+    [ "$(q postgres "select count(*) from pg_stat_activity where backend_type = 'client backend' and datname not in ('postgres', 'scratch_conn') and pid <> pg_backend_pid()")" = 0 ] && break
+    sleep 0.1
+  done
+}
+sessions_of() { q postgres "select sessions from pg_stat_database where datname = '$1'"; }
+
+mkdb scratch_blip; backdate scratch_blip 30
+wait_quiet
+run_gc "$tmpdir/blip0.log"
+assert_log "$tmpdir/blip0.log" "would drop scratch_blip " "first sight of a database sets a baseline and marks nothing"
+before="$(sessions_of scratch_blip)"
+q scratch_blip 'select 1' >/dev/null
+for _ in $(seq 1 100); do [ "$(sessions_of scratch_blip)" -gt "$before" ] && break; sleep 0.1; done
+[ "$(sessions_of scratch_blip)" -gt "$before" ] && pass "the sessions counter rose for a client that came and went" \
+  || fail "the sessions counter rose for a client that came and went"
+run_gc "$tmpdir/blip1.log"
+assert_log "$tmpdir/blip1.log" "keep scratch_blip: last_use=" "a session between two runs: kept"
+assert_log "$tmpdir/blip1.log" "(seen connected)" "a session between two runs: named as seen connected"
+run_gc "$tmpdir/blip2.log" --apply
+assert_kept scratch_blip "a session between two runs: apply keeps it"
+state_set "$(oid_of scratch_blip):scratch_blip" -$((20 * 86400))
+run_gc "$tmpdir/blip3.log" --apply
+assert_dropped scratch_blip "once the sighting is older than N and no new session came, it goes"
+
+# A counter that FALLS (stats reset after a crash) re-baselines and marks nothing.
+mkdb scratch_fall; backdate scratch_fall 30
+wait_quiet
+run_gc "$tmpdir/fall0.log"
+fall_key="$(oid_of scratch_fall):scratch_fall"
+state_sessions_set "$fall_key" 1000000
+run_gc "$tmpdir/fall1.log"
+assert_log "$tmpdir/fall1.log" "would drop scratch_fall " "a fallen sessions counter marks nothing"
+[ "$(state_get sessions "$fall_key")" = "$(sessions_of scratch_fall)" ] && pass "a fallen sessions counter is re-baselined" \
+  || fail "a fallen sessions counter is re-baselined" "state: $(state_get sessions "$fall_key") real: $(sessions_of scratch_fall)"
+run_gc "$tmpdir/fall2.log" --apply
+assert_dropped scratch_fall "after re-baselining, an idle database goes"
+
+# --- 7c. at most N drops per run, oldest first ---------------------------------
+
+for pair in a:32 b:34 c:36 d:38 e:40; do mkdb "scratch_cap_${pair%%:*}"; backdate "scratch_cap_${pair%%:*}" "${pair##*:}"; done
+wait_quiet
+EM_SCRATCH_DB_MAX_DROPS=2 run_gc "$tmpdir/capdry.log"
+assert_log "$tmpdir/capdry.log" "would drop scratch_cap_e " "cap: the oldest would be dropped"
+assert_log "$tmpdir/capdry.log" "would drop scratch_cap_d " "cap: the second oldest would be dropped"
+assert_no_log "$tmpdir/capdry.log" "would drop scratch_cap_c " "cap: the third oldest is deferred in the dry run too"
+assert_log "$tmpdir/capdry.log" "deferred 3 (at most 2 per run" "cap: the dry run says deferred 3"
+EM_SCRATCH_DB_MAX_DROPS=2 run_gc "$tmpdir/capapply.log" --apply
+assert_dropped scratch_cap_e "cap: apply drops the oldest"
+assert_dropped scratch_cap_d "cap: apply drops the second oldest"
+for n in a b c; do assert_kept "scratch_cap_$n" "cap: apply defers scratch_cap_$n"; done
+assert_log "$tmpdir/capapply.log" "deferred 3 (at most 2 per run" "cap: apply logs deferred 3"
+run_gc "$tmpdir/capall.log" --apply
+for n in a b c; do assert_dropped "scratch_cap_$n" "cap: the next run (default cap) takes scratch_cap_$n"; done
+assert_no_log "$tmpdir/capall.log" "(at most" "cap: nothing deferred under the default cap"
+grep -qF 'or "25"' "$script_src" && pass "the default cap is 25" || fail "the default cap is 25"
+
+# --- 7d. a user tablespace: keep everything ------------------------------------
+
+mkdb scratch_ts_old; backdate scratch_ts_old 30
+mkdir -p "$tmpdir/ts"
+q postgres "create tablespace scratch_ts location '$tmpdir/ts'" >/dev/null
+run_gc "$tmpdir/ts1.log" --apply
+[ "$run_rc" = 0 ] && pass "user tablespace: exits 0" || fail "user tablespace: exits 0" "rc=$run_rc"
+assert_kept scratch_ts_old "user tablespace: an old idle database is kept"
+assert_log "$tmpdir/ts1.log" "user tablespace exists (scratch_ts)" "user tablespace: says why"
+q postgres 'drop tablespace scratch_ts' >/dev/null
+run_gc "$tmpdir/ts2.log" --apply
+assert_dropped scratch_ts_old "without the tablespace the same database goes"
 
 # --- 8. only ever the postgres database ---------------------------------------
 
@@ -397,6 +498,16 @@ env EM_SCRATCH_DB_HOST="$sock" EM_SCRATCH_DB_PORT=1 EM_SCRATCH_DB_USER="$su" EM_
   || fail "server down: exactly one line" "$(cat "$tmpdir/down.log")"
 assert_log "$tmpdir/down.log" "unreachable" "server down: the line says unreachable"
 [ -e "$state" ] && fail "server down: the state file is not written" || pass "server down: the state file is not written"
+
+run_rc=0; GC_HOST=127.0.0.1 GC_PORT=1 run_gc "$tmpdir/refused.log" --apply
+[ "$run_rc" = 0 ] && pass "TCP connection refused: exits 0" || fail "TCP connection refused: exits 0" "rc=$run_rc" "$(cat "$tmpdir/refused.log")"
+assert_log "$tmpdir/refused.log" "unreachable" "TCP connection refused: counts as server down"
+
+# Any other connection failure is NOT "server down": exit 1, loud.
+GC_USER=no_such_role run_gc "$tmpdir/auth.log" --apply
+[ "$run_rc" = 1 ] && pass "a missing role: exits 1" || fail "a missing role: exits 1" "rc=$run_rc" "$(cat "$tmpdir/auth.log")"
+assert_log "$tmpdir/auth.log" "ERROR" "a missing role: says ERROR"
+assert_no_log "$tmpdir/auth.log" "unreachable" "a missing role: is not called unreachable"
 
 # --- tally -------------------------------------------------------------------
 
