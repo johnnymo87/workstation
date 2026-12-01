@@ -12,6 +12,7 @@
     ./em-drift-detector.nix
     ./quota-telemetry.nix
     ./em-test-postgres.nix
+    ./em-scratch-db-gc.nix
     ./tec-codex-bot.nix
     ./tec-codex-wiki-scrape.nix
     ./tec-codex-forum-scrape.nix
