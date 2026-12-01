@@ -28,8 +28,23 @@ erases it when it ends, and pigeon starts a queued message within a second of
 the cut. Both sources are read; the journal is the one that cannot be erased.
 Run every minute by the goose-turn-resume user timer.
 
-NOT covered: turns cut by a honkd restart (honkd either continues them or
-records nothing), and a prompt parked in honkd's announce window at the cut.
+NOT covered (and why -- audited under workstation-i0hi.2):
+- honkd restarts: honkd exits on SIGTERM/SIGINT with no upstream calls
+  (honk crates/honkd/src/main.rs), so goose-serve keeps running every
+  in-flight turn; on boot honkd re-attaches via Last-Event-ID and
+  `check_restored_inflight_delivery` (honk crates/honkd/src/session.rs).
+  Sending a "carry on" notice here would duplicate prompts. The narrow
+  honkd-restart edge cases cannot be resumed by `resume-goose` either:
+  (1) `not_delivered` (honkd died before goose committed the prompt): goose
+      never saw the prompt text, honkd logs no `turn failed` and returns
+      `not_delivered` so the caller owns retry/reporting;
+  (2) `delivery_unknown` (export prompt mismatch): goose may never have
+      seen the prompt, so "carry on" would be wrong (pigeon tells the human);
+  (3) prompts parked in honkd's in-memory announce window (`TurnCore.parked`):
+      not persisted in honkd's state.json, so honkd records nothing and the
+      disconnected caller owns retry/reporting.
+  If goose-serve restarts *while* honkd is down, honkd's re-attach gets 404
+  (`handle_gone` -> `upstream_restart`), which IS logged and covered here.
 
 Exit codes: 0 ok (including "nothing to do"), 1 something failed (the caller
 logs a warning and carries on -- this tool must never fail a reset), 2 usage.
