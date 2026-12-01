@@ -5554,16 +5554,11 @@ Forensics: $DUMP"
         # pinned to Max for up to CFP_IDLE_MIGRATE_SECONDS after the window
         # closes. Off = remove the line (unset is off, with no warning).
         "CFP_OPUS_MAX_FINAL_WINDOW=true"
-        # Gemini Enterprise agy leg (cfp >= v0.15.0, bead claude-failover-proxy-du9):
-        # routes eligible :streamRawPredict claude-opus-5-5 and claude-sonnet-5-5
-        # requests through businessaicode.googleapis.com ahead of Vertex (after
-        # CFP_OPUS_MAX_FINAL_WINDOW) using the caller's ADC Bearer token, up to
-        # CFP_AGY_BUDGET_DOLLARS/day in notional Vertex-rate spend (spend-agy.json
-        # beside CFP_STATE_PATH). Unsupported shapes (haiku, non-streaming, forced
-        # tool_choice, structured output) decline cleanly to Vertex. Off = remove
-        # CFP_AGY_ENABLED (unset is off, with no warning).
-        "CFP_AGY_ENABLED=true"
-        "CFP_AGY_BUDGET_DOLLARS=100"
+        # Gemini Enterprise agy leg for Claude (cfp >= v0.15.0, bead
+        # claude-failover-proxy-du9): CURRENTLY OFF (Anthropic models in
+        # Antigravity are being turned off 2026-12-09; Gemini models in agy are
+        # unaffected and stay on via CFP_GEMINI_AGY_ENABLED below). Left UNSET
+        # rather than "false" (unset is off without the startup warning).
         # Gemini through cfp (cfp >= v0.16.0, bead eng-agent-platform-ul4.28.9):
         # goose-serve's GCP_VERTEX_GEMINI_HOST points at cfp, which sends
         # gemini-4-neon streamGenerateContent to the same seat, sticky per
