@@ -100,12 +100,14 @@ review you are expecting. So arm only when CI is all that is left:
 - **Or the reviews are in:** every thread resolved and any approval the PR needs
   given, typically at the end of a wake.
 
-Right before arming, read `gh pr view <n> --json mergeStateStatus`. `BLOCKED`
-means GitHub is holding the merge (required checks or approvals) and `--auto`
-arms. A mergeable state (`CLEAN`, `UNSTABLE`, `HAS_HOOKS`) means `--auto`
-merges now: arm then only if you would merge now, CI green included. A wake
-payload's "Do NOT merge" forbids a plain merge; arming under the human's
-allowance is still yours to do. If nothing brings you back to arm it, the human
+Right before arming, read `gh pr view <n> --json mergeStateStatus` (`UNKNOWN`
+means GitHub has not computed it yet: read again). `BLOCKED` means GitHub is
+holding the merge (required checks or approvals) and `--auto` arms. A
+mergeable state (`CLEAN`, `UNSTABLE`, `HAS_HOOKS`) means `--auto` merges now
+(or joins the merge queue): arm then only if CI is green and you would hand the
+PR over as ready. Under the human's allowance that immediate merge is the one
+they allowed, even on a wake whose payload says "Do NOT merge"; that line is
+written for PRs nobody allowed. Without the allowance, it stands. If nothing brings you back to arm it, the human
 gets the `landable` line and the merge is theirs.
 
 ```bash
