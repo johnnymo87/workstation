@@ -130,12 +130,11 @@ cp ~/.gclpr/key.pub assets/gclpr/key.pub
 
 **Step 2: Add private key to sops**
 
-The private key needs to be base64-encoded for sops (it's binary). Use the value:
-`6xNSi85V0npPPc8lMpGnUK3DKGEXqGXw6C+xtTng86YSLcwU+jcGii1gSnNiecMvmqGjiVinbykvYYEkIVRGcA==`
+The private key needs to be base64-encoded for sops (it's binary). Encode `~/.gclpr/key` with `base64 -w0 ~/.gclpr/key` and add it as `gclpr_private_key`:
 
 ```bash
 sops secrets/secrets.yaml
-# Add: gclpr_private_key: 6xNSi85V0npPPc8lMpGnUK3DKGEXqGXw6C+xtTng86YSLcwU+jcGii1gSnNiecMvmqGjiVinbykvYYEkIVRGcA==
+# Add: gclpr_private_key: <base64-encoded-64-byte-key>
 ```
 
 **Step 3: Declare sops secret in home.devbox.nix**
