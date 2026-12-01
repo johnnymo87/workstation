@@ -49,9 +49,10 @@ write it every time (SKILL.md, step 4).
 
 - **Hosts.** On cloudbox `--watch` records directly. On devbox and the Mac it
   relays the claim to cloudbox's registry through pigeon ("recorded within ~5
-  minutes"). devbox's own shepherd does not read that registry yet
-  (`lgtm-0q1b.43`); for devbox's repos it finds you by transcript scan, and the
-  relayed record is harmless.
+  minutes"), and cloudbox's shepherd then wakes that session on its own host.
+  devbox's own shepherd does not read that registry yet (`lgtm-0q1b.43`); for
+  devbox's own projects it finds you by transcript scan, and the relayed record
+  is harmless.
 - **Exit codes.** 2 off cloudbox: no eng-agent-platform checkout or an outdated
   one (stderr says which; `git pull` there fixes the second); skip it. 1 bad
   args, 4 session unresolved, 5 relay send failed, or a later `owner.refused`

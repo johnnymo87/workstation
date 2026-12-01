@@ -11,9 +11,11 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   quota hit 0/5000 on 2026-12-01 with agent polling a suspected consumer).
 - **Scheduling a wake, or `agent-wait add --until`, for your own PR.** Same
   watch, paid twice. The only `agent-wait` for your own PR is `--watch`.
-- **Re-invoking `--loop`.** It is one capped call right after your own push when
-  the next step needs the result. A second and third call for the same head is
-  the CI poll again; the script stops sleeping after 10 minutes per head.
+- **`--loop` to watch, rather than because the next step depends on it.** It
+  exists for a push whose result decides what you build next, after you have
+  done the work that does not depend on it. Calling it to see green before
+  reporting is the CI poll again; the script stops sleeping after 10 minutes
+  per head.
 - **Ending the turn silently, or saying a daemon will "finish" the PR.** The
   report says what is pending on whom and what will wake whom (`SKILL.md`, "What
   happens after you stop"). The shepherd either hands the work back to you or

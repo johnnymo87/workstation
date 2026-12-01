@@ -89,7 +89,8 @@ Never `gh pr merge` without `--auto`. Arm auto-merge only where the human has
 said so, for this PR or as a standing rule for the repo or org:
 
 ```bash
-gh pr merge <n> --repo <owner>/<repo> --auto --squash   # or the repo's merge method
+gh repo view <owner>/<repo> --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed
+gh pr merge <n> --repo <owner>/<repo> --auto --squash   # or the method the repo allows
 gh pr view <n> --repo <owner>/<repo> --json autoMergeRequest,state
 ```
 
@@ -103,7 +104,8 @@ the human and say it is theirs.
 python ~/.agents/skills/shepherding-pull-requests/monitor-pr.py <n>
 ```
 
-One evaluation, no sleeping (the default). Exit codes:
+Run it in the PR's worktree (it finds the PR from the branch) or pass the
+number there. One evaluation, no sleeping (the default). Exit codes:
 
 | Exit | Meaning | Do |
 |---|---|---|
@@ -120,8 +122,9 @@ It also reports whether lgtm must approve the PR (`lgtm-bound`). Trust its
 ### 7. Is anyone on the hook? Then end the turn
 
 A PR can be green, fully answered, and pending on nobody, and then it never
-moves again. Before stopping, one of these must be true: auto-merge is armed, a
-human has a live review request, lgtm will review it (lgtm-bound), or the user
+moves again. Before stopping, one of these must be true: a human has a live
+review request, lgtm will review it (lgtm-bound), auto-merge is armed and only
+CI stands in its way (`reviewDecision` is not `REVIEW_REQUIRED`), or the user
 knows it is theirs to merge.
 
 ```bash
@@ -157,12 +160,7 @@ repos, which hosts), the wake budget, and how to check it is working:
 3. Fix: real failures in your diff; re-run a flake rather than editing code;
    if trunk itself is red, say so and stop. Put the payload's
    `X-Shepherd-Wake: <owner>/<repo>#<n>` trailer on each commit.
-4. **Verify the push** before citing it. All three must agree:
-   ```bash
-   git rev-parse HEAD
-   git fetch -q origin <branch> && git rev-parse origin/<branch>
-   gh pr view <n> --json headRefOid -q .headRefOid
-   ```
+4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human
    alike. Each gets accept, push back or escalate (`receiving-code-review`);
    one needing a human decision stays open and goes in your report.
@@ -171,11 +169,32 @@ repos, which hosts), the wake budget, and how to check it is working:
 7. One more pass, then step 7 of the workflow: report and end the turn. Do not
    wait for the CI your push started: if it goes red, you will be woken.
 
-**The one allowed wait:** right after your own push, if your very next step
-needs that CI result (for example, a check you cannot run locally decides what
-you do next), run `monitor-pr.py <n> --loop` once. It polls for up to 60
-seconds a call and 10 minutes per head, then stops sleeping. Not to see a green
-tick before reporting.
+## Verify the push
+
+After any push you will cite, all three must agree:
+
+```bash
+git rev-parse HEAD
+git fetch -q origin <branch> && git rev-parse origin/<branch>
+gh pr view <n> --json headRefOid -q .headRefOid
+```
+
+If they differ, push explicitly (`git push origin HEAD:refs/heads/<branch>`)
+without `-q` or `| tail`, and check again.
+
+## The one allowed wait
+
+Right after your own push, if your next step genuinely depends on that CI
+result (a check you cannot run locally decides what you build next), first do
+any work that does not depend on it. Then use `monitor-pr.py <n> --loop`: each
+call polls up to 60 seconds (`--budget-seconds` up to 240), and you may call it
+again only while that dependency still holds, until the head's 10-minute
+allowance is spent. Then the script stops sleeping: end the turn, saying what
+is paused on which result. A red result wakes you; a green one wakes nobody
+unless it merges (auto-merge) and the merge notice arrives, so say that the
+paused work resumes when the human or a merge brings you back.
+
+Never use it to see a green tick before reporting.
 
 ## Re-requesting review
 
@@ -203,7 +222,7 @@ says to re-request someone, it is right. The lgtm cases and their evidence:
 | "CI takes 15 minutes; I'll keep the loop going until it's green" | A red CI wakes you. Report CI as running and end the turn |
 | "The human wants it landed tonight, so I'll watch it through" | Landing is auto-merge's job where allowed, the human's otherwise. Watching lands nothing |
 | "The wake says work it to a stopping point; a push with unseen CI isn't one" | Pushed, threads answered and resolved, reviewers re-requested is the stopping point |
-| "Just one more `--loop` for this head" | That is the poll. The script stops sleeping at 10 minutes per head |
+| "Another `--loop`; I'd like to see it finish" | Only while your next step depends on it, and the script stops sleeping at 10 minutes per head |
 | "A wake in 30 minutes, to be safe" | The shepherd is the safety net. No wakes for your own PR |
 | "Green and answered; done" | Check someone is on the hook (step 7) |
 
