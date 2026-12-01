@@ -1,6 +1,6 @@
 ---
 name: scheduling-wakes
-description: 'Schedules, reads, and cancels future self-wakes with swarm_schedule and swarm_scheduled. Use when you are about to end a turn with something still owed to the future and would need swarm_schedule to return to it — "check the deploy after the 09:00 run", "revisit once CI finishes", "the rate limit clears in 4h", "verify this tomorrow". Also use when a scheduled wake arrives (an envelope carrying scheduled_for or delivered_late_ms) and you need to know what it can and cannot be trusted to mean, when your work is gated on someone else''s item, or when a claim in an already-queued payload turns out to be wrong. Also use when you are waiting on something checkable (another PR merging, a reply in a Slack thread or DM or on a Jira issue, a PR someone will open, a date): on cloudbox that is registered with `agent-wait add`, not polled with timed wakes.'
+description: 'Schedules, reads, and cancels future self-wakes with swarm_schedule and swarm_scheduled. Use when you are about to end a turn with something still owed to the future and would need swarm_schedule to return to it — "check the deploy after the 09:00 run", "the rate limit clears in 4h", "verify this tomorrow". Not for a PR you authored (its CI, reviews and merge reach you through lgtm-shepherd; see shepherding-pull-requests). Also use when a scheduled wake arrives (an envelope carrying scheduled_for or delivered_late_ms) and you need to know what it can and cannot be trusted to mean, when your work is gated on someone else''s item, or when a claim in an already-queued payload turns out to be wrong. Also use when you are waiting on something checkable (another PR merging, a reply in a Slack thread or DM or on a Jira issue, a PR someone will open, a date): on cloudbox that is registered with `agent-wait add`, not polled with timed wakes.'
 ---
 
 # Scheduling Wakes
@@ -54,8 +54,9 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
 - **Quote the printed id** (`w…`) in your final message. `agent-wait cancel <id>`
   when the wait stops mattering; `list --mine` and `show <id>` read them back.
 - **Your own PR is the shepherd's, not a wait:** its CI, threads, conflicts, a
-  moved base, its approval and its merge all reach you or the human already
-  (`shepherding-pull-requests`). Another PR merging, even one of ours, is a
+  moved base, its approval and its merge all reach you or the human already.
+  No timed wake and no `--until` for it, and no CI polling either; the only
+  `agent-wait` for your own PR is `--watch` (`shepherding-pull-requests`). Another PR merging, even one of ours, is a
   wait, unless your PR is stacked on it: the shepherd's `base_merged` wake
   covers that rebase.
 - **Slack:** register right after posting, with the permalink of *your own

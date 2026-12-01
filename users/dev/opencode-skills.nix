@@ -211,6 +211,12 @@ let
       "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/retired-wake-scheduling.md";
     "${skillsDir}/shepherding-pull-requests/reference/common-mistakes.md".source =
       "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/common-mistakes.md";
+    "${skillsDir}/shepherding-pull-requests/reference/pre-pr-checks.md".source =
+      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/pre-pr-checks.md";
+    "${skillsDir}/shepherding-pull-requests/reference/shepherd.md".source =
+      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/shepherd.md";
+    "${skillsDir}/shepherding-pull-requests/reference/threads.md".source =
+      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/threads.md";
   };
 
   # monitoring-deployments has an executable rollout-monitoring python script

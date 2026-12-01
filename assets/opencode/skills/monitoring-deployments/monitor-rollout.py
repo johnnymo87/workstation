@@ -11,8 +11,8 @@ trigger never fires, the new pods crashloop). This script holds the rollout
 the way monitor-pr.py holds the PR.
 
 Each invocation polls for up to --budget-seconds (default 60), then returns.
-The caller re-invokes in a loop until exit 0/1/2. The 60s cap mirrors
-monitor-pr.py and is deliberate: Anthropic prompt-cache TTL is 5 min, so any
+The caller re-invokes in a loop until exit 0/1/2. The 60s cap is
+deliberate: Anthropic prompt-cache TTL is 5 min, so any
 single bash call that blocks the model longer than that expires warm cache
 and costs full prompt input on the next turn. Capping at 60s keeps the model
 in the loop for fix-as-you-go work AND keeps the cache warm. Do NOT raise the

@@ -44,8 +44,8 @@ here rather than patched into their files:
 
 | Superpowers says | Do this instead |
 |---|---|
-| `finishing-a-development-branch` → run `gh pr create` with its own body template | Load `shepherding-pull-requests` **first** and follow it: its pre-PR checks (rebase, stowaway commits, adversarial review), its title/description format, and its post-PR monitoring loop. There must be exactly one route to opening a PR, and this is it. |
-| `finishing-a-development-branch` Step 5 → `git worktree remove` after Option 2 (push + PR) | **Do not.** An open PR is not finished work — you still owe it the monitoring loop, and fixes have to land from somewhere. Removing the worktree you are sitting in kills this session silently (see `reviving-worktree-orphaned-sessions`) and any shepherd wake arrives in a corpse. Keep the worktree until the PR is merged or closed. Step 5 is correct for Options 1 and 4, which are terminal. |
+| `finishing-a-development-branch` → run `gh pr create` with its own body template | Load `shepherding-pull-requests` **first** and follow it: its pre-PR checks (rebase, stowaway commits, adversarial review), its title/description format, and what it says to do after the PR opens (record ownership, one check, end the turn, act on shepherd wakes). There must be exactly one route to opening a PR, and this is it. |
+| `finishing-a-development-branch` Step 5 → `git worktree remove` after Option 2 (push + PR) | **Do not.** An open PR is not finished work — you still owe it the work each shepherd wake brings, and fixes have to land from somewhere. Removing the worktree you are sitting in kills this session silently (see `reviving-worktree-orphaned-sessions`) and any shepherd wake arrives in a corpse. Keep the worktree until the PR is merged or closed. Step 5 is correct for Options 1 and 4, which are terminal. |
 
 Two routes to `gh pr create` means two sets of pre-PR checks, one of which is
 nobody's. If you find a third, add a row here rather than following it.
