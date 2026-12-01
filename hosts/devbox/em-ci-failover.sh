@@ -23,6 +23,16 @@
 # on aarch64 the light jobs lose under 3 min and the Elixir job 13 (38 vs 25), so
 # an Elixir job does better waiting for gamebox. Unset, overflow adds
 # EM_CI_LABEL as before.
+#
+# CONTROL LABEL (eternal-machinery bead bq50q): with EM_CI_CONTROL_LABEL set
+# (em-ci-control; unset = off), ci.yml's tiny control jobs (Detect changes, Docs
+# guard, CI Passed: 5-30 s) ask for that label so they never queue behind 25-min
+# Elixir jobs. On EVERY pass, in every mode, both EM_CI_FALLBACK_RUNNERS and every
+# ONLINE EM_CI_PRIMARY_PREFIX runner must carry it. It is only ever added, never
+# removed, and only where the runners JSON of this pass shows it missing (one POST
+# each, no extra GET). The gamebox half is the fallback for a dead devbox: an
+# API-added label persists on the runner once this timer stops, and a
+# re-registered gamebox runner gets it back within one pass.
 
 cred() { cat "${CREDENTIALS_DIRECTORY:?}/$1"; }
 now=${EM_CI_NOW:-$(date +%s)}
@@ -138,11 +148,25 @@ for name in $EM_CI_FALLBACK_RUNNERS; do
   [ -z "$light" ] || reconcile "$name" "$light" "$want_light"
 done
 
+# Control label: add-only, on devbox's runners and every online gamebox runner,
+# whatever the mode. Names come from this pass's GET, so no extra read.
+control=${EM_CI_CONTROL_LABEL:-}
+if [ -n "$control" ]; then
+  for name in $EM_CI_FALLBACK_RUNNERS; do
+    reconcile "$name" "$control" present
+  done
+  while IFS= read -r name; do
+    [ -z "$name" ] || reconcile "$name" "$control" present
+  done < <(jq -r --arg p "$EM_CI_PRIMARY_PREFIX" \
+    '.runners[] | select((.name | startswith($p)) and .status == "online") | .name' <<<"$runners")
+fi
+
 # A failed write is retried next pass (drift is recomputed from the GET), but a
 # persistent one would leave devbox's label wrong forever, so count passes.
 if [ "$write_failed" = 1 ]; then
   want_desc="$EM_CI_LABEL $want"
   [ -z "$light" ] || want_desc="$want_desc, $light $want_light"
+  [ -z "$control" ] || want_desc="$want_desc, $control present"
   write_errors=$((write_errors + 1))
   [ "$write_errors" -ne "$EM_CI_ERROR_ALERT" ] ||
     send "em-ci failover (devbox): label writes on devbox runners have failed for $write_errors passes; devbox labels do not match '$want_desc'." || true
