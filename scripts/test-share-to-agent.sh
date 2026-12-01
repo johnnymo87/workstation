@@ -70,9 +70,9 @@ EOF
 : >"$TMP/created.json"
 out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/item.json" MOCK_OP_CREATED_STDIN="$TMP/created.json" \
   bash "$HELPER" --vault Personal "Example Login" 2>&1)"
-echo "$out" | grep -q "copied 'Example Login' (LOGIN) from 'Personal' -> 'Agent' (id: new-item-id-42)" || fail "unexpected copy output: $out"
-if echo "$out" | grep -qF "$SECRET_PW"; then fail "secret password leaked to output"; fi
-if echo "$out" | grep -qF "JBSWY3DPEHPK3PXP"; then fail "TOTP seed leaked to output"; fi
+grep -q "copied 'Example Login' (LOGIN) from 'Personal' -> 'Agent' (id: new-item-id-42)" <<<"$out" || fail "unexpected copy output: $out"
+if grep -qF "$SECRET_PW" <<<"$out"; then fail "secret password leaked to output"; fi
+if grep -qF "JBSWY3DPEHPK3PXP" <<<"$out"; then fail "TOTP seed leaked to output"; fi
 grep -q "^item get .*--reveal" "$TMP/op.log" || fail "op item get did not pass --reveal"
 grep -q "^signout" "$TMP/op.log" || fail "op signout was not called"
 jq -e 'has("id") | not' "$TMP/created.json" >/dev/null || fail ".id was not stripped"
@@ -87,8 +87,8 @@ pass "copy strips metadata, preserves fields, prints no secrets, and signs out"
 : >"$TMP/created.json"
 out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/item.json" MOCK_OP_CREATED_STDIN="$TMP/created.json" \
   bash "$HELPER" --dry-run --vault Personal "Example Login" 2>&1)"
-echo "$out" | grep -q "dry-run" || fail "dry-run output missing: $out"
-if echo "$out" | grep -qF "$SECRET_PW"; then fail "secret leaked in dry-run"; fi
+grep -q "dry-run" <<<"$out" || fail "dry-run output missing: $out"
+if grep -qF "$SECRET_PW" <<<"$out"; then fail "secret leaked in dry-run"; fi
 if grep -q "^item create" "$TMP/op.log"; then fail "dry-run invoked op item create"; fi
 grep -q "^signout" "$TMP/op.log" || fail "op signout not called on dry-run"
 pass "dry-run prints metadata only and skips item create"
@@ -101,7 +101,7 @@ out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/i
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "same-vault copy should have failed"
-echo "$out" | grep -q "already in vault 'Personal'" || fail "missing same-vault error: $out"
+grep -q "already in vault 'Personal'" <<<"$out" || fail "missing same-vault error: $out"
 grep -q "^signout" "$TMP/op.log" || fail "op signout not called on error exit"
 pass "same-vault guard refuses duplication and signs out"
 
@@ -110,6 +110,6 @@ jq '.files = [{"id":"f1","name":"cert.pem"}]' "$TMP/item.json" >"$TMP/item-files
 : >"$TMP/op.log"
 out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/item-files.json" MOCK_OP_CREATED_STDIN="$TMP/created.json" \
   bash "$HELPER" --vault Personal "Example Login" 2>&1)"
-echo "$out" | grep -q "1 file attachment(s)" || fail "missing file attachment warning: $out"
+grep -q "1 file attachment(s)" <<<"$out" || fail "missing file attachment warning: $out"
 jq -e 'has("files") | not' "$TMP/created.json" >/dev/null || fail ".files was not stripped"
 pass "file attachment warning emitted and .files stripped"
