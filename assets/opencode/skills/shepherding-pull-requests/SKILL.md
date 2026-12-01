@@ -194,7 +194,9 @@ is paused on which result. A red result wakes you; a green one wakes nobody
 unless it merges (auto-merge) and the merge notice arrives, so say that the
 paused work resumes when the human or a merge brings you back.
 
-Never use it to see a green tick before reporting.
+Never use it to see a green tick before reporting. The exception is the human
+telling you, in this conversation, to stay until CI finishes: then `--loop` is
+how, and at the cap you report CI as still running.
 
 ## Re-requesting review
 

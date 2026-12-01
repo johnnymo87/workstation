@@ -20,6 +20,7 @@ say.
 | cloudbox | every 4-6 min | repos in `~/projects/lgtm/lgtm.yml` plus every repo in its `shepherd.orgs` (the work orgs and `johnnymo87`) |
 | devbox | every 10 min | devbox's own projects (eternal-machinery and the others in devbox's `lgtm.yml`) |
 
+To see cloudbox's list: `sed -n '/^shepherd:/,/^[a-z]/p' ~/projects/lgtm/lgtm.yml`.
 A PR in a repo neither covers (an upstream OSS repo, another org) has no
 watcher. Say so in your report: nothing will wake you or the human about it.
 
