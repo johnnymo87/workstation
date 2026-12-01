@@ -188,6 +188,52 @@ echo "MemAvailable:   8000000 kB" >"$S/meminfo"; runners online '[]' true; tick;
 check "light: overflow light label held back on low memory" '[ -z "$(writes)" ]'
 unset EM_CI_LIGHT_LABEL
 
+# 21. Control label (eternal-machinery bead bq50q): em-ci-control is added, never removed, on both devbox
+#     runners and every ONLINE gamebox runner, on every pass in every mode; one POST per runner missing it.
+ctlpost() { grep -q "POST /repos/o/r/actions/runners/$1/labels {\"labels\":\[\"em-ci-control\"\]}" <<<"$(writes)"; }
+ctlcount() { grep -c 'em-ci-control' <<<"$(writes)" || true; }
+# $1 gamebox status, $2 gamebox labels json, $3 devbox labels json, [$4 gamebox busy]; gamebox-em-ci-2 is always offline
+cruns() {
+  jq -n --arg g "$1" --argjson gl "$2" --argjson d "$3" --argjson b "${4:-false}" '{runners:[
+    {id:1,name:"gamebox-em-ci-1",status:$g,busy:$b,labels:($gl|map({name:.}))},
+    {id:2,name:"gamebox-em-ci-2",status:"offline",busy:false,labels:[{name:"em-ci"}]},
+    {id:11,name:"devbox-em-ci-1",status:"online",busy:false,labels:($d|map({name:.}))},
+    {id:12,name:"devbox-em-ci-2",status:"online",busy:false,labels:($d|map({name:.}))}]}' >"$S/runners.json"
+}
+setup; export EM_CI_CONTROL_LABEL=em-ci-control
+cruns online '["em-ci"]' '["em-ci"]'; tick
+check "control: normal mode adds it on both devbox runners" 'ctlpost 11 && ctlpost 12'
+check "control: normal mode adds it on the online gamebox runner" 'ctlpost 1'
+check "control: not added on an offline gamebox runner" '! ctlpost 2'
+check "control: exactly one POST per runner missing it" '[ "$(ctlcount)" -eq 3 ]'
+: >"$S/writes"; cruns online '["em-ci","em-ci-control"]' '["em-ci","em-ci-control"]'; tick
+check "control: no write when already present" '[ -z "$(writes)" ]'
+tick; tick; : >"$S/writes"; cruns online '["em-ci","em-ci-control"]' '["em-ci-control"]'; tick
+check "control: stripping em-ci never touches the control label" '[ -z "$(writes)" ]'
+check "control: state converged to absent for em-ci" '[ "$(cat $STATE_DIRECTORY/desired)" = absent ]'
+# Overflow: em-ci arrives on devbox but control is still only ever added.
+: >"$S/writes"; cruns online '["em-ci","em-ci-control"]' '["em-ci-control"]' true; tick; tick
+check "control: overflow adds em-ci without removing or re-adding control" 'heavypost 11 && [ "$(ctlcount)" -eq 0 ]'
+setup; export EM_CI_CONTROL_LABEL=em-ci-control; cruns online '["em-ci","em-ci-control"]' '[]' true; tick; tick
+check "control: added on devbox runners in overflow" 'ctlpost 11 && ctlpost 12 && ! ctlpost 1'
+setup; export EM_CI_CONTROL_LABEL=em-ci-control; cruns offline '["em-ci"]' '[]'; tick
+check "control: failover adds it on devbox runners" 'ctlpost 11 && ctlpost 12'
+check "control: failover leaves an offline gamebox runner alone" '! ctlpost 1'
+# A re-registered gamebox runner (labels reset) gets it back within one pass.
+: >"$S/writes"; cruns online '["em-ci"]' '["em-ci","em-ci-control"]'; tick
+check "control: a re-registered gamebox runner regains it in one pass" 'ctlpost 1 && [ "$(ctlcount)" -eq 1 ]'
+# Failed control writes count as write errors.
+setup; export EM_CI_CONTROL_LABEL=em-ci-control; cruns online '["em-ci"]' '["em-ci"]'; touch "$S/write_down"; tick
+check "control: failed write is counted" '[ "$(cat $STATE_DIRECTORY/write_errors)" = 1 ]'
+rm -f "$S/write_down"; tick
+check "control: failed write is retried next pass" 'ctlpost 1 && ctlpost 11 && ctlpost 12'
+# Unset or empty variable: feature off, no writes.
+setup; unset EM_CI_CONTROL_LABEL; cruns online '["em-ci"]' '["em-ci"]'; tick
+check "control: unset means no writes" '[ -z "$(writes)" ]'
+setup; export EM_CI_CONTROL_LABEL=""; cruns online '["em-ci"]' '["em-ci"]'; tick
+check "control: empty means no writes" '[ -z "$(writes)" ]'
+unset EM_CI_CONTROL_LABEL
+
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
 setup; unset EM_CI_SLACK_STUB; export EM_SLACK_OWNER_ID=U0OWNER1
 mkdir -p "$S/bin"; printf '#!%s\nprintf "%%s\\n" "$*" >>"%s/curl.args"\ncat >>"%s/curl.in"\n' "$bash_bin" "$S" "$S" >"$S/bin/curl"

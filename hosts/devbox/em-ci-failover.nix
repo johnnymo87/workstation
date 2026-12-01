@@ -23,6 +23,7 @@ in
       EM_CI_FALLBACK_RUNNERS = "devbox-em-ci-1 devbox-em-ci-2";
       EM_CI_LABEL = "em-ci";
       EM_CI_LIGHT_LABEL = "em-ci-light";  # bq50q: overflow gives devbox this one only (ci.yml light jobs)
+      EM_CI_CONTROL_LABEL = "em-ci-control";  # bq50q: added (never removed) on devbox's runners and online gamebox runners, every pass; ci.yml's tiny control jobs
       EM_CI_TICKS = "3";
       EM_CI_OVERFLOW_TICKS = "2";   # kdubj.102: every gamebox runner busy this many passes -> devbox helps
       EM_CI_OVERFLOW_MIN_MEM_GB = "14";  # ...unless devbox MemAvailable is below this (2 runners can take 12 GB)
@@ -32,7 +33,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = lib.getExe failover;
-      TimeoutStartSec = "8min";   # 1 GET + 4 writes (2 runners x 2 labels), each up to 30 s x 3 attempts
+      TimeoutStartSec = "16min";   # 1 GET + 4 em-ci/light writes + 2 devbox and N gamebox control writes (N <= 3), each up to 30 s x 3 attempts
       DynamicUser = true;
       StateDirectory = "em-ci-failover";
       LoadCredential = [
