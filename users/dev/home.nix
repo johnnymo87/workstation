@@ -30,6 +30,7 @@
     ./goose-config.nix
     ./goose-providers.nix
     ./goose-agent.nix
+    ./breakglass.nix
     ./tmux.devbox.nix
     ./tmux.cloudbox.nix
     ./tmux.darwin.nix

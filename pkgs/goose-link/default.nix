@@ -39,7 +39,7 @@ writeShellApplication {
     store="''${GOOSE_LINK_STORE:-/nix/store}"
 
     usage() {
-      echo "usage: goose-link status | set <store-path> | pinned | rollback" >&2
+      echo "usage: goose-link status | set <store-path> | pinned | rollback | recovery [<store-path>]" >&2
       exit 2
     }
 
@@ -58,25 +58,31 @@ writeShellApplication {
       mv -fT "$tmp" "$dir/$1"
     }
 
+    validate_target() {
+      local raw="$1" resolved
+      case "$raw" in
+        /*) ;;
+        *) echo "goose-link: $raw is not an absolute path" >&2; exit 2 ;;
+      esac
+      resolved="$(readlink -f "$raw")" || { echo "goose-link: cannot resolve $raw" >&2; exit 2; }
+      case "$resolved" in
+        "$store"/*) ;;
+        *) echo "goose-link: $resolved is not under $store; refusing" >&2; exit 2 ;;
+      esac
+      if ! runnable "$resolved"; then
+        echo "goose-link: $resolved/bin/goose is not an executable file; refusing" >&2
+        exit 2
+      fi
+      if ! is_elf "$resolved/bin/goose"; then
+        echo "goose-link: $resolved/bin/goose is not an ELF binary (a wrapper script?); refusing" >&2
+        exit 2
+      fi
+      printf '%s' "$resolved"
+    }
+
     do_set() {
       local new cur
-      case "$1" in
-        /*) ;;
-        *) echo "goose-link: $1 is not an absolute path" >&2; exit 2 ;;
-      esac
-      new="$(readlink -f "$1")" || { echo "goose-link: cannot resolve $1" >&2; exit 2; }
-      case "$new" in
-        "$store"/*) ;;
-        *) echo "goose-link: $new is not under $store; refusing" >&2; exit 2 ;;
-      esac
-      if ! runnable "$new"; then
-        echo "goose-link: $new/bin/goose is not an executable file; refusing" >&2
-        exit 2
-      fi
-      if ! is_elf "$new/bin/goose"; then
-        echo "goose-link: $new/bin/goose is not an ELF binary (a wrapper script?); refusing" >&2
-        exit 2
-      fi
+      new="$(validate_target "$1")"
       cur="$(target current)"
       if [ "$cur" = "$new" ]; then
         echo "goose-link: current is already $new"
@@ -89,6 +95,22 @@ writeShellApplication {
       echo "goose-link: current=$new (previous=$cur); restart goose-serve for the serve to run it"
     }
 
+    do_recovery() {
+      local raw new
+      if [ $# -eq 0 ]; then
+        raw="$(target current)"
+        if [ "$raw" = "<none>" ]; then
+          echo "goose-link: no current link to promote to recovery" >&2
+          exit 1
+        fi
+      else
+        raw="$1"
+      fi
+      new="$(validate_target "$raw")"
+      put recovery "$new"
+      echo "goose-link: recovery=$new"
+    }
+
     cmd="''${1:-}"
     case "$cmd" in
       status)
@@ -96,6 +118,7 @@ writeShellApplication {
         pin="$(readlink -f "$pinned_link" 2>/dev/null || echo "<none>")"
         echo "current=$cur"
         echo "previous=$(target previous)"
+        echo "recovery=$(target recovery)"
         echo "pinned=$pin"
         if [ "$cur" = "$pin" ]; then echo "pinned_is_current=yes"; else echo "pinned_is_current=no"; fi
         if [ "$cur" = "<none>" ] || ! runnable "$cur"; then
@@ -128,6 +151,11 @@ writeShellApplication {
           put previous "$cur"
         fi
         echo "goose-link: rolled back to current=$prev (previous=$cur); restart goose-serve for the serve to run it"
+        ;;
+      recovery)
+        [ $# -le 2 ] || usage
+        shift
+        do_recovery "$@"
         ;;
       *) usage ;;
     esac

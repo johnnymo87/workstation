@@ -2880,8 +2880,39 @@
         GOOSE_LINK_BIN = "${(localPkgsFor devboxSystem).goose-link}/bin/goose-link";
       } ''
         bash ${self}/pkgs/goose-link/test.sh | tee "$TMPDIR/out.txt"
-        grep -q '^goose-link: 41 passed, 0 failed$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 41 goose-link assertions." >&2; exit 1; }
+        grep -q '^goose-link: 50 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 50 goose-link assertions." >&2; exit 1; }
+        touch $out
+      '';
+
+      # Break-glass wrappers and weekly read-only tool-call probe (workstation-i0hi.1).
+      goose-breakglass = devboxPkgs.runCommand "goose-breakglass-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+        GOOSE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/goose-breakglass { }}/bin/goose-breakglass";
+      } ''
+        bash ${self}/pkgs/goose-breakglass/test.sh | tee "$TMPDIR/out.txt"
+        grep -q '^goose-breakglass: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 25 goose-breakglass assertions." >&2; exit 1; }
+        touch $out
+      '';
+
+      claude-breakglass = devboxPkgs.runCommand "claude-breakglass-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+        CLAUDE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/claude-breakglass { claudeCode = devboxPkgs.claude-code; }}/bin/claude-breakglass";
+      } ''
+        bash ${self}/pkgs/claude-breakglass/test.sh | tee "$TMPDIR/out.txt"
+        grep -q '^claude-breakglass: 17 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 17 claude-breakglass assertions." >&2; exit 1; }
+        touch $out
+      '';
+
+      breakglass-probe = devboxPkgs.runCommand "breakglass-probe-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+      } ''
+        cd ${self}
+        python3 pkgs/breakglass-probe/test_breakglass_probe.py 2>&1 | tee "$TMPDIR/bp.txt"
+        grep -q '^Ran 6 tests' "$TMPDIR/bp.txt" && grep -q '^OK$' "$TMPDIR/bp.txt" || {
+          echo "GATE FAILURE: breakglass-probe suite did not run 6 tests OK." >&2; exit 1; }
         touch $out
       '';
 
@@ -2944,10 +2975,16 @@
             builtins.elem "L /var/lib/goose/current - - - - ${pinned}" rules;
           "${name}: no L+ on the link" =
             !(builtins.any (r: lib.hasPrefix "L+ /var/lib/goose/current" r) rules);
+          "${name}: recovery link created only if absent, at the pin" =
+            builtins.elem "L /var/lib/goose/recovery - - - - ${pinned}" rules;
+          "${name}: no L+ on the recovery link" =
+            !(builtins.any (r: lib.hasPrefix "L+ /var/lib/goose/recovery" r) rules);
           "${name}: current is a GC root" =
             builtins.elem "L+ /nix/var/nix/gcroots/goose-current - - - - /var/lib/goose/current" rules;
           "${name}: previous is a GC root" =
             builtins.elem "L+ /nix/var/nix/gcroots/goose-previous - - - - /var/lib/goose/previous" rules;
+          "${name}: recovery is a GC root" =
+            builtins.elem "L+ /nix/var/nix/gcroots/goose-recovery - - - - /var/lib/goose/recovery" rules;
           "${name}: /etc/goose/pinned is the pin" =
             cfg.environment.etc ? "goose/pinned"
             && builtins.unsafeDiscardStringContext "${cfg.environment.etc."goose/pinned".source}" == pinned;

@@ -128,6 +128,22 @@ grep -q '^pinned_is_current=no$' <<<"$out" && ok "status flags pin != current" |
 L set "$tmp/store/g18" >/dev/null
 grep -q '^pinned_is_current=yes$' < <(L status) && ok "status flags pin == current" || bad "status flags pin == current"
 
+# --- recovery: independent of set and rollback ---
+L recovery >/dev/null; rc=$?
+check "recovery (no arg) promotes current" "0" "$rc"
+check "recovery points at current" "$tmp/store/g18" "$(tgt recovery)"
+L set "$tmp/store/g60" >/dev/null
+check "set does not move recovery" "$tmp/store/g18" "$(tgt recovery)"
+L rollback >/dev/null
+check "rollback does not move recovery" "$tmp/store/g18" "$(tgt recovery)"
+L recovery "$tmp/store/g61" >/dev/null; rc=$?
+check "recovery <path> sets explicit target" "0" "$rc"
+check "recovery points at explicit target" "$tmp/store/g61" "$(tgt recovery)"
+grep -q "^recovery=$tmp/store/g61\$" < <(L status) && ok "status prints recovery" || bad "status prints recovery"
+out="$(L recovery "$tmp/store/wrapper" 2>&1)"; rc=$?
+check "recovery refuses non-ELF wrapper" "2" "$rc"
+check "failed recovery leaves link alone" "$tmp/store/g61" "$(tgt recovery)"
+
 # --- usage ---
 out="$(L bogus 2>&1)"; rc=$?
 check "unknown subcommand exits 2" "2" "$rc"
