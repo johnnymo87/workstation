@@ -11,7 +11,7 @@ OR'ed, so a wrong word only costs rank. One hit per post by default.
 **The archive lives on devbox only** (`~/projects/reading-archive`, data in
 `/persist/reading-archive`; check with `hostname`). From any other host, have a devbox session
 run the search (`swarm_launch` with machine `devbox`). It is synced twice a day by a timer that
-alerts on Telegram when something breaks; operating it is the repo-local
+sends a pigeon alert when something breaks; operating it is the repo-local
 `operating-reading-archive` skill.
 
 ```bash

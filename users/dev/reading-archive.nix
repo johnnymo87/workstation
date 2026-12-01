@@ -3,16 +3,18 @@
 #
 # Runs from the repo's `main` checkout (~/projects/reading-archive, registered
 # in projects.nix), so merging to main + `git pull` there is the deploy; this
-# module only schedules it and turns failures into Telegram alerts.
+# module only schedules it and turns failures into pigeon alerts.
 #
 # Each run: `ra sync` (exit 0/1 are normal: per-source errors are reported by
-# the check once they matter; anything else is a crash and alerts), then
-# `ra backup` (commits docs/ and pushes it to johnnymo87/reading-archive-docs),
-# then `ra status --check`, whose output -- problems not yet reported, each at
-# most once (events) or every 3 days (conditions) -- is the alert text.
+# the check once they matter; 2/3 = refused/crashed alerts at once), then
+# `ra backup` (commits docs/ and pushes it to johnnymo87/reading-archive-docs;
+# a failing push surfaces through the check), then `ra status --check --json`,
+# whose problems -- each reported once (events) or every 3 days (conditions)
+# -- become one alert, and are acknowledged (`ra status --ack`) only after
+# pigeon accepted it.
 #
-# The unit exits non-zero only when an alert could not be delivered, so
-# `systemctl --user --failed` means "something went unreported".
+# The unit fails when an alert could not be delivered or the run was killed;
+# OnFailure then tries one more alert.
 #
 # The data root /persist/reading-archive is created by tmpfiles in
 # hosts/devbox/configuration.nix; its `.archive-root` sentinel is deliberately
@@ -24,65 +26,109 @@
 { pkgs, lib, isDevbox, ... }:
 
 let
-  syncScript = pkgs.writeShellScript "reading-archive-sync" ''
-    set -u
-    cd "$HOME/projects/reading-archive" || exit 2
-    ra() { uv run --frozen --quiet ra "$@"; }
-
-    undelivered=0
+  alertFn = ''
+    # alert SEVERITY TEXT: POST to pigeon's /alert (rendered in the alerts
+    # channel). Returns non-zero when not delivered; never aborts the caller.
     alert() {
       local severity=$1 text=$2 body token
       local -a auth=()
+      # Keep the message deliverable: providers reject very long texts.
+      [ "''${#text}" -gt 3500 ] && text="''${text:0:3500}
+    … (truncated; see journalctl --user -u reading-archive-sync)"
       body=$(jq -n --arg t "$text" --arg s "$severity" '{text: $t, severity: $s}')
       token=$(cat /run/secrets/pigeon_daemon_auth_token 2>/dev/null || true)
       [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
       if ! curl -fsS -m 15 "''${auth[@]}" -H 'Content-Type: application/json' \
           -d "$body" http://127.0.0.1:4731/alert >/dev/null; then
         echo "ALERT NOT DELIVERED ($severity): $text" >&2
-        undelivered=1
+        return 1
       fi
     }
+  '';
+
+  syncScript = pkgs.writeShellScript "reading-archive-sync" ''
+    set -u
+    ${alertFn}
+    undelivered=0
+    send() { alert "$@" || undelivered=1; }
+
+    if [ ! -f /persist/reading-archive/.archive-root ]; then
+      send error "reading-archive (devbox): /persist/reading-archive/.archive-root is missing (is /persist mounted?); nothing ran"
+      exit "$undelivered"
+    fi
+    cd "$HOME/projects/reading-archive" || exit 2
+    # `uv run` syncs .venv to uv.lock on purpose: `git pull` on main is the
+    # deploy, and a pulled dependency change must take effect.
+    ra() { uv run --frozen --quiet ra "$@"; }
 
     log=$(mktemp)
-    trap 'rm -f "$log"' EXIT
+    err=$(mktemp)
+    trap 'rm -f "$log" "$err"' EXIT
 
+    # Exit 1 = per-source errors, left to `--check` (it reports them once they
+    # matter); 2 = refused, 3 = crashed.
     ra sync 2>&1 | tee "$log"
     rc=''${PIPESTATUS[0]}
     if [ "$rc" -gt 1 ]; then
-      alert error "reading-archive: ra sync exited $rc (devbox):
+      send error "reading-archive (devbox): ra sync exited $rc:
     $(tail -n 15 "$log")"
     fi
 
-    if ! out=$(ra backup 2>&1); then
-      echo "$out"
-      alert warning "reading-archive: ra backup failed (devbox):
-    $(printf '%s\n' "$out" | tail -n 10)"
-    else
-      echo "$out"
-    fi
+    # A failing backup is reported by --check as a condition (every 3 days),
+    # not here (twice a day).
+    ra backup || true
 
-    out=$(ra status --check)
+    out=$(ra status --check --json 2>"$err")
     crc=$?
+    cat "$err" >&2
     if [ "$crc" -eq 1 ]; then
-      echo "$out"
-      alert warning "reading-archive needs attention (devbox; \`ra status\` for details):
-    $out"
+      text=$(printf '%s' "$out" | jq -r '.[].text')
+      echo "$text"
+      # Acknowledge only what was delivered, so nothing is lost to a failed send.
+      if alert warning "reading-archive needs attention (devbox; \`ra status\` for details):
+    $text"; then
+        mapfile -t ids < <(printf '%s' "$out" | jq -r '.[].id')
+        ra status --ack "''${ids[@]}"
+      else
+        undelivered=1
+      fi
     elif [ "$crc" -ne 0 ]; then
-      alert error "reading-archive: ra status --check exited $crc (devbox):
-    $out"
+      send error "reading-archive (devbox): ra status --check exited $crc:
+    $(tail -n 15 "$err")"
     fi
 
     exit "$undelivered"
   '';
+
+  # OnFailure: the job was killed (timeout, OOM at MemoryMax) or could not
+  # deliver an alert. Best effort: if pigeon is down this is lost too.
+  failScript = pkgs.writeShellScript "reading-archive-sync-failed" ''
+    set -u
+    ${alertFn}
+    alert error "reading-archive (devbox): reading-archive-sync.service failed (killed, timed out, or an alert could not be delivered); journalctl --user -u reading-archive-sync" || true
+  '';
 in
 lib.mkIf isDevbox {
+  systemd.user.services.reading-archive-sync-failed = {
+    Unit.Description = "reading-archive: alert that reading-archive-sync failed";
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${failScript}";
+      Environment = [ "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}" ];
+    };
+  };
+
   systemd.user.services.reading-archive-sync = {
-    Unit.Description = "reading-archive: sync sources, back up docs/, alert on problems";
+    Unit = {
+      Description = "reading-archive: sync sources, back up docs/, alert on problems";
+      OnFailure = [ "reading-archive-sync-failed.service" ];
+    };
     Service = {
       Type = "oneshot";
       ExecStart = "${syncScript}";
       Environment = [
         "HOME=%h"
+        "UV_PYTHON_DOWNLOADS=never"
         "PATH=${lib.makeBinPath [ pkgs.uv pkgs.git pkgs.openssh pkgs.coreutils pkgs.curl pkgs.jq pkgs.bash ]}"
         "\"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15\""
       ];
