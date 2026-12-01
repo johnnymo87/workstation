@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS quota_watch_runs (
   burn_6h REAL, burn_24h REAL, spill_6h REAL, spill_24h REAL,
   k REAL, zero_h REAL NOT NULL, vertex_usd REAL,
   next_refill_ts INTEGER, next_refill_amt REAL,
-  pool_n INTEGER NOT NULL, source TEXT NOT NULL, verdict TEXT);   -- 'live' | 'replay'
+  pool_n INTEGER NOT NULL, source TEXT NOT NULL, verdict TEXT,
+  k_fleet REAL, k_scope TEXT);
 
 CREATE TABLE IF NOT EXISTS quota_forecast (
   ts INTEGER PRIMARY KEY, headroom REAL NOT NULL, run_ts INTEGER NOT NULL);
@@ -3862,6 +3863,8 @@ def main(argv: list[str] | None = None) -> int:
     qw_parser.add_argument("--host", default=socket.gethostname())
     qw_parser.add_argument("--alert-stale-hosts", default="devbox", help="Comma-separated list of hosts to check for stale telemetry (default: devbox; empty string disables)")
     qw_parser.add_argument("--outlook-pushed-file", default=None, help="Path to file touched on successful outlook push; alerts if missing or older than 15 min")
+    qw_parser.add_argument("--fleet-k", action="store_true", default=False, help="Use fleet k (k_local/s) for spillover-to-burn conversion")
+    qw_parser.add_argument("--account-map", default="/var/lib/llm-fleet/telemetry/account-map.json", help="Path to JSON map of remote email -> short account name (null to ignore)")
 
     # quota-replay subcommand
     qr_parser = subparsers.add_parser("quota-replay")
@@ -3871,6 +3874,8 @@ def main(argv: list[str] | None = None) -> int:
     qr_parser.add_argument("--exclude-account", action="append", default=None)
     qr_parser.add_argument("--host", default=socket.gethostname())
     qr_parser.add_argument("--record", action="store_true", default=False, help="Record evaluated runs into quota_watch_runs")
+    qr_parser.add_argument("--fleet-k", action="store_true", default=False, help="Use fleet k (k_local/s) for spillover-to-burn conversion")
+    qr_parser.add_argument("--account-map", default="/var/lib/llm-fleet/telemetry/account-map.json", help="Path to JSON map of remote email -> short account name (null to ignore)")
 
     # quota-outlook subcommand
     qo_parser = subparsers.add_parser("quota-outlook")
@@ -4037,6 +4042,8 @@ def main(argv: list[str] | None = None) -> int:
             host=args.host,
             alert_stale_hosts=args.alert_stale_hosts,
             outlook_pushed_file=args.outlook_pushed_file,
+            fleet_k=args.fleet_k,
+            account_map=args.account_map,
         )
 
     if args.command == "quota-replay":
@@ -4052,6 +4059,8 @@ def main(argv: list[str] | None = None) -> int:
                 excluded=excluded,
                 host=args.host,
                 record=args.record,
+                fleet_k=args.fleet_k,
+                account_map=args.account_map,
             )
         except quota_watch.QuotaRecordError:
             return 1

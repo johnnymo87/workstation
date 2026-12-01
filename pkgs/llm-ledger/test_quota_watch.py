@@ -2902,5 +2902,428 @@ class TestUsageSeatExclusionInK(unittest.TestCase):
         self.assertEqual(k, 0.0)
 
 
+class TestFleetK(unittest.TestCase):
+    """Tests for Phase 2 fleet k (k_local / s) behind --fleet-k."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "ledger.db")
+        self.state_dir = os.path.join(self.tmp_dir.name, "state")
+        self.map_path = os.path.join(self.tmp_dir.name, "account-map.json")
+        # Hour-aligned base timestamp
+        self.H0 = 1796000400000 - (1796000400000 % quota_watch.HOUR_MS)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_map(self, data: dict) -> str:
+        with open(self.map_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return self.map_path
+
+    def _seed_fleet_db(
+        self,
+        local_tokens: int = 1_000_000,
+        remote_rows: list[tuple[str, int, str, int]] | None = None,
+        tc_hourly_rows: list[tuple[int, str, int]] | None = None,
+        wm_lag_ms: int = quota_watch.HOUR_MS,
+        spill_usd: float = 600.0,
+    ) -> int:
+        """Seed a minimal DB with 0.6 acct-wk burn, $600 local Max, optional spill, and fleet tables."""
+        T = self.H0 + 2 * quota_watch.HOUR_MS
+        t_prev = T - 30 * 60 * 1000
+        h_data = self.H0  # inside [W_end - 7d, W_end)
+        wm = T - wm_lag_ms
+
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(llm_ledger.SCHEMA_SQL)
+        # Active pool member 'alice' burns 0.6 acct-wk; 'seat' has all-null u7d (auto-excluded)
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'alice', 0.10, ?)",
+            (t_prev, T + 48 * quota_watch.HOUR_MS),
+        )
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'alice', 0.70, ?)",
+            (T, T + 48 * quota_watch.HOUR_MS),
+        )
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'seat', NULL, NULL)",
+            (t_prev,),
+        )
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'seat', NULL, NULL)",
+            (T,),
+        )
+        # Local Max $ = 600 -> k_local = 600 / 0.6 = 1000.0
+        conn.execute(
+            "INSERT INTO requests (request_id, ts, host, attr_key, backend, model, cost_usd) "
+            "VALUES ('req-max', ?, 'cloudbox', 's1', 'max', 'claude-opus-5-5', 600.0)",
+            (t_prev + 60_000,),
+        )
+        if spill_usd > 0:
+            conn.execute(
+                "INSERT INTO route (request_id, ts, desired, chosen) VALUES ('req-spill', ?, 'max', 'vertex')",
+                (t_prev + 60_000,),
+            )
+            conn.execute(
+                "INSERT INTO requests (request_id, ts, host, attr_key, backend, model, cost_usd) "
+                "VALUES ('req-spill', ?, 'cloudbox', 's1', 'vertex', 'claude-opus-5-5', ?)",
+                (t_prev + 60_000, spill_usd),
+            )
+        # Local hourly Max tokens (input only for clean exact opus_list_cost math)
+        conn.execute(
+            "INSERT INTO hourly (hour, attr_key, backend, model, n, input, output, cache_read, cache_write, cost_usd) "
+            "VALUES (?, 's1', 'max', 'claude-opus-5-5', 10, ?, 0, 0, 0, 600.0)",
+            (h_data, local_tokens),
+        )
+        for h_ts, acct, inp in (tc_hourly_rows or []):
+            conn.execute(
+                "INSERT INTO teamclaude_hourly (hour, host, account, model, n, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                "VALUES (?, 'cloudbox', ?, 'claude-opus-5-5', 1, ?, 0, 0, 0, 0, 0.0)",
+                (h_ts, acct, inp),
+            )
+        conn.execute(
+            "INSERT INTO remote_hosts (host, first_hour, exported_through, imported_at) VALUES ('devbox', ?, ?, ?)",
+            (h_data - 7 * 24 * quota_watch.HOUR_MS, wm, T),
+        )
+        for r_host, h_ts, r_acct, inp in (remote_rows or []):
+            conn.execute(
+                "INSERT INTO remote_hourly (host, hour, account, backend, model, requests, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                "VALUES (?, ?, ?, 'max', 'claude-opus-5-5', 10, ?, 0, 0, 0, 0, 0.0)",
+                (r_host, h_ts, r_acct, inp),
+            )
+        conn.commit()
+        conn.close()
+        return T
+
+    def test_fleet_k_calculation_and_vertex_usd_uses_local_k(self):
+        """With s=0.25, k_fleet = 4*k_local; burn_rate uses k_fleet, vertex_usd keeps k_local."""
+        # local=1M, remote=3M -> s = 0.25 -> k_fleet = 1000 / 0.25 = 4000
+        T = self._seed_fleet_db(
+            local_tokens=1_000_000,
+            remote_rows=[("devbox", self.H0, "alice@example.com", 3_000_000)],
+            spill_usd=600.0,
+        )
+        self._write_map({"alice@example.com": "alice", "seat@example.com": None})
+
+        # 1. --fleet-k OFF: k_scope='local', k_fleet still recorded, burn_h uses k_local=1000
+        # burn_6h=0.6, spill_6h=600 -> B_local = (0.6 + 600/1000) / 6 = 0.20/h
+        rc = quota_watch.run_live(
+            db=self.db_path, state_dir=self.state_dir, now=T + 60_000,
+            host="cloudbox", alert_stale_hosts="", fleet_k=False, account_map=self.map_path,
+        )
+        self.assertEqual(rc, 0)
+        conn = sqlite3.connect(self.db_path)
+        row_off = conn.execute(
+            "SELECT burn_h, k, zero_h, vertex_usd, k_fleet, k_scope FROM quota_watch_runs WHERE ts = ?",
+            (T,),
+        ).fetchone()
+        conn.close()
+        self.assertAlmostEqual(row_off[0], 0.20, places=5)
+        self.assertAlmostEqual(row_off[1], 1000.0, places=3)
+        self.assertAlmostEqual(row_off[4], 4000.0, places=3)
+        self.assertEqual(row_off[5], "local(fleet)")
+
+        # 2. --fleet-k ON: k_scope='fleet', burn_h uses k_fleet=4000 -> B_fleet = (0.6 + 600/4000)/6 = 0.125/h
+        # vertex_usd MUST still use k_local=1000 (zero_h * B_fleet * 1000)
+        rc = quota_watch.run_live(
+            db=self.db_path, state_dir=self.state_dir, now=T + 60_000,
+            host="cloudbox", alert_stale_hosts="", fleet_k=True, account_map=self.map_path,
+        )
+        self.assertEqual(rc, 0)
+        conn = sqlite3.connect(self.db_path)
+        row_on = conn.execute(
+            "SELECT burn_h, k, zero_h, vertex_usd, k_fleet, k_scope FROM quota_watch_runs WHERE ts = ?",
+            (T,),
+        ).fetchone()
+        conn.close()
+        self.assertAlmostEqual(row_on[0], 0.125, places=5)
+        self.assertAlmostEqual(row_on[1], 1000.0, places=3)
+        self.assertAlmostEqual(row_on[3], row_on[2] * row_on[0] * 1000.0, places=3)
+        self.assertAlmostEqual(row_on[4], 4000.0, places=3)
+        self.assertEqual(row_on[5], "fleet")
+
+    def test_fleet_k_account_map_ignore_unmapped_and_non_pool(self):
+        """Explicit null ignores silently; unmapped warns once & excluded; non-pool excluded; local seat subtracted."""
+        T = self._seed_fleet_db(
+            local_tokens=1_200_000,
+            tc_hourly_rows=[(self.H0, "seat@example.com", 200_000)],  # subtracted -> local_u = 1M
+            remote_rows=[
+                ("devbox", self.H0, "alice@example.com", 1_000_000),   # mapped & in pool -> counted
+                ("devbox", self.H0, "seat@example.com", 5_000_000),    # mapped to None -> ignored silently
+                ("devbox", self.H0, "mystery@example.com", 9_000_000), # unmapped -> warn & excluded
+                ("devbox", self.H0, "ghost@example.com", 4_000_000),   # mapped, not in pool -> excluded
+            ],
+            spill_usd=0.0,
+        )
+        self._write_map({
+            "alice@example.com": "alice",
+            "seat@example.com": None,
+            "ghost@example.com": "ghost",
+        })
+        stderr_buf = io.StringIO()
+        with unittest.mock.patch("sys.stderr", stderr_buf):
+            rc = quota_watch.run_live(
+                db=self.db_path, state_dir=self.state_dir, now=T + 60_000,
+                host="cloudbox", alert_stale_hosts="", fleet_k=True, account_map=self.map_path,
+            )
+        self.assertEqual(rc, 0)
+        err = stderr_buf.getvalue()
+        self.assertIn("mystery@example.com", err)
+        self.assertNotIn("seat@example.com", err)
+        self.assertNotIn("ghost@example.com", err)
+
+        # local_u = 1M (1.2M - 0.2M), remote_u = 1M (only alice) -> s = 0.5 -> k_fleet = 2000
+        conn = sqlite3.connect(self.db_path)
+        row = conn.execute(
+            "SELECT k, k_fleet, k_scope FROM quota_watch_runs WHERE ts = ?", (T,)
+        ).fetchone()
+        conn.close()
+        self.assertAlmostEqual(row[0], 1000.0, places=3)
+        self.assertAlmostEqual(row[1], 2000.0, places=3)
+        self.assertEqual(row[2], "fleet")
+
+    def test_fleet_k_hold_48h_on_watermark_lag_then_fallback(self):
+        """Holds last good k_fleet for 48h when watermark lags >3h without refreshing ts, then falls back."""
+        acct_map = {"alice@example.com": "alice"}
+        local_u = {self.H0: 100.0}
+        remote_u = {"alice@example.com": {self.H0: 300.0}}
+        T0 = self.H0 + 2 * quota_watch.HOUR_MS
+
+        # Fresh watermark (1h lag <= 3h): s=0.25 -> k_fleet=4000
+        k_burn, k_fleet, scope, hold = quota_watch.resolve_fleet_k(
+            k_local=1000.0,
+            T=T0,
+            remote_watermarks={"devbox": T0 - quota_watch.HOUR_MS},
+            local_max_units=local_u,
+            local_tc_acct_units={},
+            remote_max_acct_units=remote_u,
+            account_map=acct_map,
+            active_pool_accounts={"alice"},
+            excluded_accounts=set(),
+            hold_state=None,
+            fleet_k_enabled=True,
+        )
+        self.assertEqual(scope, "fleet")
+        self.assertAlmostEqual(k_burn, 4000.0)
+        self.assertAlmostEqual(k_fleet, 4000.0)
+        self.assertEqual(hold, {"k_fleet": 4000.0, "ts": T0})
+
+        # Watermark lags 10h (>3h), hold is 10h old (<=48h): hold k_fleet, ts NOT refreshed
+        T1 = T0 + 10 * quota_watch.HOUR_MS
+        k_burn1, k_fleet1, scope1, hold1 = quota_watch.resolve_fleet_k(
+            k_local=1000.0,
+            T=T1,
+            remote_watermarks={"devbox": T0 - quota_watch.HOUR_MS},
+            local_max_units=local_u,
+            local_tc_acct_units={},
+            remote_max_acct_units=remote_u,
+            account_map=acct_map,
+            active_pool_accounts={"alice"},
+            excluded_accounts=set(),
+            hold_state=hold,
+            fleet_k_enabled=True,
+        )
+        self.assertEqual(scope1, "fleet-held")
+        self.assertAlmostEqual(k_burn1, 4000.0)
+        self.assertAlmostEqual(k_fleet1, 4000.0)
+        self.assertEqual(hold1["ts"], T0)
+
+        # Watermark still lags at 49h (>48h): hold expires, fall back to k_local
+        T2 = T0 + 49 * quota_watch.HOUR_MS
+        k_burn2, k_fleet2, scope2, hold2 = quota_watch.resolve_fleet_k(
+            k_local=1000.0,
+            T=T2,
+            remote_watermarks={"devbox": T0 - quota_watch.HOUR_MS},
+            local_max_units=local_u,
+            local_tc_acct_units={},
+            remote_max_acct_units=remote_u,
+            account_map=acct_map,
+            active_pool_accounts={"alice"},
+            excluded_accounts=set(),
+            hold_state=hold1,
+            fleet_k_enabled=True,
+        )
+        self.assertEqual(scope2, "local")
+        self.assertAlmostEqual(k_burn2, 1000.0)
+        self.assertIsNone(k_fleet2)
+        self.assertIsNone(hold2)
+
+    def test_quota_watch_runs_k_fleet_k_scope_last_columns_and_migration(self):
+        """k_fleet and k_scope are columns 15 and 16 (after verdict at 14); migration is idempotent."""
+        old_db = os.path.join(self.tmp_dir.name, "old.db")
+        conn = sqlite3.connect(old_db)
+        conn.execute("""
+            CREATE TABLE quota_watch_runs (
+              ts INTEGER PRIMARY KEY,
+              h0 REAL NOT NULL, burn_h REAL NOT NULL,
+              burn_6h REAL, burn_24h REAL, spill_6h REAL, spill_24h REAL,
+              k REAL, zero_h REAL NOT NULL, vertex_usd REAL,
+              next_refill_ts INTEGER, next_refill_amt REAL,
+              pool_n INTEGER NOT NULL, source TEXT NOT NULL, verdict TEXT
+            )
+        """)
+        quota_watch.ensure_quota_watch_columns(conn)
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(quota_watch_runs)").fetchall()]
+        self.assertEqual(cols[14], "verdict")
+        self.assertEqual(cols[15], "k_fleet")
+        self.assertEqual(cols[16], "k_scope")
+        self.assertEqual(len(cols), 17)
+        # Idempotent
+        quota_watch.ensure_quota_watch_columns(conn)
+        cols2 = [r[1] for r in conn.execute("PRAGMA table_info(quota_watch_runs)").fetchall()]
+        self.assertEqual(cols, cols2)
+        conn.close()
+
+    def test_replay_fleet_k_flag_changes_burn_and_records_columns(self):
+        """replay --fleet-k reduces burn_h during spill and persists k_fleet/k_scope on record=True."""
+        T = self._seed_fleet_db(
+            local_tokens=1_000_000,
+            remote_rows=[("devbox", self.H0, "alice@example.com", 3_000_000)],
+            spill_usd=600.0,
+        )
+        self._write_map({"alice@example.com": "alice"})
+        quota_watch.replay(
+            db=self.db_path, since_ms=T, until_ms=T, host="cloudbox",
+            record=True, fleet_k=True, account_map=self.map_path,
+        )
+        conn = sqlite3.connect(self.db_path)
+        row = conn.execute(
+            "SELECT burn_h, k, k_fleet, k_scope FROM quota_watch_runs WHERE ts = ?", (T,)
+        ).fetchone()
+        conn.close()
+        self.assertAlmostEqual(row[0], 0.125, places=5)
+        self.assertAlmostEqual(row[1], 1000.0, places=3)
+        self.assertAlmostEqual(row[2], 4000.0, places=3)
+        self.assertEqual(row[3], "fleet")
+
+    def test_fleet_k_clips_window_to_remote_coverage_and_ignores_sleeping_mac(self):
+        """Window start clips to remote first_hour; sleeping non-required host (mac) does not trigger hold."""
+        acct_map = {"alice@example.com": "alice"}
+        T = self.H0 + 48 * quota_watch.HOUR_MS
+        # Local has 900 units BEFORE remote coverage started, and 100 units AFTER.
+        # Remote (devbox) starts at H0 and has 300 units in [H0, T).
+        # With clipping to first_hour=H0, s = 100 / (100 + 300) = 0.25 -> k_fleet = 4000.
+        # Without clipping, s would be 1000 / 1300 = 0.77.
+        local_u = {
+            self.H0 - 24 * quota_watch.HOUR_MS: 900.0,
+            self.H0 + quota_watch.HOUR_MS: 100.0,
+        }
+        remote_u = {"alice@example.com": {self.H0 + quota_watch.HOUR_MS: 300.0}}
+        k_burn, k_fleet, scope, _ = quota_watch.resolve_fleet_k(
+            k_local=1000.0,
+            T=T,
+            remote_watermarks={
+                "devbox": (self.H0, T - quota_watch.HOUR_MS),
+                "mac": (self.H0, T - 20 * quota_watch.HOUR_MS),  # asleep 20h
+            },
+            local_max_units=local_u,
+            local_tc_acct_units={},
+            remote_max_acct_units=remote_u,
+            account_map=acct_map,
+            active_pool_accounts={"alice"},
+            excluded_accounts=set(),
+            hold_state=None,
+            fleet_k_enabled=True,
+            required_hosts=["devbox"],
+        )
+        self.assertEqual(scope, "fleet")
+        self.assertAlmostEqual(k_burn, 4000.0, places=3)
+        self.assertAlmostEqual(k_fleet, 4000.0, places=3)
+
+    def test_fleet_k_keeps_hold_on_empty_pool_unmatched_remote_or_tiny_share(self):
+        """Empty pool, unmatched remote rows, or s < 1% must not overwrite a valid hold."""
+        acct_map = {"alice@example.com": "alice"}
+        T = self.H0 + 48 * quota_watch.HOUR_MS
+        existing_hold = {"k_fleet": 2500.0, "ts": T - quota_watch.HOUR_MS}
+        wms = {"devbox": (self.H0, T - quota_watch.HOUR_MS)}
+
+        # 1. Empty pool -> keep hold
+        kb, kf, sc, h = quota_watch.resolve_fleet_k(
+            k_local=1000.0, T=T, remote_watermarks=wms,
+            local_max_units={self.H0: 100.0}, local_tc_acct_units={},
+            remote_max_acct_units={"alice@example.com": {self.H0: 300.0}},
+            account_map=acct_map, active_pool_accounts=set(), excluded_accounts=set(),
+            hold_state=existing_hold, fleet_k_enabled=True, required_hosts=["devbox"],
+        )
+        self.assertEqual(sc, "fleet-held")
+        self.assertAlmostEqual(kb, 2500.0)
+        self.assertEqual(h["ts"], existing_hold["ts"])
+
+        # 2. Remote has non-ignored rows but none match active pool -> keep hold
+        kb2, kf2, sc2, h2 = quota_watch.resolve_fleet_k(
+            k_local=1000.0, T=T, remote_watermarks=wms,
+            local_max_units={self.H0: 100.0}, local_tc_acct_units={},
+            remote_max_acct_units={"alice@example.com": {self.H0: 300.0}},
+            account_map=acct_map, active_pool_accounts={"bob"}, excluded_accounts=set(),
+            hold_state=existing_hold, fleet_k_enabled=True, required_hosts=["devbox"],
+        )
+        self.assertEqual(sc2, "fleet-held")
+        self.assertAlmostEqual(kb2, 2500.0)
+        self.assertEqual(h2["ts"], existing_hold["ts"])
+
+        # 3. Tiny share s = 0.005 (< 0.01 floor) -> keep hold
+        kb3, kf3, sc3, h3 = quota_watch.resolve_fleet_k(
+            k_local=1000.0, T=T, remote_watermarks=wms,
+            local_max_units={self.H0: 1.0}, local_tc_acct_units={},
+            remote_max_acct_units={"alice@example.com": {self.H0: 199.0}},
+            account_map=acct_map, active_pool_accounts={"alice"}, excluded_accounts=set(),
+            hold_state=existing_hold, fleet_k_enabled=True, required_hosts=["devbox"],
+        )
+        self.assertEqual(sc3, "fleet-held")
+        self.assertAlmostEqual(kb3, 2500.0)
+        self.assertEqual(h3["ts"], existing_hold["ts"])
+
+    def test_run_live_persists_fleet_k_hold_across_ticks_in_state_json(self):
+        """Two consecutive run_live calls carry fleet_k_hold through state.json when devbox lags."""
+        T1 = self._seed_fleet_db(
+            local_tokens=1_000_000,
+            remote_rows=[("devbox", self.H0, "alice@example.com", 3_000_000)],
+            spill_usd=600.0,
+        )
+        self._write_map({"alice@example.com": "alice"})
+
+        rc1 = quota_watch.run_live(
+            db=self.db_path, state_dir=self.state_dir, now=T1 + 60_000,
+            host="cloudbox", alert_stale_hosts="devbox", fleet_k=True, account_map=self.map_path,
+        )
+        self.assertEqual(rc1, 0)
+        with open(os.path.join(self.state_dir, "state.json"), "r", encoding="utf-8") as f:
+            st1 = json.load(f)
+        self.assertAlmostEqual(st1["fleet_k_hold"]["k_fleet"], 4000.0, places=3)
+        self.assertEqual(st1["fleet_k_hold"]["ts"], T1)
+
+        # Advance 5h without advancing devbox's exported_through (>3h lag, <=48h hold)
+        T2 = T1 + 5 * quota_watch.HOUR_MS
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'alice', 0.72, ?)",
+            (T2, T2 + 48 * quota_watch.HOUR_MS),
+        )
+        conn.execute(
+            "INSERT INTO requests (request_id, ts, host, attr_key, backend, model, cost_usd) "
+            "VALUES ('req-max-2', ?, 'cloudbox', 's1', 'max', 'claude-opus-5-5', 20.0)",
+            (T2 - 60_000,),
+        )
+        conn.commit()
+        conn.close()
+
+        rc2 = quota_watch.run_live(
+            db=self.db_path, state_dir=self.state_dir, now=T2 + 60_000,
+            host="cloudbox", alert_stale_hosts="devbox", fleet_k=True, account_map=self.map_path,
+        )
+        self.assertEqual(rc2, 0)
+        conn = sqlite3.connect(self.db_path)
+        row2 = conn.execute(
+            "SELECT k_fleet, k_scope FROM quota_watch_runs WHERE ts = ?", (T2,)
+        ).fetchone()
+        conn.close()
+        self.assertAlmostEqual(row2[0], 4000.0, places=3)
+        self.assertEqual(row2[1], "fleet-held")
+        with open(os.path.join(self.state_dir, "state.json"), "r", encoding="utf-8") as f:
+            st2 = json.load(f)
+        self.assertEqual(st2["fleet_k_hold"]["ts"], T1)  # not refreshed
+
+
 if __name__ == "__main__":
     unittest.main()
