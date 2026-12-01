@@ -1689,6 +1689,29 @@
         touch $out
       '';
 
+      em-scratch-db-gc-tests = devboxPkgs.runCommand "em-scratch-db-gc-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.bash devboxPkgs.python3 devboxPkgs.postgresql_16
+          devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.findutils
+          devboxPkgs.gnused
+        ];
+        EM_SCRATCH_DB_GC_SRC = self.homeConfigurations.dev.config.home.file.".local/bin/em-scratch-db-gc".source;
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        bash users/dev/test-em-scratch-db-gc.sh 2>&1 | tee "$TMPDIR/gc.txt"
+        grep -q '^all em-scratch-db-gc tests passed' "$TMPDIR/gc.txt" || {
+          echo "GATE FAILURE: em-scratch-db-gc suite did not reach its final banner." >&2
+          exit 1
+        }
+        [ "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")" = 171 ] || {
+          echo "GATE FAILURE: expected 171 'PASS' lines, got" \
+               "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       opencode-llm-audit-tests = devboxPkgs.runCommand "opencode-llm-audit-tests" {
         nativeBuildInputs = [
           devboxPkgs.bash devboxPkgs.git devboxPkgs.python3
