@@ -67,6 +67,13 @@ gclpr uses NaCl key-pair authentication:
 - **Public key** (`~/.gclpr/key.pub`, 32 bytes): Deployed to remote hosts via `home.file`
 - **Trusted keys** (`~/.gclpr/trusted`, macOS only): Contains hex-encoded public keys, managed by `home.file` on Darwin
 
+Each NixOS host has its own keypair. devbox: public half `assets/gclpr/devbox.pub`,
+private half `gclpr_private_key` in `secrets/devbox.yaml`. cloudbox: `assets/gclpr/key.pub`
+and `secrets/cloudbox.yaml`. The private half is stored base64-encoded (the activation
+script base64-decodes it into `~/.gclpr/key`). The Mac trusts every host's public key, one
+hex line each in `.gclpr/trusted` in `users/dev/home.darwin.nix`; `#` lines are comments.
+Adding or replacing a host key therefore also needs a `darwin-switch` on the Mac.
+
 ## Testing
 
 ### Test 1: gclpr Remote Check

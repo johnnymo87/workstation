@@ -220,8 +220,16 @@ lib.mkIf isDarwin {
     # Darwin common.conf - empty (no special options needed locally)
     ".gnupg/common.conf".text = "";
 
-    # gclpr clipboard bridge trusted keys (macOS server)
-    ".gclpr/trusted".text = "482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92\n";
+    # gclpr clipboard bridge trusted keys (macOS server). One hex public key
+    # per line; gclpr skips blank lines and lines starting with '#'. Each
+    # NixOS host has its own keypair; the private half is gclpr_private_key
+    # in secrets/<host>.yaml.
+    ".gclpr/trusted".text = ''
+      # cloudbox (assets/gclpr/key.pub)
+      482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92
+      # devbox (assets/gclpr/devbox.pub)
+      131beaeed315f7d7c6a6e34f609af119be894c6c01274be525eccd9f5841c0e3
+    '';
 
   };
 

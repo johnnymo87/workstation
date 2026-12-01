@@ -1334,9 +1334,14 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
     keyserver hkps://keys.openpgp.org
   '';
 
-  # gclpr clipboard bridge public key
+  # gclpr clipboard bridge public key. devbox has its own keypair; every other
+  # NixOS host uses key.pub. It must match the private half in that host's
+  # secrets/<host>.yaml, and be listed in the Mac's ~/.gclpr/trusted
+  # (home.darwin.nix).
   home.file.".gclpr/key.pub" = lib.mkIf (!isDarwin) {
-    source = "${assetsPath}/gclpr/key.pub";
+    source = if isDevbox
+      then "${assetsPath}/gclpr/devbox.pub"
+      else "${assetsPath}/gclpr/key.pub";
   };
 
   # oc-search now ships as pkgs/oc-search (see localPkgs above), not as an
