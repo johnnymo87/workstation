@@ -18,7 +18,6 @@
 -- session_switcher/cli.lua.
 
 local model = require("user.stallwatch_picker.model")
-local spec = require("user.stallwatch_picker.spec")
 local cli = require("user.session_switcher.cli")
 
 local M = {}
@@ -31,7 +30,6 @@ M.ITEMS_TIMEOUT_MS = 5000
 M.TAGS_TIMEOUT_MS = 5000
 M.LIST_TIMEOUT_MS = 5000
 M.WAKE_TIMEOUT_MS = 5000
-M.EXPORT_TIMEOUT_MS = 3000
 M.REREAD_TIMEOUT_MS = 5000
 M.BUSY_MESSAGE = "stall-watch busy, retry"
 
@@ -206,6 +204,14 @@ function M.fetch(opts, cb)
     if err then
       return cb(nil, err)
     end
+    if type(doc.brief_warnings) == "table" and vim.islist(doc.brief_warnings) then
+      for _, w in ipairs(doc.brief_warnings) do
+        local tw = trim(w)
+        if tw then
+          table.insert(warnings, tw)
+        end
+      end
+    end
 
     -- Step 2: tagged ids per program, in parallel; join on a counter.
     local tagged = {}
@@ -303,44 +309,6 @@ function M.coordinator_id(system, tag, cb, opts)
       end
     end
     cb(nil, { kind = "missing" })
-  end)
-end
-
---- Transcript export used by the coordinator preview.
---- @param system function vim.system seam
---- @param goose_id string goose session id
---- @param cb function(res: { text?: string|nil, err?: string }) called via vim.schedule
---- @param opts table|nil { timeout_ms?: integer }
-function M.export(system, goose_id, cb, opts)
-  opts = opts or {}
-  if type(goose_id) ~= "string" or goose_id == "" then
-    vim.schedule(function()
-      cb({ err = "no session id" })
-    end)
-    return
-  end
-  local argv = { "goose", "session", "export", "--session-id", goose_id, "--format", "json" }
-  local timeout = opts.timeout_ms or M.EXPORT_TIMEOUT_MS
-  M.run(system, argv, timeout, function(out, err)
-    if err then
-      return cb({ err = err.kind == "timeout" and "timed out" or (err.message or tostring(err.kind)) })
-    end
-    out = type(out) == "table" and out or {}
-    if (out.code and out.code ~= 0) or (out.signal and out.signal ~= 0) then
-      local last
-      for l in tostring(out.stderr or ""):gmatch("[^\r\n]+") do
-        local trimmed = trim(l)
-        if trimmed then
-          last = trimmed
-        end
-      end
-      return cb({ err = last or ("exit " .. tostring(out.code or out.signal)) })
-    end
-    local ok, doc = pcall(vim.json.decode, out.stdout or "", { luanil = { object = true, array = true } })
-    if not ok or type(doc) ~= "table" then
-      return cb({ err = "unparseable export" })
-    end
-    cb({ text = spec.last_assistant_text(doc) })
   end)
 end
 

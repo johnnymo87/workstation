@@ -14,6 +14,7 @@ local ss_spec = loadfile("assets/nvim/lua/user/session_switcher/spec.lua")()
 package.preload["user.session_switcher.spec"] = function() return ss_spec end
 
 local model = loadfile("assets/nvim/lua/user/stallwatch_picker/model.lua")()
+package.preload["user.stallwatch_picker.model"] = function() return model end
 local spec = loadfile("assets/nvim/lua/user/stallwatch_picker/spec.lua")()
 
 local f = assert(io.open("assets/nvim/stallwatch-picker-fixture.json", "r"))
@@ -26,8 +27,9 @@ local prows = model.program_rows(doc)
 -- 1. PROGRAM ROW TEXT.
 do
   local a = spec.program_display(prows[1], NOW)
-  check(a == "? alpha · 4 open (1 decision, 1 blocker, 1 follow_up, 1 info) · checked 12m ago",
-    "alpha row text, got: " .. a)
+  check(a == "? alpha · 4 open (1 decision, 1 blocker, 1 follow_up, 1 info)",
+    "alpha row text (no stale checked clause), got: " .. a)
+  check(not a:find("checked", 1, true), "stale checked clause dropped from Screen 1 row")
   check(not a:find(spec.NOT_ARMED_MARK, 1, true) and not a:find(spec.NOT_ENABLED_MARK, 1, true),
     "armed+enabled program carries no marker")
   local b = spec.program_display(prows[2], NOW)
@@ -61,7 +63,7 @@ do
     last_tick_ms = NOW - 12 * 60000,
     last_run_ms = NOW - 3 * 3600000,
     wake_pending = true,
-  }, NOW) == "p_all · 0 open · checked 12m ago · ran 3h ago ⏳", "combined checked, ran, and wake_pending")
+  }, NOW) == "p_all · 0 open · ran 3h ago ⏳", "combined ran and wake_pending (no checked)")
   check(spec.program_display({ tag = "p_dis", counts = { total = 0, by_kind = {} }, armed = false, enabled = false, wake_pending = true }, NOW)
     == "p_dis · 0 open [log-only] [disabled] ⏳", "wake_pending with disabled markers")
   check(spec.program_display({ tag = "p_none", counts = { total = 0, by_kind = {} }, wake_pending = false, last_run_ms = nil }, NOW)
@@ -287,47 +289,67 @@ do
   check(spec.coord_absent_message("alpha", "unsupported"):find("does not report coordinators", 1, true) ~= nil, "unsupported message")
 end
 
--- last assistant text: skip toolRequest-only and userVisible=false; join text parts.
+-- Triage Brief previewer (Option A): status strip, NEEDS YOU, ALERTS FIRING, LIVE WORKERS, LAST UPDATE + quiet tick, footer.
 do
-  local doc = { conversation = {
-    { role = "user", content = { { type = "text", text = "hi" } } },
-    { role = "assistant", content = { { type = "thinking", thinking = "x" }, { type = "text", text = "FIRST" }, { type = "text", text = "PART2" } } },
-    { role = "assistant", content = { { type = "toolRequest" } } },
-    { role = "assistant", metadata = { userVisible = false }, content = { { type = "text", text = "SUMMARY" } } },
-  } }
-  check(spec.last_assistant_text(doc) == "FIRST\nPART2", "picks last visible assistant text, joins text parts")
-  check(spec.last_assistant_text({ conversation = {} }) == nil, "empty -> nil")
-  check(spec.last_assistant_text(nil) == nil, "nil doc -> nil")
-end
+  check(spec.PREVIEW_TITLE == "Program brief", "preview title is 'Program brief'")
 
--- coordinator block: header + capped body + rule, above the items.
-do
-  local now = 1000 * 3600 * 10
-  local prow = { coord = { state = "live", goose_id = "20990101_1", row = { effective_state = "idle", lastActivity = now - 7200 * 1000 } } }
-  local long = {}
-  for i = 1, 40 do long[i] = "line" .. i end
-  local lines = spec.coord_block_lines(prow, now, { text = table.concat(long, "\n") })
-  check(lines[1]:find("coordinator goose:20990101_1", 1, true) and lines[1]:find("idle", 1, true), "header names id and state")
-  check(#lines == 1 + spec.COORD_PREVIEW_MAX + 1 + 1, "header + capped body + ellipsis + rule")
-  check(spec.coord_block_lines(prow, now, nil)[2] == "(loading…)", "no cache entry -> loading")
-  check(spec.coord_block_lines(prow, now, vim.NIL)[2] == "(loading…)", "vim.NIL cached -> loading")
-  check(spec.coord_block_lines(prow, now, { err = "timed out" })[2] == "(transcript unavailable: timed out)", "error line")
-  check(spec.coord_block_lines(prow, now, { err = vim.NIL })[2] == "(no assistant message yet)", "vim.NIL err ignored -> placeholder")
-  check(spec.coord_block_lines({ coord = { state = "none" } }, now, nil)[1]:find("no coordinator session", 1, true), "none -> one line, no export")
-  check(#spec.coord_block_lines({}, now, nil) == 0, "no coord field at all -> no block")
-  check(spec.coord_block_lines(prow, now, { text = nil })[2] == "(no assistant message yet)", "no text -> placeholder")
-  check(spec.coord_block_lines(prow, now, { text = vim.NIL })[2] == "(no assistant message yet)", "vim.NIL text -> placeholder")
-  local hello_lines = spec.coord_block_lines(prow, now, { text = "hello\n" })
-  check(#hello_lines == 3 and hello_lines[2] == "hello", "hello with trailing newline is exactly 3 lines (header, hello, rule)")
-  local exact20 = {}
-  for i = 1, 20 do exact20[i] = "line" .. i end
-  local lines20 = spec.coord_block_lines(prow, now, { text = table.concat(exact20, "\n") })
-  check(#lines20 == 1 + 20 + 1, "exact-20-line text produces no ellipsis (#lines == 1+20+1)")
-  local lines20_trail = spec.coord_block_lines(prow, now, { text = table.concat(exact20, "\n") .. "\n" })
-  check(#lines20_trail == 22, "20 lines with trailing newline produces 22 lines, got " .. #lines20_trail)
-  check(not table.concat(lines20_trail, "\n"):find("…", 1, true), "20 lines with trailing newline produces no ellipsis")
-  local unres_lines = spec.coord_block_lines({ coord = { state = "unresolved", goose_id = "20990101_1" } }, now, nil)
-  check(unres_lines[1]:find("state unknown", 1, true) ~= nil, "unresolved state header contains 'state unknown'")
+  local live_prow = {
+    tag = "alpha",
+    last_run_ms = NOW - 10 * 60000,
+    coord = {
+      state = "live",
+      goose_id = "20990101_1",
+      row = { effective_state = "idle", unread_state = "counted", unread = 4, lastActivity = NOW - 5 * 60000 },
+    },
+    items = prows[1].items,
+    top = prows[1].top,
+    top_reason = "Top urgent decision.",
+    brief = {
+      last_update = { text = "Synthetic update line 1.\nLine 2.", at = "2026-01-01T11:50:00+00:00" },
+      quiet_tick = { text = "Nothing new in this wake.", at = "2026-01-01T11:58:00+00:00" },
+      open_alerts = {
+        total = 2,
+        novel = 1,
+        known = 1,
+        other = 0,
+        top = {
+          { kind = "datadog", disposition = "novel", label = "dd:mon1", events = 3, last_at = "2026-01-01T11:55:00+00:00" },
+        },
+      },
+      completions = {
+        { reason = "PR #10 shipped", at = "2026-01-01T10:00:00+00:00" },
+      },
+      spend_today_usd = 2.5,
+    },
+  }
+  local workers = {
+    { row = { id = "goose:w1", effective_state = "working", title = "Active worker" }, active = true, end_kind = nil },
+    { row = { id = "goose:w2", effective_state = "idle", title = "Stalled worker", lastActivity = NOW - 3600000 }, active = false, end_kind = "tool_only" },
+  }
+  local lines = spec.program_brief_lines(live_prow, NOW, workers)
+  local body = table.concat(lines, "\n")
+
+  check(lines[1] == "idle · 4 unread · ran 10m ago · ~$2.50 today · ⚠ 2 alerts (1 novel)",
+    "status strip, got: " .. lines[1])
+  check(body:find("NEEDS YOU %(2%)") ~= nil, "NEEDS YOU section header with count")
+  check(body:find("why: Top urgent decision.", 1, true) ~= nil, "top_reason shown under top item")
+  check(body:find("ALERTS FIRING %(2 open: 1 novel, 1 known%)") ~= nil, "ALERTS FIRING header")
+  check(body:find("novel: dd:mon1 %(3x%)") ~= nil, "top alert row")
+  check(body:find("LIVE WORKERS %(2%)") ~= nil, "LIVE WORKERS header")
+  check(body:find("working · Active worker", 1, true) ~= nil, "active worker line without end_kind")
+  check(body:find("idle 1h · Stalled worker %[ended tool_only%]") ~= nil, "stalled worker line with end_kind")
+  check(body:find("LAST UPDATE %(10m ago%)") ~= nil, "LAST UPDATE header with age")
+  check(body:find("Synthetic update line 1.", 1, true) ~= nil, "last update body")
+  check(body:find("quiet tick 2m ago: Nothing new in this wake.", 1, true) ~= nil, "dim quiet tick line")
+  check(body:find("Shipped %(24h%): PR #10 shipped") ~= nil, "Shipped (24h) line")
+  check(body:find("%+1 follow_up, 1 info") ~= nil, "footer counts remaining items across all kinds")
+
+  -- Degrades gracefully when brief is nil/missing (older items.sh) and when no items need user.
+  local quiet_lines = spec.program_brief_lines({ tag = "empty", coord = { state = "none" }, items = {} }, NOW, {})
+  local quiet_body = table.concat(quiet_lines, "\n")
+  check(quiet_lines[1] == "no coord", "missing brief still renders status strip")
+  check(quiet_body:find("Nothing waiting on you", 1, true) ~= nil, "empty items -> Nothing waiting on you")
+  check(spec.program_brief_lines(nil, NOW, nil)[1] == "(unnamed)", "nil prow degrades safely")
 end
 
 -- ID SEARCH (workstation-klqw): what the id-mode sorter matches per row.

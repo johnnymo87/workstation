@@ -47,11 +47,18 @@ M.READS = {
   "programs[].items[].status",
   "programs[].items[].what_changed",
   "programs[].items[].stale",
+  "programs[].items[].updated_at",
   "programs[].items[].sessions[].id",
   "programs[].items[].sessions[].title",
   "programs[].items[].sessions[].directory",
   "programs[].items[].sessions[].directory_exists",
   "programs[].coordinator.goose_id",
+  "programs[].brief.last_update",
+  "programs[].brief.open_alerts.total",
+  "programs[].brief.completions",
+  "programs[].brief.finished_session_ids",
+  "programs[].brief.worker_end_kinds",
+  "programs[].brief.spend_today_usd",
 }
 
 --- Rank of a kind; unknown kinds sort after every known one (additive contract
@@ -205,6 +212,7 @@ function M.program_rows(doc, by_id)
         enabled = p.enabled
       end
       local last_run_at = nonempty(p.last_run_at)
+      local brief = (type(p.brief) == "table" and p.brief ~= vim.NIL) and p.brief or nil
       table.insert(out, {
         tag = nonempty(p.tag) or "(unnamed)",
         armed = armed,
@@ -218,6 +226,7 @@ function M.program_rows(doc, by_id)
         top = M.top_item(p.items, p.top_fingerprint),
         top_reason = nonempty(p.top_reason),
         coord = M.coord_of(p, by_id),
+        brief = brief,
       })
     end
   end
@@ -243,6 +252,114 @@ function M.top_item(items, top_fingerprint)
     end
   end
   return marked or first
+end
+
+M.URGENT_KINDS = { decision = true, blocker = true, error = true, stalled = true }
+M.ACTIVE_WORKER_STATES = { working = true, blocked = true, question = true, error = true }
+
+--- Actionable items for the Screen 1 "NEEDS YOU" section, respecting
+--- items.py's ranking (`prow.top` + `prow.top_reason`):
+---   - If `top` is an urgent kind (decision/blocker/error/stalled), show `top`
+---     plus up to 2 additional urgent items (total <= 3).
+---   - If `top` is a non-stale follow_up (or carries an explicit `top_reason`
+---     explaining why it outranks parked decisions), show ONLY `top` so parked
+---     decisions are never resurrected above the coordinator's pick.
+---   - If `top` is a passive declared_wait/info or stale follow_up with no
+---     `top_reason`, return {} so the footer carries the counts cleanly.
+--- @param prow table|nil
+--- @return table[]
+function M.needs_you_items(prow)
+  if type(prow) ~= "table" then
+    return {}
+  end
+  local items = list(prow.items)
+  if #items == 0 then
+    return {}
+  end
+  local top = prow.top
+  if not vim.tbl_contains(items, top) then
+    top = items[1]
+  end
+  if type(top) ~= "table" then
+    return {}
+  end
+  local top_kind = nonempty(top.kind) or ""
+  local has_reason = nonempty(prow.top_reason) ~= nil
+  if M.URGENT_KINDS[top_kind] then
+    local out = { top }
+    for _, it in ipairs(items) do
+      if #out >= 3 then
+        break
+      end
+      if type(it) == "table" and it ~= top and M.URGENT_KINDS[nonempty(it.kind) or ""] then
+        table.insert(out, it)
+      end
+    end
+    return out
+  end
+  if (top_kind == "follow_up" and top.stale ~= true) or has_reason then
+    return { top }
+  end
+  return {}
+end
+
+--- Live / stalled workers for one program on Screen 1.
+--- Includes:
+---   1. Tagged non-coordinator sessions currently in an active state
+---      (working / blocked / question / error) -- ALWAYS shown, never
+---      carrying an `end_kind` tag while running.
+---   2. Tagged non-coordinator idle sessions that are NOT in
+---      `brief.finished_session_ids` AND have a non-text `end_kind` in
+---      `brief.worker_end_kinds`.
+--- Active workers sort ahead of idle abnormal-ending workers; CLI order is
+--- preserved within each group.
+--- @param prow table|nil
+--- @param cli_rows table[]|nil
+--- @param tagged_ids string[]|nil
+--- @return table[]
+function M.live_workers(prow, cli_rows, tagged_ids)
+  if type(prow) ~= "table" then
+    return {}
+  end
+  local tagged = {}
+  for _, sid in ipairs(list(tagged_ids)) do
+    local s = nonempty(sid)
+    if s then
+      tagged[s] = true
+    end
+  end
+  local coord_id = type(prow.coord) == "table" and nonempty(prow.coord.goose_id)
+    and M.coord_row_id(prow.coord.goose_id) or nil
+  local brief = type(prow.brief) == "table" and prow.brief or {}
+  local finished = {}
+  for _, sid in ipairs(list(brief.finished_session_ids)) do
+    local s = nonempty(sid)
+    if s then
+      finished[s] = true
+    end
+  end
+  local end_kinds = type(brief.worker_end_kinds) == "table" and brief.worker_end_kinds or {}
+
+  local active, stalled = {}, {}
+  for _, r in ipairs(list(cli_rows)) do
+    if type(r) == "table" then
+      local sid = nonempty(r.id)
+      local pid = nonempty(r.pigeon_session_id)
+      if sid and sid ~= coord_id and (tagged[sid] or (pid and tagged[pid])) then
+        local st = nonempty(r.effective_state) or ""
+        if M.ACTIVE_WORKER_STATES[st] then
+          table.insert(active, { row = r, active = true, end_kind = nil })
+        elseif st == "idle" and not finished[sid] and not (pid and finished[pid]) then
+          local ek = nonempty(end_kinds[sid]) or (pid and nonempty(end_kinds[pid]))
+          if ek and ek ~= "text" then
+            table.insert(stalled, { row = r, active = false, end_kind = ek })
+          end
+        end
+      end
+    end
+  end
+  vim.list_extend(active, stalled)
+  return active
 end
 
 --- requested-id -> CLI root row, for the left-join.

@@ -373,4 +373,62 @@ do
   check(model.program_rows(d)[1].coord.state == "unresolved", "program_rows(doc) without by_id still works") -- old call shape
 end
 
+-- brief pass-through, needs_you_items ranking, and live_workers filtering.
+do
+  local prows = model.program_rows(doc)
+  check(type(prows[1].brief) == "table" and prows[1].brief.spend_today_usd == 1.25, "program_rows carries brief")
+  check(prows[2].brief == nil, "missing brief -> nil")
+
+  -- needs_you_items: urgent top -> top + additional urgent items (decision + blocker, not follow_up/info)
+  local ny1 = model.needs_you_items(prows[1])
+  check(#ny1 == 2 and ny1[1].kind == "decision" and ny1[2].kind == "blocker", "urgent top includes up to 3 urgent items")
+
+  -- needs_you_items: top_reason on a follow_up respects coordinator ranking and does NOT resurrect parked decisions
+  local parked_prow = {
+    top_reason = "decisions parked",
+    items = {
+      { fingerprint = "f1", kind = "follow_up", text = "Active follow-up", stale = false },
+      { fingerprint = "d1", kind = "decision", text = "Parked decision", stale = false },
+    },
+  }
+  parked_prow.top = parked_prow.items[1]
+  local ny_parked = model.needs_you_items(parked_prow)
+  check(#ny_parked == 1 and ny_parked[1].fingerprint == "f1", "follow_up top with top_reason does not resurrect parked decisions")
+
+  -- needs_you_items: passive declared_wait with no top_reason -> empty
+  local wait_prow = {
+    items = { { fingerprint = "w1", kind = "declared_wait", text = "Waiting", stale = false } },
+  }
+  wait_prow.top = wait_prow.items[1]
+  check(#model.needs_you_items(wait_prow) == 0, "passive declared_wait with no top_reason -> empty needs_you")
+
+  -- live_workers: working sessions always included (no end_kind); idle finished skipped; idle abnormal end_kind included
+  local lw_prow = {
+    tag = "alpha",
+    coord = { goose_id = "20990101_1" },
+    brief = {
+      finished_session_ids = { "gse_done" },
+      worker_end_kinds = {
+        ["goose:w_run"] = "tool_only",
+        ["goose:w_stuck"] = "tool_only",
+        ["goose:w_done"] = "tool_only",
+      },
+    },
+  }
+  local rows = {
+    { id = "goose:20990101_1", effective_state = "working", title = "coord" },
+    { id = "goose:w_stuck", effective_state = "idle", title = "Stuck worker" },
+    { id = "goose:w_run", effective_state = "working", title = "Running worker" },
+    { id = "goose:w_done", pigeon_session_id = "gse_done", effective_state = "idle", title = "Done worker" },
+    { id = "goose:w_ok", effective_state = "idle", title = "Normal idle worker" },
+  }
+  local tagged = { "goose:20990101_1", "goose:w_stuck", "goose:w_run", "goose:w_done", "goose:w_ok" }
+  local lw = model.live_workers(lw_prow, rows, tagged)
+  check(#lw == 2, "live_workers excludes coord, done, normal idle; got " .. #lw)
+  check(lw[1].row.id == "goose:w_run" and lw[1].active == true and lw[1].end_kind == nil,
+    "working worker sorts first with nil end_kind")
+  check(lw[2].row.id == "goose:w_stuck" and lw[2].active == false and lw[2].end_kind == "tool_only",
+    "idle unfinished abnormal worker included with end_kind")
+end
+
 print("LUA_TEST_OK " .. N)

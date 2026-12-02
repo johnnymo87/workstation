@@ -439,106 +439,29 @@ do
   check(gid == nil and type(err) == "table" and err.kind == "missing", "coordinator key absent -> kind='missing'")
 end
 
--- 19. EXPORT: transcript export for preview.
+-- 19. brief_warnings from items.sh are surfaced into snapshot warnings without failing fetch.
 do
-  check(source.EXPORT_TIMEOUT_MS == 3000, "EXPORT_TIMEOUT_MS is 3000")
-
-  -- 19a. Guard goose_id being a non-string or empty: cb({err="no session id"}) without spawning
+  local doc_with_warn = vim.json.encode({
+    version = 1,
+    brief_warnings = { "brief.goose_db: database is locked" },
+    programs = { { tag = "alpha", items = {} } },
+  })
   local calls = {}
-  local fake_sys = router({}, calls)
-  local n, res = 0, nil
-  source.export(fake_sys, nil, function(r) n = n + 1; res = r end)
-  vim.wait(500, function() return n > 0 end)
-  check(n == 1 and res ~= nil and res.err == "no session id", "nil goose_id -> err='no session id'")
-  check(#calls == 0, "no process spawned when goose_id is nil")
-
-  local n_empty, res_empty = 0, nil
-  source.export(fake_sys, "", function(r) n_empty = n_empty + 1; res_empty = r end)
-  vim.wait(500, function() return n_empty > 0 end)
-  check(n_empty == 1 and res_empty ~= nil and res_empty.err == "no session id", "empty goose_id -> err='no session id'")
-  check(#calls == 0, "no process spawned when goose_id is empty")
-
-  -- 19b. Happy path: argv is exactly { "goose", "session", "export", "--session-id", "20990101_1", "--format", "json" }
-  -- and JSON stdout with assistant message -> cb({ text = "..." })
-  local export_doc = vim.json.encode({
-    conversation = {
-      {
-        role = "assistant",
-        content = {
-          { type = "text", text = "Preview assistant text." },
-        },
-      },
-    },
-  })
-  calls = {}
-  fake_sys = router({ ["goose"] = { 0, export_doc, "" } }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 100 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export cb called once")
-  check(res ~= nil and res.text == "Preview assistant text." and res.err == nil, "export returns assistant text")
-  check(#calls == 1, "goose spawned once")
-  local expected_argv = { "goose", "session", "export", "--session-id", "20990101_1", "--format", "json" }
-  check(#calls[1] == #expected_argv, "argv length is 7")
-  for i, v in ipairs(expected_argv) do
-    check(calls[1][i] == v, "argv[" .. i .. "] == " .. v)
-  end
-
-  -- 19c. Unparseable stdout -> cb({ err = "unparseable export" })
-  calls = {}
-  fake_sys = router({ ["goose"] = { 0, "corrupted json {", "" } }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 100 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export unparseable cb called once")
-  check(res ~= nil and res.err == "unparseable export", "unparseable stdout -> err='unparseable export'")
-
-  -- 19d. Exit 1 with stderr "a\nboom\n" -> cb({ err = "boom" }) (last non-empty stderr line)
-  calls = {}
-  fake_sys = router({ ["goose"] = { 1, "", "a\nboom\n" } }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 100 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export exit 1 stderr cb called once")
-  check(res ~= nil and res.err == "boom", "exit 1 with stderr -> last non-empty line 'boom', got: " .. tostring(res and res.err))
-
-  -- 19e. Exit 1 with empty stderr -> cb({ err = "exit 1" })
-  calls = {}
-  fake_sys = router({ ["goose"] = { 1, "", "" } }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 100 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export exit 1 empty stderr cb called once")
-  check(res ~= nil and res.err == "exit 1", "exit 1 with empty stderr -> 'exit 1', got: " .. tostring(res and res.err))
-
-  -- 19f. Hang -> cb({ err = "timed out" })
-  calls = {}
-  fake_sys = router({ ["goose"] = "hang" }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 50 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export hang cb called once")
-  check(res ~= nil and res.err == "timed out", "hang -> err='timed out', got: " .. tostring(res and res.err))
-
-  -- 19g. Valid doc with no assistant text -> cb({ text = nil })
-  local no_asst_doc = vim.json.encode({
-    conversation = {
-      { role = "user", content = { { type = "text", text = "hello" } } },
-    },
-  })
-  calls = {}
-  fake_sys = router({ ["goose"] = { 0, no_asst_doc, "" } }, calls)
-  n, res = 0, nil
-  source.export(fake_sys, "20990101_1", function(r) n = n + 1; res = r end, { timeout_ms = 100 })
-  vim.wait(500, function() return n > 0 end)
-  vim.wait(150)
-  check(n == 1, "export no assistant text cb called once")
-  check(res ~= nil and res.err == nil and res.text == nil, "valid doc with no assistant text -> err=nil, text=nil")
+  local fake_sys = router({
+    ["/fake/items.sh"] = { 0, doc_with_warn, "" },
+    ["oc-tags"] = { 0, "", "" },
+  }, calls)
+  local got_snap, got_err
+  source.fetch({
+    system = fake_sys,
+    env = { STALLWATCH_ITEMS_CMD = "/fake/items.sh" },
+    list_fetch = function(_o, cb) cb({ rows = {}, warnings = "" }, nil) end,
+  }, function(s, e) got_snap, got_err = s, e end)
+  vim.wait(500, function() return got_snap ~= nil or got_err ~= nil end)
+  check(got_err == nil and got_snap ~= nil, "brief_warnings does not fail snapshot fetch")
+  check(#got_snap.warnings == 1 and got_snap.warnings[1] == "brief.goose_db: database is locked",
+    "brief_warnings surfaced in snap.warnings")
+  check(source.export == nil, "per-hover source.export is removed")
 end
 
 print("LUA_TEST_OK " .. N)

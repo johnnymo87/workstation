@@ -9,6 +9,34 @@
       "armed": true,
       "enabled": true,
       "last_tick_activity": "2026-01-01T11:48:00.000000+00:00",
+      "brief": {
+        "last_update": {
+          "text": "Synthetic coordinator update for alpha.",
+          "at": "2026-01-01T11:50:00+00:00"
+        },
+        "quiet_tick": null,
+        "open_alerts": {
+          "total": 1,
+          "novel": 1,
+          "known": 0,
+          "other": 0,
+          "top": [
+            {
+              "kind": "datadog",
+              "disposition": "novel",
+              "label": "dd:synthetic-monitor",
+              "events": 2,
+              "last_at": "2026-01-01T11:55:00+00:00"
+            }
+          ]
+        },
+        "completions": [
+          { "reason": "Synthetic task shipped", "at": "2026-01-01T10:00:00+00:00" }
+        ],
+        "finished_session_ids": ["ses_fixture_done"],
+        "worker_end_kinds": { "ses_fixture_t1": "tool_only" },
+        "spend_today_usd": 1.25
+      },
       "items": [
         {
           "program": "alpha",

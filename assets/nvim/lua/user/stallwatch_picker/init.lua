@@ -38,8 +38,6 @@ local source = require("user.stallwatch_picker.source")
 
 local M = {}
 
-M.PREVIEW_DEBOUNCE_MS = 150
-
 --- Fill the preview buffer and soft-wrap its window. Item text is prose
 --- (1-2 sentences), so an unwrapped preview cuts most of it off at the right
 --- edge. linebreak wraps at word boundaries; breakindent keeps a wrapped
@@ -58,19 +56,13 @@ local function now_ms()
   return os.time() * 1000
 end
 
-local function render_program_preview(state, preview)
-  local prow = preview.prow
-  local gid = preview.gid
+local function render_program_preview(state, preview_state, prow)
   local now = now_ms()
-  local cache_val = (gid and state.coord_cache) and state.coord_cache[gid] or nil
-  local lines = {}
-  for _, l in ipairs(spec.coord_block_lines(prow, now, cache_val)) do
-    table.insert(lines, l)
-  end
-  for _, l in ipairs(spec.program_preview_lines(prow)) do
-    table.insert(lines, l)
-  end
-  set_preview(preview.self.state, lines)
+  local tagged = type(prow) == "table" and prow.tag and state.snap and state.snap.tagged and state.snap.tagged[prow.tag] or nil
+  local rows = state.snap and state.snap.rows or nil
+  local workers = model.live_workers(prow, rows, tagged)
+  local lines = spec.program_brief_lines(prow, now, workers)
+  set_preview(preview_state, lines)
 end
 
 --- Show `latest_digest` in a scratch buffer.
@@ -211,49 +203,10 @@ function M.programs(state, select_tag)
       return spec.program_ids(type(entry) == "table" and entry.value or nil)
     end),
     previewer = previewers.new_buffer_previewer({
-      title = "Open items",
+      title = spec.PREVIEW_TITLE,
       define_preview = function(self, entry)
-        state.coord_cache = state.coord_cache or {}
-        state.coord_inflight = state.coord_inflight or {}
-
         local prow = entry and entry.value
-        local c = type(prow) == "table" and prow.coord or nil
-        local gid
-        if type(c) == "table" and c.state ~= "none" and c.state ~= "unsupported" then
-          gid = c.goose_id
-        end
-
-        state.preview = { self = self, prow = prow, gid = gid }
-        render_program_preview(state, state.preview)
-
-        if gid and state.coord_cache[gid] == nil and not state.coord_inflight[gid] then
-          local function fire()
-            if not (state.preview and state.preview.gid == gid
-              and state.preview.self and state.preview.self.state
-              and state.preview.self.state.bufnr
-              and vim.api.nvim_buf_is_valid(state.preview.self.state.bufnr)) then
-              return
-            end
-            if state.coord_inflight[gid] or state.coord_cache[gid] ~= nil then
-              return
-            end
-            state.coord_inflight[gid] = true
-            local export_timeout = state.opts and (state.opts.export_timeout_ms or (state.opts.source_opts and state.opts.source_opts.export_timeout_ms))
-            source.export(picker_system(state), gid, function(result)
-              state.coord_inflight[gid] = nil
-              state.coord_cache[gid] = result
-              if state.preview and state.preview.gid == gid
-                and state.preview.self and state.preview.self.state
-                and state.preview.self.state.bufnr
-                and vim.api.nvim_buf_is_valid(state.preview.self.state.bufnr) then
-                pcall(function()
-                  render_program_preview(state, state.preview)
-                end)
-              end
-            end, { timeout_ms = export_timeout })
-          end
-          vim.defer_fn(fire, M.PREVIEW_DEBOUNCE_MS)
-        end
+        render_program_preview(state, self.state, prow)
       end,
     }),
     attach_mappings = function(prompt_bufnr, map)
@@ -384,9 +337,6 @@ function M.open(opts)
       client = client,
       controller = controller,
       opts = opts,
-      coord_cache = {},
-      coord_inflight = {},
-      preview = nil,
     }
     M.programs(state, nil)
   end)
