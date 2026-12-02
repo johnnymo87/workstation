@@ -4213,6 +4213,7 @@
         ./hosts/gamebox/disko.nix
         ./hosts/gamebox/streaming.nix
         ./hosts/gamebox/em-ci.nix
+        ./hosts/gamebox/tc-fallback-proxy.nix
       ];
     };
 
