@@ -401,6 +401,10 @@ lib.mkIf isCloudbox {
     # isolated serve + honkd on a sessions.db copy; read-only to production.
     localPkgs.goose-upgrade-probe
 
+    # L1 upstream-sync.yml failure + dead-man watcher (bead workstation-6w7i.27.19):
+    # checks johnnymo87/goose upstream-sync.yml runs and wakes the goose coordinator via pigeon.
+    localPkgs.goose-sync-watch
+
     # LLM spend ledger CLI (bead workstation-4si2.1, quota-verdict).
     # Deployed to home.packages so dev (stall-watch, agent-wait, coordinators)
     # can run `llm-ledger quota-outlook`. It must NOT go in
@@ -1804,6 +1808,46 @@ lib.mkIf isCloudbox {
   systemd.user.timers.goose-host-reports-fetch = {
     Unit = {
       Description = "Periodically fetch goose host readiness reports";
+    };
+    Timer = {
+      OnCalendar = "hourly";
+      Persistent = true;
+      RandomizedDelaySec = "5min";
+    };
+    Install = {
+      WantedBy = [ "timers.target" ];
+    };
+  };
+
+  # Watch johnnymo87/goose upstream-sync.yml (L1) for failed runs or 3-day silence
+  # and wake the goose coordinator via pigeon (bead workstation-6w7i.27.19).
+  systemd.user.services.goose-sync-watch = {
+    Unit = {
+      Description = "Alert goose coordinator when upstream-sync.yml (L1) fails or goes quiet";
+      After = [ "network-online.target" ];
+      Wants = [ "network-online.target" ];
+    };
+    Service = {
+      Type = "oneshot";
+      StandardOutput = "journal";
+      StandardError = "journal";
+      Nice = 19;
+      IOSchedulingClass = "idle";
+      TimeoutStartSec = "2min";
+      ExecStart = "${pkgs.writeShellScript "goose-sync-watch-start" ''
+        set -u
+        if [ -r /run/secrets/github_api_token ]; then
+          export GH_TOKEN="$(< /run/secrets/github_api_token)"
+        fi
+        exec ${localPkgs.goose-sync-watch}/bin/goose-sync-watch \
+          --coordinator-cmd "${config.home.profileDirectory}/bin/coordinator"
+      ''}";
+    };
+  };
+
+  systemd.user.timers.goose-sync-watch = {
+    Unit = {
+      Description = "Hourly check for johnnymo87/goose upstream-sync.yml failures and staleness";
     };
     Timer = {
       OnCalendar = "hourly";

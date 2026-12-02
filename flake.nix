@@ -170,6 +170,7 @@
       goose-host-report = p.callPackage ./pkgs/goose-host-report {
         inherit goose-link;
       };
+      goose-sync-watch = p.callPackage ./pkgs/goose-sync-watch { };
       gws = p.callPackage ./pkgs/gws { };
       hm-deploy-gate-sh = p.callPackage ./pkgs/hm-deploy-gate-sh { };
       hm-deploy-canary-sh = p.callPackage ./pkgs/hm-deploy-canary-sh { };
@@ -3034,6 +3035,23 @@
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: goose-host-report suite did not pass with OK." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # workstation-6w7i.27.19: goose-sync-watch unit tests.
+      goose-sync-watch = devboxPkgs.runCommand "goose-sync-watch-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+      } ''
+        cd ${self}
+        python3 pkgs/goose-sync-watch/test_goose_sync_watch.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q 'Ran 24 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 24 goose-sync-watch tests." >&2
+          exit 1
+        }
+        grep -q 'OK' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: goose-sync-watch suite did not pass with OK." >&2
           exit 1
         }
         touch $out
