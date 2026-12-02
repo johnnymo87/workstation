@@ -739,6 +739,23 @@ test_container_recent_base_kept() {
     "$(grep -q 'keep 20000000.*container: idle.*< 360m' <<<"$out" && echo yes || echo no)"
 }
 
+test_container_pressure_shortens_window() {
+  echo "TEST: under pressure a container base idle 45m is reaped; at 50% it is kept"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000021 "45 minutes")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=50)"
+  check "45m base kept without pressure" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged the 6h window" "$(grep -q 'container: idle.*< 360m' <<<"$out" && echo yes || echo no)"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=90)"
+  check "45m base reaped under pressure" "$([ -d "$base" ] && echo no || echo yes)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000022 "10 minutes")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=90)"
+  check "10m base kept under pressure" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged the 30m window" "$(grep -q 'container: idle.*< 30m' <<<"$out" && echo yes || echo no)"
+}
+
 test_container_in_use_kept() {
   echo "TEST: container base in use by process is kept (/proc probe fixture)"
   local root croot base out pid execroot
@@ -908,6 +925,7 @@ test_proc_in_use_keeps_base_under_pressure
 test_proc_error_keeps_base_under_pressure
 test_container_idle_base_reaped
 test_container_recent_base_kept
+test_container_pressure_shortens_window
 test_container_in_use_kept
 test_container_fd_in_use_kept
 test_container_non_hex_cache_install_untouched

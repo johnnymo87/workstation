@@ -2823,10 +2823,12 @@ lib.mkMerge [
   # might be actively coding, review bases belong to finished or paused PR
   # reviews. If not merged, they sit indefinitely. Reaping them after 6 hours
   # of inactivity prevents unbounded accumulation regardless of disk usage.
-  # It bounds ACCUMULATION; it is not burst relief. A base under 6 h old is
-  # reclaimed by nothing but its PR's merge, at any disk level, and the
-  # pressure tier above does not scan this root. Whether pressure should
-  # shorten the window here is an open follow-up, not decided.
+  # UNDER PRESSURE (root used >= PRESSURE_PCT), the window shrinks to
+  # LGTM_IDLE_MIN (30 min), the rule the pressure tier already applies to the
+  # lgtm-pr-* bases of the old lgtm service, which these bases replace one for
+  # one. Without it the tier bounds accumulation but gives no burst relief:
+  # measured the hour food-truck/mono moved here (2026-12-02), 21 bases of
+  # 3.4 GB appeared in 45 minutes, one per new PR head, with the box at 82%.
   #
   # IDLE AGE AND GUARDS.
   # Idle age is judged by the newest mtime among `<base>/command.log`,
@@ -2890,6 +2892,12 @@ lib.mkMerge [
           fi
           ;;
       esac
+
+      # The container tier's window: 6 h, or the lgtm-pr-* window under pressure.
+      container_idle_min="$CONTAINER_IDLE_MIN"
+      if [ "$under_pressure" -eq 1 ] && [ "$LGTM_IDLE_MIN" -lt "$container_idle_min" ]; then
+        container_idle_min="$LGTM_IDLE_MIN"
+      fi
 
       # Staging prefix. NOT dot-prefixed: see the header. Must not collide with
       # a bazel md5 base name, which is 32 hex characters.
@@ -3280,8 +3288,8 @@ lib.mkMerge [
           [ "$idle_sec" -lt 0 ] && idle_sec=0
           idle_min=$((idle_sec / 60))
 
-          if [ "$idle_min" -lt "$CONTAINER_IDLE_MIN" ]; then
-            log "keep $name (container: idle ''${idle_min}m < ''${CONTAINER_IDLE_MIN}m)"
+          if [ "$idle_min" -lt "$container_idle_min" ]; then
+            log "keep $name (container: idle ''${idle_min}m < ''${container_idle_min}m)"
             continue
           fi
 
@@ -3392,7 +3400,7 @@ lib.mkMerge [
           idle_sec=$((now - newest_mtime))
           [ "$idle_sec" -lt 0 ] && idle_sec=0
           idle_min=$((idle_sec / 60))
-          if [ "$idle_min" -lt "$CONTAINER_IDLE_MIN" ]; then
+          if [ "$idle_min" -lt "$container_idle_min" ]; then
             log "keep $name (container: became active before action)"
             continue
           fi
