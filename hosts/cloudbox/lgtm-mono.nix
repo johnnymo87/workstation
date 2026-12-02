@@ -26,7 +26,7 @@ let
   serviceDir = "/home/dev/.local/state/lgtm-mono-service";
   scripts = "/home/dev/projects/lgtm/scripts/mono-service";
   toolPath = lib.makeBinPath [
-    pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.jq pkgs.nix pkgs.systemd pkgs.util-linux
+    pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.jq pkgs.nix pkgs.nodejs pkgs.systemd pkgs.util-linux
   ];
   alert = name: text: pkgs.writeShellScript "${name}-failure" ''
     set -u
@@ -42,7 +42,10 @@ in
     requires = [ "lgtm-mono-network.service" "docker.service" ];
     after = [ "lgtm-mono-network.service" "docker.service" "network-online.target" ];
     wants = [ "network-online.target" "lgtm-mono-token.service" ];
-    wantedBy = [ "multi-user.target" ];
+    # docker.service too: a docker restart stops this unit cleanly (Requires), which triggers
+    # neither Restart= nor OnFailure; being wanted by docker brings it back once docker (and,
+    # through the same edge, lgtm-mono-network) is up again.
+    wantedBy = [ "multi-user.target" "docker.service" ];
     onFailure = [ "lgtm-mono-failure.service" ];
     # A restart drains review turns for up to 40 minutes; a switch must not block on that or cut
     # reviews short. A changed unit takes effect at the deploy tool's next restart.
@@ -87,7 +90,7 @@ in
       Group = "dev";
       TimeoutStartSec = 60;
       ExecStart = alert "lgtm-mono"
-        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews in the repos it owns have stopped. journalctl -u lgtm-mono; rollback: drop the repo's cloudbox-mono key in lgtm.yml and deploy legacy.";
+        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews in the repos it owns have stopped. journalctl -u lgtm-mono. Rollback, in this order: sudo systemctl stop lgtm-mono; drop the repos' cloudbox-mono keys in ~/projects/lgtm lgtm.yml and deploy legacy (npx tsx src/deployMain.ts); then npx tsx src/monoServiceMain.ts owned --write.";
     };
   };
 
