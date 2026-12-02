@@ -23,9 +23,12 @@ import sys
 import tempfile
 import threading
 
-MAX_OUTPUT = 24_576
-HEAD_BYTES = 12_288
-TAIL_BYTES = 12_288
+# 50 KB inline cap (25 KB head + 25 KB tail, matching goose shell's 50 KB knee).
+# Widened from 24 KB after 48h telemetry showed 35.2% (25/71) spill re-read rate
+# at 24 KB (44% in 24-32 KB, 41% in 32-40 KB) vs 7.1% (1/14) at 50 KB.
+MAX_OUTPUT = 51_200
+HEAD_BYTES = 25_600
+TAIL_BYTES = 25_600
 MAX_SPILL_BYTES = 10 * 1024 * 1024
 DEFAULT_TIMEOUT = 300
 # Goose extension timeout is 600s (gen_goose_roles.py ro_extensions).

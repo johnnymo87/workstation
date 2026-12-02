@@ -555,15 +555,18 @@ class OutputTruncationSpillTests(unittest.TestCase):
         cls.ro_shell = mod
 
     def test_small_output_passthrough_no_spill(self):
-        out = "hello world\nline 2\n"
-        res = self.ro_shell._truncate_and_spill(out)
-        self.assertEqual(res, out)
+        for out in ("hello world\nline 2\n", "X" * 40_000, "Y" * self.ro_shell.MAX_OUTPUT):
+            res = self.ro_shell._truncate_and_spill(out)
+            self.assertEqual(res, out)
+        # Exactly MAX_OUTPUT + 1 must spill
+        over = "Z" * (self.ro_shell.MAX_OUTPUT + 1)
+        self.assertIn("Full output saved to ", self.ro_shell._truncate_and_spill(over))
 
     def test_large_output_head_tail_and_spill_file_matches_telemetry_regex(self):
         import re
         head_marker = "HEAD_START_MARKER\n"
         tail_marker = "\nTAIL_END_MARKER"
-        body = head_marker + ("M" * 40_000) + tail_marker
+        body = head_marker + ("M" * (self.ro_shell.MAX_OUTPUT + 10_000)) + tail_marker
         res = self.ro_shell._truncate_and_spill(body)
 
         self.assertIn(head_marker, res)
@@ -581,8 +584,8 @@ class OutputTruncationSpillTests(unittest.TestCase):
             self.assertEqual(fh.read(), body)
 
     def test_utf8_multibyte_boundary_safe(self):
-        # 4-byte emoji repeated so byte slice lands mid-codepoint
-        body = "\U0001f680" * 10_000  # 40,000 bytes
+        # 1-byte prefix shifts 4-byte emojis so HEAD_BYTES/TAIL_BYTES slices land mid-codepoint
+        body = "x" + ("\U0001f680" * ((self.ro_shell.MAX_OUTPUT // 4) + 2_500))
         res = self.ro_shell._truncate_and_spill(body)
         self.assertIn("Full output saved to ", res)
         self.assertNotIn("\ufffd", res)
@@ -593,7 +596,7 @@ class OutputTruncationSpillTests(unittest.TestCase):
         prev = self.ro_shell._SCRATCH_DIR
         self.ro_shell._SCRATCH_DIR = scratch
         try:
-            res = self.ro_shell._truncate_and_spill("A" * 40_000)
+            res = self.ro_shell._truncate_and_spill("A" * (self.ro_shell.MAX_OUTPUT + 10_000))
             m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
             self.assertIsNotNone(m)
             spill_path = m.group(1).rstrip(".,;:")
@@ -612,7 +615,7 @@ class OutputTruncationSpillTests(unittest.TestCase):
         prev = self.ro_shell._SCRATCH_DIR
         self.ro_shell._SCRATCH_DIR = scratch
         try:
-            res = self.ro_shell._truncate_and_spill("B" * 40_000)
+            res = self.ro_shell._truncate_and_spill("B" * (self.ro_shell.MAX_OUTPUT + 10_000))
             m = re.search(r"Full output saved to:?\s+(/[^\s\]\)'\"`]+)", res)
             self.assertIsNotNone(m)
             spill_path = m.group(1).rstrip(".,;:")
