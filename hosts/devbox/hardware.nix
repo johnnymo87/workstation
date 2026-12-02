@@ -27,12 +27,13 @@
   # Hetzner entries after them are never queried. (Deliberately no dhcpcd
   # change: restarting dhcpcd without `persistent` drops the address.)
   #
-  # One resolver per operator, Quad9 first. On 2026-12-02 Hetzner HEL1 was
-  # routing 1.1.1.1 (and Cloudflare-fronted api.anthropic.com) via a Moscow
-  # peer to Cloudflare's DME colo, and that path dropped everything for
-  # minutes at a time. With 1.1.1.1 first and 1.0.0.1 third, two of the three
-  # resolvers shared that one broken path, so every lookup paid glibc's 2 s
-  # timeout. 9.9.9.9 and 8.8.8.8 answered in ~1 ms during the same bursts.
+  # One resolver per operator, Quad9 first. On 2026-12-02 (~18:06-20:16Z)
+  # devbox's traffic to Cloudflare anycast (1.1.1.1, and Cloudflare-fronted
+  # api.anthropic.com) landed on Cloudflare's Moscow (DME) site, and that
+  # path dropped everything for 20-70 s at a time. With 1.1.1.1 first and
+  # 1.0.0.1 third, two of the three resolvers shared that one broken path,
+  # so lookups paid glibc's 2 s timeout before falling through to 9.9.9.9,
+  # which kept answering (as did pings to 8.8.8.8) throughout.
   # Keep three entries from three different operators so no single upstream
   # route can take out more than one. Bead workstation-dkts.
   networking.nameservers = [ "9.9.9.9" "8.8.8.8" "1.1.1.1" ];
