@@ -7,10 +7,25 @@
   services.em-ci-runners = {
     enable = true;
     namePrefix = "devbox";
-    # One /30 per container: host side .1/.5, container side .2/.6.
+    # One /30 per container: host side .1/.5/.9, container side .2/.6/.10.
     runners = {
       em-ci-1 = { n = 1; hostAddress = "10.233.71.1"; localAddress = "10.233.71.2"; };
       em-ci-2 = { n = 2; hostAddress = "10.233.71.5"; localAddress = "10.233.71.6"; };
+      # Control-only runner (eternal-machinery bead bq50q). ci.yml's tiny control
+      # jobs (Detect changes, Docs guard, CI Passed) ask for em-ci-control. em-ci-1/2
+      # also carry em-ci-light in overflow and spend it on 12-min Linters runs, so
+      # control jobs queued 15-25 min. This one is registered with em-ci-control
+      # ONLY, and em-ci-failover (em-ci-failover.nix) holds em-ci and em-ci-light
+      # off it in every mode. Docs guard is a full-history checkout plus python3
+      # (no devenv shell), hence the small cap.
+      em-ci-3 = {
+        n = 3;
+        hostAddress = "10.233.71.9";
+        localAddress = "10.233.71.10";
+        extraLabels = [ "em-ci-control" ];
+        cpus = 2;
+        memoryMax = "2G";
+      };
     };
     cpus = 4;
     memoryMax = "6G";

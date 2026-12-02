@@ -664,8 +664,8 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
-        grep -q '^ALL PASS (65 assertions)' "$TMPDIR/f.txt" || {
-          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (65 assertions)." >&2
+        grep -q '^ALL PASS (86 assertions)' "$TMPDIR/f.txt" || {
+          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (86 assertions)." >&2
           exit 1
         }
         touch $out
@@ -679,8 +679,8 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-monitor.sh 2>&1 | tee "$TMPDIR/m.txt"
-        grep -q '^ALL PASS (10 assertions)' "$TMPDIR/m.txt" || {
-          echo "GATE FAILURE: em-ci-monitor suite did not reach ALL PASS (10 assertions)." >&2
+        grep -q '^ALL PASS (17 assertions)' "$TMPDIR/m.txt" || {
+          echo "GATE FAILURE: em-ci-monitor suite did not reach ALL PASS (17 assertions)." >&2
           exit 1
         }
         touch $out

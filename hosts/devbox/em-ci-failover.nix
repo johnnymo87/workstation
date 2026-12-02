@@ -6,6 +6,13 @@
 { config, lib, pkgs, ... }:
 
 let
+  # Runners registered with em-ci-control alone (em-ci.nix): the reconciler keeps
+  # em-ci and em-ci-light off them in every mode. Derived, so adding one cannot
+  # be forgotten here.
+  runnerCfg = config.services.em-ci-runners;
+  controlOnly = lib.mapAttrsToList (_: r: "${runnerCfg.namePrefix}-em-ci-${toString r.n}")
+    (lib.filterAttrs (_: r: r.extraLabels == [ "em-ci-control" ]) runnerCfg.runners);
+
   failover = pkgs.writeShellApplication {
     name = "em-ci-failover";
     runtimeInputs = with pkgs; [ coreutils curl gawk jq ];
@@ -21,6 +28,7 @@ in
       EM_CI_REPO = "johnnymo87/eternal-machinery";
       EM_CI_PRIMARY_PREFIX = "gamebox-";
       EM_CI_FALLBACK_RUNNERS = "devbox-em-ci-1 devbox-em-ci-2";
+      EM_CI_CONTROL_ONLY_RUNNERS = lib.concatStringsSep " " controlOnly;  # devbox-em-ci-3: control label only, in every mode: never em-ci or em-ci-light (em-ci.nix)
       EM_CI_LABEL = "em-ci";
       EM_CI_LIGHT_LABEL = "em-ci-light";  # bq50q: overflow gives devbox this one only (ci.yml light jobs)
       EM_CI_CONTROL_LABEL = "em-ci-control";  # bq50q: added (never removed) on devbox's runners and online gamebox runners, every pass; ci.yml's tiny control jobs
@@ -33,7 +41,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = lib.getExe failover;
-      TimeoutStartSec = "16min";   # 1 GET + 4 em-ci/light writes + 2 devbox and N gamebox control writes (N <= 3), each up to 30 s x 3 attempts
+      TimeoutStartSec = "20min";   # 1 GET + 4 em-ci/light writes + 3 devbox and N gamebox control writes (N <= 3) + up to 2 strips on em-ci-3, each up to 30 s x 3 attempts
       DynamicUser = true;
       StateDirectory = "em-ci-failover";
       LoadCredential = [
