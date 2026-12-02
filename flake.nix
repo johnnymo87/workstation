@@ -3046,8 +3046,8 @@
       } ''
         cd ${self}
         python3 pkgs/goose-sync-watch/test_goose_sync_watch.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q 'Ran 22 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 22 goose-sync-watch tests." >&2
+        grep -q 'Ran 24 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 24 goose-sync-watch tests." >&2
           exit 1
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {

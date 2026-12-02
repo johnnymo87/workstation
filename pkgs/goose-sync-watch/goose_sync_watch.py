@@ -34,8 +34,24 @@ DEFAULT_KIND = "alert"
 MAX_ALERTED_IDS = 200
 
 FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
+# GitHub Actions reports a job that exceeds timeout-minutes as conclusion="cancelled".
+# With cancel-in-progress: false on upstream-sync.yml, a scheduled run is only cancelled
+# by a timeout or manual intervention, so treat cancelled scheduled runs as failures too.
+SCHEDULE_FAILURE_CONCLUSIONS = FAILURE_CONCLUSIONS | frozenset({"cancelled"})
 REHEARSAL_RE = re.compile(r"(?:^|[\s\[\(/])test-", re.IGNORECASE)
 COORD_TO_RE = re.compile(r"\bto=(gse_\S+)")
+
+
+def run_dedup_key(run: dict[str, Any]) -> str:
+    run_id = int(run["id"])
+    attempt = int(run.get("run_attempt") or 1)
+    return f"{run_id}:{attempt}"
+
+
+def is_failure_conclusion(conclusion: str | None, *, event: str | None = None) -> bool:
+    if event == "schedule":
+        return conclusion in SCHEDULE_FAILURE_CONCLUSIONS
+    return conclusion in FAILURE_CONCLUSIONS
 
 
 def parse_iso(ts: str) -> datetime.datetime:
@@ -59,10 +75,6 @@ def is_rehearsal_run(run: dict[str, Any]) -> bool:
     return False
 
 
-def is_failure_conclusion(conclusion: str | None) -> bool:
-    return conclusion in FAILURE_CONCLUSIONS
-
-
 def _run_ts(run: dict[str, Any], key: str = "created_at") -> datetime.datetime:
     raw = run.get(key) or run.get("created_at") or run.get("updated_at")
     if not raw:
@@ -70,30 +82,36 @@ def _run_ts(run: dict[str, Any], key: str = "created_at") -> datetime.datetime:
     return parse_iso(str(raw))
 
 
+def _visible_runs(runs: list[dict[str, Any]], now: datetime.datetime) -> list[dict[str, Any]]:
+    """Ignore runs created after `now` so --now replays don't leak future runs."""
+    return [r for r in runs if _run_ts(r, "created_at") <= now]
+
+
 def select_failed_runs(
     runs: list[dict[str, Any]],
     *,
     now: datetime.datetime,
-    alerted_ids: set[int],
+    alerted_keys: set[str],
     max_age_hours: float,
     include_dispatch: bool,
 ) -> list[dict[str, Any]]:
     """Return eligible unalerted failed runs, oldest-first."""
+    visible = _visible_runs(runs, now)
     latest_schedule_success_ts: datetime.datetime | None = None
-    for r in runs:
+    for r in visible:
         if (
             r.get("status") == "completed"
             and r.get("event") == "schedule"
             and r.get("conclusion") == "success"
             and not is_rehearsal_run(r)
         ):
-            ts = _run_ts(r, "created_at")
+            ts = _run_ts(r, "updated_at")
             if latest_schedule_success_ts is None or ts > latest_schedule_success_ts:
                 latest_schedule_success_ts = ts
 
     max_age_secs = max_age_hours * 3600.0
     selected: list[dict[str, Any]] = []
-    for r in runs:
+    for r in visible:
         if r.get("status") != "completed":
             continue
         if is_rehearsal_run(r):
@@ -106,28 +124,27 @@ def select_failed_runs(
         else:
             continue
 
-        if not is_failure_conclusion(r.get("conclusion")):
+        if not is_failure_conclusion(r.get("conclusion"), event=event):
             continue
 
-        run_id = int(r["id"])
-        if run_id in alerted_ids:
+        key = run_dedup_key(r)
+        if key in alerted_keys:
             continue
 
         updated_ts = _run_ts(r, "updated_at")
         if (now - updated_ts).total_seconds() > max_age_secs:
             continue
 
-        created_ts = _run_ts(r, "created_at")
         if (
             event == "schedule"
             and latest_schedule_success_ts is not None
-            and created_ts < latest_schedule_success_ts
+            and updated_ts < latest_schedule_success_ts
         ):
             continue
 
         selected.append(r)
 
-    selected.sort(key=lambda r: _run_ts(r, "created_at"))
+    selected.sort(key=lambda r: _run_ts(r, "updated_at"))
     return selected
 
 
@@ -146,16 +163,18 @@ def evaluate_deadman(
     Returns (status, alert_text_or_None, latest_schedule_success_or_None)
     where status is one of: "ok", "alert", "suppressed".
     """
+    visible = _visible_runs(runs, now)
     latest_success: dict[str, Any] | None = None
     latest_ts: datetime.datetime | None = None
-    for r in runs:
+    for r in visible:
         if (
             r.get("status") == "completed"
             and r.get("event") == "schedule"
             and r.get("conclusion") == "success"
             and not is_rehearsal_run(r)
         ):
-            ts = _run_ts(r, "created_at")
+            # Use updated_at so a successful re-run of an older run resets the dead-man clock.
+            ts = _run_ts(r, "updated_at")
             if latest_ts is None or ts > latest_ts:
                 latest_ts = ts
                 latest_success = r
@@ -179,7 +198,7 @@ def evaluate_replay_run(run: dict[str, Any]) -> tuple[str, Any]:
         return ("skip", f"run {run.get('id')} is not completed (status={status})")
     if is_rehearsal_run(run):
         return ("skip", f"run {run.get('id')} looks like a rehearsal (test-*)")
-    if is_failure_conclusion(run.get("conclusion")):
+    if is_failure_conclusion(run.get("conclusion"), event=run.get("event")):
         return ("alert", run)
     return ("ok", f"run {run.get('id')} did not fail (conclusion={run.get('conclusion')})")
 
@@ -212,14 +231,16 @@ def format_failure_alert(
 ) -> str:
     run_id = run["id"]
     run_num = run.get("run_number", "?")
+    attempt = int(run.get("run_attempt") or 1)
     event = run.get("event", "?")
     conclusion = run.get("conclusion", "?")
     created = run.get("created_at", "?")
     url = run.get("html_url") or f"https://github.com/{repo}/actions/runs/{run_id}"
 
+    attempt_tag = f" attempt={attempt}" if attempt > 1 else ""
     dispatch_tag = " [workflow_dispatch — verify not a rehearsal]" if event == "workflow_dispatch" else ""
     lines = [
-        f"[goose-sync-watch] L1 workflow failure: {repo} {workflow} run #{run_num} (id={run_id}){dispatch_tag}",
+        f"[goose-sync-watch] L1 workflow failure: {repo} {workflow} run #{run_num} (id={run_id}{attempt_tag}){dispatch_tag}",
         f"event={event} conclusion={conclusion} created_at={created}",
     ]
     job_summary = _summarize_failed_jobs(failed_jobs)
@@ -243,11 +264,11 @@ def format_deadman_alert(
         f"[goose-sync-watch] L1 dead-man: no successful scheduled run of {repo} {workflow} in > {days_label}",
     ]
     if latest_success is not None:
-        ts = _run_ts(latest_success, "created_at")
+        ts = _run_ts(latest_success, "updated_at")
         age_hours = (now - ts).total_seconds() / 3600.0
         lines.append(
             f"last scheduled success: run #{latest_success.get('run_number', '?')} "
-            f"(id={latest_success['id']}) at {latest_success.get('created_at')} ({age_hours:.1f}h ago)"
+            f"(id={latest_success['id']}) at {latest_success.get('updated_at') or latest_success.get('created_at')} ({age_hours:.1f}h ago)"
         )
     else:
         lines.append("last scheduled success: none in recent workflow runs")
@@ -335,9 +356,25 @@ def _gh_api_json(endpoint: str) -> dict[str, Any]:
     return json.loads(res.stdout)
 
 
-def fetch_workflow_runs(repo: str, workflow: str, per_page: int = 30) -> list[dict[str, Any]]:
-    data = _gh_api_json(f"repos/{repo}/actions/workflows/{workflow}/runs?per_page={per_page}")
-    return list(data.get("workflow_runs") or [])
+def fetch_workflow_runs(
+    repo: str,
+    workflow: str,
+    *,
+    per_page: int = 100,
+    include_dispatch: bool = False,
+) -> list[dict[str, Any]]:
+    # Filter by event=schedule so bursts of manual rehearsals cannot push scheduled runs
+    # out of the page window.
+    data = _gh_api_json(
+        f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&per_page={per_page}"
+    )
+    runs = list(data.get("workflow_runs") or [])
+    if include_dispatch:
+        ddata = _gh_api_json(
+            f"repos/{repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=30"
+        )
+        runs.extend(ddata.get("workflow_runs") or [])
+    return runs
 
 
 def fetch_single_run(repo: str, run_id: int) -> dict[str, Any]:
@@ -353,32 +390,55 @@ def fetch_run_jobs(repo: str, run_id: int) -> list[dict[str, Any]]:
         return []
 
 
+def _normalize_alerted_keys(raw: Any) -> list[str]:
+    keys: list[str] = []
+    for item in (raw or []):
+        if isinstance(item, int):
+            keys.append(f"{item}:1")
+        elif isinstance(item, str) and item.strip():
+            s = item.strip()
+            keys.append(s if ":" in s else f"{s}:1")
+    return keys
+
+
 def load_state(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return {"alerted_run_ids": [], "deadman_last_alert_at": None}
+        return {"alerted_run_keys": [], "deadman_last_alert_at": None}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("state is not a JSON object")
-        ids = [int(x) for x in (data.get("alerted_run_ids") or [])]
+        raw_keys = data.get("alerted_run_keys")
+        if raw_keys is None:
+            raw_keys = data.get("alerted_run_ids")
+        keys = _normalize_alerted_keys(raw_keys)
         deadman_at = data.get("deadman_last_alert_at")
         if deadman_at is not None and not isinstance(deadman_at, str):
             deadman_at = None
-        return {"alerted_run_ids": ids, "deadman_last_alert_at": deadman_at}
+        return {"alerted_run_keys": keys, "deadman_last_alert_at": deadman_at}
     except Exception as e:
         print(f"[goose-sync-watch] warning: unreadable state at {path} ({e}); starting fresh", file=sys.stderr)
-        return {"alerted_run_ids": [], "deadman_last_alert_at": None}
+        return {"alerted_run_keys": [], "deadman_last_alert_at": None}
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     trimmed = {
-        "alerted_run_ids": list(state.get("alerted_run_ids") or [])[-MAX_ALERTED_IDS:],
+        "alerted_run_keys": list(state.get("alerted_run_keys") or [])[-MAX_ALERTED_IDS:],
         "deadman_last_alert_at": state.get("deadman_last_alert_at"),
     }
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(trimmed, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+def touch_last_success(state_path: Path, now: datetime.datetime) -> None:
+    """Write a lane-deadman-watch-compatible ISO timestamp beside state.json on rc=0."""
+    stamp_path = state_path.parent / "last-success"
+    stamp_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = stamp_path.with_suffix(f".tmp.{os.getpid()}")
+    tmp.write_text(now.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n", encoding="utf-8")
+    os.replace(tmp, stamp_path)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -439,14 +499,14 @@ def main(argv: list[str] | None = None) -> int:
 
     state_path = Path(args.state_file)
     state = load_state(state_path)
-    alerted_ids = set(state["alerted_run_ids"])
+    alerted_keys = set(state["alerted_run_keys"])
     last_deadman_at = parse_iso(state["deadman_last_alert_at"]) if state["deadman_last_alert_at"] else None
 
-    runs = fetch_workflow_runs(args.repo, args.workflow)
+    runs = fetch_workflow_runs(args.repo, args.workflow, include_dispatch=args.include_dispatch)
     failed = select_failed_runs(
         runs,
         now=now,
-        alerted_ids=alerted_ids,
+        alerted_keys=alerted_keys,
         max_age_hours=args.max_age_hours,
         include_dispatch=args.include_dispatch,
     )
@@ -454,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     for run in failed:
         run_id = int(run["id"])
+        key = run_dedup_key(run)
         jobs = fetch_run_jobs(args.repo, run_id)
         payload = format_failure_alert(args.repo, args.workflow, run, failed_jobs=jobs)
         try:
@@ -463,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
             continue
         if not args.dry_run:
-            state["alerted_run_ids"].append(run_id)
+            state["alerted_run_keys"].append(key)
             save_state(state_path, state)
 
     dm_status, dm_text, _ = evaluate_deadman(
@@ -493,6 +554,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.dry_run:
                 state["deadman_last_alert_at"] = now.isoformat().replace("+00:00", "Z")
                 save_state(state_path, state)
+
+    if rc == 0 and not args.dry_run:
+        touch_last_success(state_path, now)
 
     return rc
 
