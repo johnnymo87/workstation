@@ -1,6 +1,6 @@
 ---
 name: formatting-slack-messages
-description: Formats, posts, attaches files to, and watches Slack messages via the Slack MCP (or Slack API). Use when composing or posting to a Slack channel, thread, or DM, reporting an update to people outside the session, attaching a file, image, chart, or CSV to Slack, or registering a reply watch after posting.
+description: Formats Slack mrkdwn, posts messages, uploads files via file_path, and registers reply watches through the Slack MCP (or Slack API). Use when composing or posting to a Slack channel, thread, or DM, reporting an update to people outside the session, attaching a file, image, chart, or CSV to Slack, or watching a posted thread for replies.
 ---
 
 # Formatting Slack Messages
@@ -80,27 +80,30 @@ On **cloudbox**, run `agent-wait add` from the posting session right after the p
 
 ```bash
 agent-wait add --slack https://<workspace>.slack.com/archives/C0123ABCD/p1731500000123456 \
-  --keep \
+  --keep --deadline +3d --deadline-wakes \
   --note "Apply the reviewer's choice of fix in ~/projects/repo (PR #42, bd:proj-123)."
 ```
 
 - **Pass the permalink of your own posted message** (including `?thread_ts=...` when replying in an existing thread) so a reply that lands before registration still fires. For a new top-level post, `<channel>/<ts>` (e.g. `C0123ABCD/1731500000.123456`) also works.
 - **Write `--note` for a reader with amnesia.** Include durable pointers (repo path, PR/ticket/beads id, and what to do when a reply arrives).
-- **Use `--keep`** so multi-turn back-and-forth stays watched; cancel with `agent-wait cancel <id>` once the thread is resolved, because a `--keep` watch never closes on its own.
+- **Use `--keep` with a deadline (`--deadline +3d --deadline-wakes`)** so multi-turn back-and-forth stays watched without leaking an open wait forever. Cancel with `agent-wait cancel <id>` once the thread is resolved; if the deadline wakes you and the thread is still active, extend or re-evaluate it.
 - **Quote the printed wait id (`w…`)** in your report to the human or coordinator.
 - **Session vs. coordinator ownership:**
   - Regular or worker session: omit `--program` — wakes route to the current session (falling back to its program coordinator if the session is gone). Do not pass `--program` from a worker to hand off a wait; tell the coordinator if they should own it.
   - Program coordinator posting for a program: add `--program <tag>`.
-- **Narrowing and DMs:** pass `--from U0123ABCD` when only one person's reply counts. In a DM or MPIM, replies often arrive as new top-level messages rather than in-thread, so also watch the conversation top level (`agent-wait add --slack D0123ABCD --from U0123ABCD --keep --since 5m --deadline +12h --deadline-wakes --note "..."`). See `scheduling-wakes` for full `agent-wait` options and batching behavior.
+- **Narrowing and DMs:** pass `--from U0123ABCD` when only one person's reply counts. In a DM or MPIM, replies often arrive as new top-level messages rather than in-thread, so also watch the conversation top level (`agent-wait add --slack D0123ABCD --from U0123ABCD --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."`). See `scheduling-wakes` for full `agent-wait` options and batching behavior.
 
 **Exceptions — do NOT register a watch when:**
 
 - The post is a pure FYI or status broadcast that does not expect a reply.
 - The post closes a thread (final confirmation or "done").
 - You are waiting only on the human (the Slack MCP posts as the human, so their own replies never fire a wait — end the turn stating what you need from them).
-- You already hold an active `--keep` watch on the same thread.
+- An active `--keep` watch already covers the same thread (yours or your program coordinator's — check `agent-wait list --all` if unsure).
 
-**Off cloudbox (`agent-wait` missing or exits `2`):** `agent-wait` runs only on cloudbox. On devbox, macOS, or if `agent-wait` exits `2`, **do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
+**When `agent-wait` cannot register a watch:**
+
+- **Off cloudbox (`agent-wait` missing or exits `2`):** `agent-wait` runs only on cloudbox. **Do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
+- **Any other non-zero exit (on cloudbox):** fix the invocation (e.g. permalink format or channel access); if it still fails, report the thread as **unwatched** rather than moving on silently.
 
 ## Attaching a file
 
@@ -115,4 +118,4 @@ Then call `slack_file_upload(channel_id="C0123ABCD", file_path="/tmp/opencode/sl
 
 ## After-send verification
 
-Do not trust `slack_conversations_history`, `slack_conversations_replies`, or `slack_conversations_search_messages` to verify formatting. They return a **lossy plain-text extraction** that strips `*`/`_`, apostrophes, arrows, and code fences, and HTML-escapes `<`/`>`. Missing `*` means bold worked, not that it failed. Only the Slack UI (or the human) can confirm formatting fidelity. See [REFERENCE.md](REFERENCE.md) for the full breakdown.
+Do not trust `slack_conversations_history`, `slack_conversations_replies`, or `slack_conversations_search_messages` to verify formatting. They return a **lossy plain-text extraction** that strips `*`/`_`, apostrophes, arrows, and code fences, and HTML-escapes `<`/`>`. Missing `*` means bold worked, not that it failed. Do not repost a plain-text "fix" based on read-API output — only the Slack UI (or the human) can confirm formatting fidelity. See [REFERENCE.md](REFERENCE.md) for the full breakdown.
