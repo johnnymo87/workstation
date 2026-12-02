@@ -9,7 +9,9 @@
 -- are the session switcher's, reused rather than copied so the two pickers
 -- cannot drift.
 
+local ss_model = require("user.session_switcher.model")
 local ss_spec = require("user.session_switcher.spec")
+local sw_model = require("user.stallwatch_picker.model")
 
 local M = {}
 
@@ -18,7 +20,9 @@ M.NOT_ARMED_MARK = "[log-only]"
 M.NOT_ENABLED_MARK = "[disabled]"
 M.WAKE_PENDING_MARK = "⏳"
 M.COORD_MARK = { live = "●", dir_missing = "✗", unresolved = "?", none = "○", unsupported = "○" }
-M.COORD_PREVIEW_MAX = 20
+M.PREVIEW_TITLE = "Program brief"
+M.BRIEF_UPDATE_MAX_LINES = 8
+M.BRIEF_WORKERS_MAX = 5
 
 local function oneline(s)
   if type(s) == "string" then
@@ -68,18 +72,14 @@ function M.counts_text(counts)
   return s
 end
 
---- Screen 1 row: `name · N open (k decision, m blocker) · checked 12m ago · ran 3h ago`,
+--- Screen 1 row: `name · N open (k decision, m blocker) · ran 3h ago`,
 --- plus a marker when the program is not armed (log-only), not enabled, or has a wake pending.
---- A missing last_tick_activity drops the "checked" part rather than lying.
 --- A missing last_run_at drops the "ran" part.
 function M.program_display(prow, now_ms)
   prow = type(prow) == "table" and prow or {}
   local mark = type(prow.coord) == "table" and M.COORD_MARK[prow.coord.state]
   local tag = nonempty(prow.tag) or "(unnamed)"
   local parts = { tag, M.counts_text(prow.counts) }
-  if type(prow.last_tick_ms) == "number" then
-    table.insert(parts, "checked " .. ss_spec.idle_age(prow.last_tick_ms, now_ms) .. " ago")
-  end
   if type(prow.last_run_ms) == "number" then
     table.insert(parts, "ran " .. ss_spec.idle_age(prow.last_run_ms, now_ms) .. " ago")
   end
@@ -297,60 +297,278 @@ function M.coord_absent_message(tag, state)
   return "stall-watch: no coordinator session bound for " .. t .. " (check its migration status)"
 end
 
-function M.last_assistant_text(doc)
-  local conv = type(doc) == "table" and doc.conversation
-  if type(conv) ~= "table" then return nil end
-  for i = #conv, 1, -1 do
-    local m = conv[i]
-    local meta = type(m) == "table" and type(m.metadata) == "table" and m.metadata or {}
-    if type(m) == "table" and m.role == "assistant" and meta.userVisible ~= false then
-      local parts = {}
-      for _, c in ipairs(type(m.content) == "table" and m.content or {}) do
-        if type(c) == "table" and c.type == "text" and type(c.text) == "string" and c.text:match("%S") then
-          table.insert(parts, c.text)
-        end
-      end
-      if #parts > 0 then return table.concat(parts, "\n") end
-    end
-  end
-  return nil
+local function tbl_list(v)
+  return (type(v) == "table" and vim.islist(v)) and v or {}
 end
 
---- @param cached nil | { text = string|nil } | { err = string }
-function M.coord_block_lines(prow, now_ms, cached)
-  cached = type(cached) == "table" and cached or nil
-  local c = type(prow) == "table" and prow.coord
-  if type(c) ~= "table" then return {} end
-  local rule = string.rep("─", 48)
-  if c.state == "none" or c.state == "unsupported" then
-    return { "── no coordinator session ──", rule }
+local function iso_age(iso_str, now_ms)
+  local ms = sw_model.iso_ms(iso_str)
+  if type(ms) ~= "number" or type(now_ms) ~= "number" then
+    return nil
   end
-  local head = "── coordinator goose:" .. tostring(c.goose_id)
+  return ss_spec.idle_age(ms, now_ms)
+end
+
+local function coord_unread_text(row)
+  if type(row) ~= "table" then
+    return nil
+  end
+  local badge = ss_model.unread_badge(row)
+  if badge == "" then
+    return "0 unread"
+  elseif badge == "·" then
+    return nil
+  elseif badge == "?" then
+    return "? unread"
+  end
+  local n = badge:match("^%((%d+)%)$")
+  return n and (n .. " unread") or nil
+end
+
+local function brief_status_line(prow, now_ms)
+  local parts = {}
+  local c = type(prow.coord) == "table" and prow.coord or {}
   if type(c.row) == "table" then
-    head = head .. " · " .. tostring(c.row.effective_state or "?")
-    if type(c.row.lastActivity) == "number" then
-      head = head .. " · " .. ss_spec.idle_age(c.row.lastActivity, now_ms) .. " ago"
+    table.insert(parts, nonempty(c.row.effective_state) or "?")
+    local u = coord_unread_text(c.row)
+    if u then
+      table.insert(parts, u)
     end
   elseif c.state == "unresolved" then
-    head = head .. " · state unknown"
+    table.insert(parts, "coord ?")
+  elseif c.state == "none" or c.state == "unsupported" then
+    table.insert(parts, "no coord")
   end
-  local lines = { head .. " ──" }
-  if cached == nil then
-    table.insert(lines, "(loading…)")
-  elseif cached.err ~= nil and cached.err ~= vim.NIL then
-    table.insert(lines, "(transcript unavailable: " .. tostring(cached.err) .. ")")
-  elseif type(cached.text) ~= "string" or not cached.text:match("%S") then
-    table.insert(lines, "(no assistant message yet)")
-  else
-    local text = (cached.text:gsub("\r", ""):gsub("%s+$", ""))
-    local n = 0
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
-      n = n + 1
-      if n > M.COORD_PREVIEW_MAX then table.insert(lines, "…"); break end
-      table.insert(lines, line)
+
+  if type(prow.last_run_ms) == "number" and type(now_ms) == "number" then
+    table.insert(parts, "ran " .. ss_spec.idle_age(prow.last_run_ms, now_ms) .. " ago")
+  end
+
+  local brief = type(prow.brief) == "table" and prow.brief or nil
+  if brief and type(brief.spend_today_usd) == "number" and brief.spend_today_usd > 0 then
+    table.insert(parts, string.format("~$%.2f today", brief.spend_today_usd))
+  end
+
+  local alerts = brief and type(brief.open_alerts) == "table" and brief.open_alerts or nil
+  local total_alerts = alerts and type(alerts.total) == "number" and alerts.total or 0
+  if total_alerts > 0 then
+    local novel = type(alerts.novel) == "number" and alerts.novel or 0
+    local word = total_alerts == 1 and "alert" or "alerts"
+    if novel > 0 then
+      table.insert(parts, string.format("⚠ %d %s (%d novel)", total_alerts, word, novel))
+    else
+      table.insert(parts, string.format("⚠ %d %s", total_alerts, word))
     end
   end
-  table.insert(lines, rule)
+
+  if #parts == 0 then
+    return nonempty(prow.tag) or "(unnamed)"
+  end
+  return table.concat(parts, " · ")
+end
+
+local function remaining_counts_text(all_items, shown_items)
+  local shown = {}
+  for _, it in ipairs(shown_items) do
+    shown[it] = true
+  end
+  local n = {}
+  local total = 0
+  for _, it in ipairs(all_items) do
+    if type(it) == "table" and not shown[it] then
+      total = total + 1
+      local k = nonempty(it.kind) or "unknown"
+      n[k] = (n[k] or 0) + 1
+    end
+  end
+  if total == 0 then
+    return nil
+  end
+  local parts = {}
+  for _, k in ipairs(sw_model.KIND_ORDER) do
+    if n[k] then
+      table.insert(parts, string.format("%d %s", n[k], k))
+      n[k] = nil
+    end
+  end
+  local rest = vim.tbl_keys(n)
+  table.sort(rest)
+  for _, k in ipairs(rest) do
+    table.insert(parts, string.format("%d %s", n[k], k))
+  end
+  return "+" .. table.concat(parts, ", ")
+end
+
+local function push_section(lines, block)
+  if #block == 0 then
+    return
+  end
+  if #lines > 0 then
+    table.insert(lines, "")
+  end
+  for _, l in ipairs(block) do
+    table.insert(lines, l)
+  end
+end
+
+--- Screen 1 previewer ("Program brief", Option A Triage Brief):
+---   1. Status strip: coord state · unread · ran <age> · ~$X.XX today · ⚠ alerts
+---   2. NEEDS YOU: actionable items respecting items.py's ranking + why:
+---   3. ALERTS FIRING: open alert episodes (novel first, up to 3)
+---   4. LIVE WORKERS: active workers + idle unfinished workers with abnormal end_kind
+---   5. LAST UPDATE: coordinator's last substantive message + dim quiet-tick line
+---   6. Footer: Shipped (24h) + remaining open item counts across all KIND_ORDER kinds
+--- Degrades gracefully when `prow.brief` is absent or partially populated.
+function M.program_brief_lines(prow, now_ms, live_workers)
+  prow = type(prow) == "table" and prow or {}
+  local brief = type(prow.brief) == "table" and prow.brief or nil
+  local all_items = tbl_list(prow.items)
+  local lines = { brief_status_line(prow, now_ms) }
+
+  -- 2. NEEDS YOU
+  local needs = sw_model.needs_you_items(prow)
+  if #needs > 0 then
+    local block = { #needs == 1 and "NEEDS YOU" or string.format("NEEDS YOU (%d)", #needs) }
+    for _, it in ipairs(needs) do
+      local age = iso_age(it.updated_at, now_ms)
+      local kind = nonempty(it.kind) or "?"
+      local prefix = age and string.format("• [%s %s] ", kind, age) or string.format("• [%s] ", kind)
+      local marks = M.item_marks(it)
+      push_text(block, prefix, it.text)
+      if marks ~= "" then
+        block[#block] = block[#block] .. " " .. marks
+      end
+      if it == prow.top then
+        local why = nonempty(prow.top_reason)
+        if why then
+          table.insert(block, "  why: " .. why)
+        end
+      end
+    end
+    push_section(lines, block)
+  end
+
+  -- 3. ALERTS FIRING
+  local alerts = brief and type(brief.open_alerts) == "table" and brief.open_alerts or nil
+  local total_alerts = alerts and type(alerts.total) == "number" and alerts.total or 0
+  if total_alerts > 0 then
+    local breakdown = {}
+    for _, key in ipairs({ "novel", "known", "other" }) do
+      local v = type(alerts[key]) == "number" and alerts[key] or 0
+      if v > 0 then
+        table.insert(breakdown, string.format("%d %s", v, key))
+      end
+    end
+    local hdr = #breakdown > 0
+      and string.format("ALERTS FIRING (%d open: %s)", total_alerts, table.concat(breakdown, ", "))
+      or string.format("ALERTS FIRING (%d open)", total_alerts)
+    local block = { hdr }
+    for _, a in ipairs(tbl_list(alerts.top)) do
+      if type(a) == "table" then
+        local age = iso_age(a.last_at, now_ms)
+        local disp = nonempty(a.disposition) or "other"
+        local label = nonempty(a.label) or "(alert)"
+        local ev = type(a.events) == "number" and a.events or 1
+        local lead = age and string.format("• [%s] %s: %s (%dx)", age, disp, label, ev)
+          or string.format("• %s: %s (%dx)", disp, label, ev)
+        table.insert(block, lead)
+      end
+    end
+    push_section(lines, block)
+  end
+
+  -- 4. LIVE WORKERS
+  local workers = tbl_list(live_workers)
+  if #workers > 0 then
+    local block = { string.format("LIVE WORKERS (%d)", #workers) }
+    local limit = math.min(#workers, M.BRIEF_WORKERS_MAX)
+    for i = 1, limit do
+      local w = workers[i]
+      local r = type(w) == "table" and type(w.row) == "table" and w.row or nil
+      if r then
+        local glyph = ss_spec.glyph_of(r)
+        local st = nonempty(r.effective_state) or "?"
+        local title = nonempty(r.title) or nonempty(r.id) or "(untitled)"
+        local line
+        if w.active then
+          line = string.format("%s %s · %s", glyph, st, title)
+        else
+          local age = (type(r.lastActivity) == "number" and type(now_ms) == "number")
+            and ss_spec.idle_age(r.lastActivity, now_ms) or nil
+          local ek = nonempty(w.end_kind)
+          local suffix = ek and (" [ended " .. ek .. "]") or ""
+          line = age and string.format("%s %s %s · %s%s", glyph, st, age, title, suffix)
+            or string.format("%s %s · %s%s", glyph, st, title, suffix)
+        end
+        table.insert(block, line)
+      end
+    end
+    if #workers > limit then
+      table.insert(block, string.format("  +%d more workers", #workers - limit))
+    end
+    push_section(lines, block)
+  end
+
+  -- 5. LAST UPDATE (+ quiet tick note)
+  if brief then
+    local lu = type(brief.last_update) == "table" and brief.last_update or nil
+    local qt = type(brief.quiet_tick) == "table" and brief.quiet_tick or nil
+    local lu_text = lu and type(lu.text) == "string" and lu.text:match("%S") and lu.text or nil
+    local qt_text = qt and nonempty(qt.text) or nil
+    if lu_text or qt_text then
+      local block = {}
+      if lu_text then
+        local age = iso_age(lu.at, now_ms)
+        table.insert(block, age and ("LAST UPDATE (" .. age .. " ago)") or "LAST UPDATE")
+        local cleaned = (lu_text:gsub("\r", ""):gsub("%s+$", ""))
+        local n = 0
+        for line in (cleaned .. "\n"):gmatch("([^\n]*)\n") do
+          n = n + 1
+          if n > M.BRIEF_UPDATE_MAX_LINES then
+            table.insert(block, "…")
+            break
+          end
+          table.insert(block, line)
+        end
+      end
+      if qt_text then
+        local qage = iso_age(qt.at, now_ms)
+        local qline = qage and string.format("quiet tick %s ago: %s", qage, qt_text)
+          or ("quiet tick: " .. qt_text)
+        table.insert(block, qline)
+      end
+      push_section(lines, block)
+    end
+  end
+
+  -- 6. FOOTER: Shipped (24h) + remaining item counts
+  local footer = {}
+  local comps = brief and tbl_list(brief.completions) or {}
+  if #comps > 0 then
+    local reasons = {}
+    for _, c in ipairs(comps) do
+      local r = type(c) == "table" and nonempty(c.reason) or nil
+      if r then
+        table.insert(reasons, r)
+      end
+    end
+    if #reasons > 0 then
+      table.insert(footer, "Shipped (24h): " .. table.concat(reasons, " · "))
+    end
+  end
+
+  local rem = remaining_counts_text(all_items, needs)
+  if #needs == 0 then
+    if rem then
+      table.insert(footer, "Nothing waiting on you · " .. rem)
+    else
+      table.insert(footer, "Nothing waiting on you")
+    end
+  elseif rem then
+    table.insert(footer, rem)
+  end
+  push_section(lines, footer)
+
   return lines
 end
 

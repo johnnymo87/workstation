@@ -56,8 +56,6 @@ package.preload["user.stallwatch_picker.source"] = function()
     ENV = source.ENV,
     DEFAULT_CMD = source.DEFAULT_CMD,
     REREAD_TIMEOUT_MS = source.REREAD_TIMEOUT_MS,
-    export = source.export,
-    EXPORT_TIMEOUT_MS = source.EXPORT_TIMEOUT_MS,
   }
 end
 
@@ -149,13 +147,15 @@ check(s1.defaults.previewer and s1.defaults.previewer.stub == "previewer", "prev
 check(s1.prompt_title == "Stall-watch programs  <C-o> coordinator [⚠ 1]", "partial failure shows ⚠ in the title")
 check(#notified == 1, "warnings notified once")
 
--- previewer writes the program's lines into the preview buffer.
+-- previewer writes the program's Triage Brief lines into the preview buffer.
 do
   local buf = vim.api.nvim_create_buf(false, true)
   s1.defaults.previewer.define_preview({ state = { bufnr = buf } }, { value = s1.defaults.finder.results[1] })
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  check(lines[1]:find("coordinator goose:20990101_1", 1, true) ~= nil and lines[4]:find("^%[decision%]") ~= nil,
-    "program previewer renders coordinator block above items")
+  local body = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  check(body:find("NEEDS YOU", 1, true) ~= nil and body:find("Pick option one", 1, true) ~= nil,
+    "program previewer renders Triage Brief NEEDS YOU block")
+  check(body:find("LAST UPDATE", 1, true) ~= nil and body:find("Synthetic coordinator update for alpha.", 1, true) ~= nil,
+    "program previewer renders Triage Brief LAST UPDATE block")
 end
 
 -- previewers soft-wrap long item text at word boundaries (both screens).
@@ -570,335 +570,93 @@ do
   vim.notify = orig_notify
 end
 
--- 10. Screen 1 async coordinator preview
+-- 10. Screen 1 synchronous Triage Brief preview (no per-hover export)
 do
-  local orig_debounce = init.PREVIEW_DEBOUNCE_MS
-  init.PREVIEW_DEBOUNCE_MS = 20
+  local spawns = {}
+  local fake_system = function(argv, _opts, _on_exit)
+    table.insert(spawns, argv)
+    return { kill = function() end }
+  end
 
-  local export_doc = {
-    conversation = {
-      {
-        role = "assistant",
-        content = {
-          { type = "text", text = "Coordinator assistant message for alpha" },
-        },
-      },
-    },
-  }
-  local export_json = vim.json.encode(export_doc)
-
+  local now_iso = os.date("!%Y-%m-%dT%H:%M:%S+00:00", os.time() - 300)
   local alpha_prog = {
     tag = "alpha",
+    last_run_ms = os.time() * 1000 - 120000,
     coord = {
       state = "live",
       goose_id = "20990101_1",
-      row = { effective_state = "idle", lastActivity = os.time() * 1000 - 60000 },
+      row = { effective_state = "idle", unread_state = "counted", unread = 3, lastActivity = os.time() * 1000 - 60000 },
     },
+    top_reason = "Needs a call.",
     items = {
-      { kind = "decision", text = "Fix the widget", status = "open", sessions = {} },
+      { fingerprint = "d1", kind = "decision", text = "Pick A or B", status = "new", stale = false, updated_at = now_iso, sessions = {} },
+    },
+    brief = {
+      last_update = { text = "Synthetic coordinator update for alpha.", at = now_iso },
+      quiet_tick = { text = "Nothing new in heartbeat.", at = now_iso },
+      open_alerts = {
+        total = 1,
+        novel = 1,
+        known = 0,
+        other = 0,
+        top = { { kind = "datadog", disposition = "novel", label = "dd:mon1", events = 2, last_at = now_iso } },
+      },
+      completions = { { reason = "PR #10 merged", at = now_iso } },
+      finished_session_ids = {},
+      worker_end_kinds = {},
+      spend_today_usd = 1.5,
     },
   }
+  alpha_prog.top = alpha_prog.items[1]
 
   local beta_prog = {
     tag = "beta",
     coord = { state = "none" },
-    items = {
-      { kind = "review", text = "Review the patch", status = "open", sessions = {} },
-    },
+    items = {},
+    brief = nil,
   }
 
-  local gamma_prog = {
-    tag = "gamma",
-    coord = {
-      state = "live",
-      goose_id = "20990101_3",
-      row = { effective_state = "working" },
-    },
-    items = {
-      { kind = "question", text = "Is this broken?", status = "open", sessions = {} },
-    },
-  }
-
-  local all_spawns = {}
-  local goose_spawns = {}
-  local pending_replies = {}
-  local fake_sys = function(argv, _o, on_exit)
-    table.insert(all_spawns, argv)
-    if argv[1] == "goose" then
-      local call = { argv = argv, on_exit = on_exit }
-      table.insert(goose_spawns, call)
-      local reply_fn = pending_replies[argv[5]]
-      if reply_fn then
-        reply_fn(on_exit)
-      else
-        vim.schedule(function()
-          on_exit({ code = 0, signal = 0, stdout = export_json, stderr = "" })
-        end)
-      end
-    end
-    return { pid = 1, kill = function() end }
-  end
-
-  local test_ctrl = { accept = function() end }
   local test_state = {
     snap = {
-      doc = {
-        programs = {
-          { tag = "alpha", coordinator = { goose_id = "20990101_1" } },
-          { tag = "beta", coordinator = { goose_id = nil } },
-          { tag = "gamma", coordinator = { goose_id = "20990101_3" } },
-        },
-      },
-      rows = {},
-      tagged = {},
+      doc = { latest_digest = nil, programs = {} },
+      tagged = { alpha = { "goose:w1" }, beta = {} },
+      rows = { { id = "goose:w1", effective_state = "working", title = "Active worker" } },
       warnings = {},
     },
-    prows = { alpha_prog, beta_prog, gamma_prog },
+    prows = { alpha_prog, beta_prog },
     by_id = {},
-    client = "client_fixture",
-    controller = test_ctrl,
-    opts = { system = fake_sys },
-    coord_cache = {},
-    coord_inflight = {},
-    preview = nil,
+    client = nil,
+    controller = nil,
+    opts = { system = fake_system },
   }
 
-  local picker1 = init.programs(test_state, nil)
-  local previewer = picker1.defaults.previewer
+  init.programs(test_state, nil)
+  local p1 = new_calls[#new_calls]
+  local previewer = p1.defaults.previewer
+  check(previewer.title == "Program brief", "Screen 1 previewer titled 'Program brief', got: " .. tostring(previewer.title))
 
-  -- 1. Select alpha (live): buffer immediately shows "(loading…)" above items.
-  -- After debounce + reply, exactly one goose spawn happened, buffer shows extracted text,
-  -- and item lines are still below.
   local buf1 = vim.api.nvim_create_buf(false, true)
   previewer.define_preview({ state = { bufnr = buf1 } }, { value = alpha_prog })
+  local body1 = table.concat(vim.api.nvim_buf_get_lines(buf1, 0, -1, false), "\n")
+  check(#spawns == 0, "hovering alpha spawns zero subprocesses (no goose export)")
+  check(body1:find("idle · 3 unread", 1, true) ~= nil, "status strip shows state and unread")
+  check(body1:find("~$1.50 today", 1, true) ~= nil, "status strip shows spend today")
+  check(body1:find("NEEDS YOU", 1, true) ~= nil, "shows NEEDS YOU section")
+  check(body1:find("ALERTS FIRING", 1, true) ~= nil, "shows ALERTS FIRING section")
+  check(body1:find("LIVE WORKERS %(1%)") ~= nil, "shows LIVE WORKERS section")
+  check(body1:find("Active worker", 1, true) ~= nil, "shows working worker title")
+  check(body1:find("LAST UPDATE", 1, true) ~= nil, "shows LAST UPDATE section")
+  check(body1:find("Synthetic coordinator update for alpha.", 1, true) ~= nil, "shows last_update body")
+  check(body1:find("quiet tick", 1, true) ~= nil, "shows quiet tick note")
+  check(body1:find("Shipped %(24h%): PR #10 merged") ~= nil, "shows 24h completions")
 
-  local lines_imm = vim.api.nvim_buf_get_lines(buf1, 0, -1, false)
-  check(#lines_imm >= 4, "alpha preview immediately has lines")
-  check(lines_imm[1]:find("coordinator goose:20990101_1", 1, true) ~= nil, "alpha preview header shows goose id")
-  check(lines_imm[2] == "(loading…)", "alpha preview line 2 is (loading…)")
-  check(lines_imm[4]:find("^%[decision%]") ~= nil, "alpha preview line 4 has decision item")
-  check(#goose_spawns == 0, "no goose spawn before debounce window")
-
-  vim.wait(500, function() return #goose_spawns == 1 end, 5)
-  check(#goose_spawns == 1, "exactly one goose spawn after debounce")
-  check(goose_spawns[1].argv[1] == "goose" and goose_spawns[1].argv[3] == "export" and goose_spawns[1].argv[5] == "20990101_1",
-    "goose export argv has correct session id")
-
-  vim.wait(500, function()
-    local l = vim.api.nvim_buf_get_lines(buf1, 0, -1, false)
-    return l[2] ~= "(loading…)"
-  end, 5)
-  local lines_done = vim.api.nvim_buf_get_lines(buf1, 0, -1, false)
-  check(lines_done[2] == "Coordinator assistant message for alpha", "alpha preview line 2 shows extracted text")
-  check(lines_done[4]:find("^%[decision%]") ~= nil, "alpha preview items still below")
-
-  -- 2. Debounce: select alpha, then beta, then alpha within debounce window -> exactly 1 export spawn for alpha.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local buf2_a = vim.api.nvim_create_buf(false, true)
-  local buf2_b = vim.api.nvim_create_buf(false, true)
-  local buf2_c = vim.api.nvim_create_buf(false, true)
-
-  previewer.define_preview({ state = { bufnr = buf2_a } }, { value = alpha_prog })
-  previewer.define_preview({ state = { bufnr = buf2_b } }, { value = beta_prog })
-  previewer.define_preview({ state = { bufnr = buf2_c } }, { value = alpha_prog })
-
-  vim.wait(500, function() return #goose_spawns > 0 end, 5)
-  vim.wait(80, function() return false end, 10) -- wait extra past debounce
-  check(#goose_spawns == 1, "debounce: exactly one export spawn for alpha")
-  check(goose_spawns[1].argv[5] == "20990101_1", "debounce: spawn was for alpha")
-  vim.wait(500, function()
-    local l = vim.api.nvim_buf_get_lines(buf2_c, 0, -1, false)
-    return l[2] ~= "(loading…)"
-  end, 5)
-  local lines_2c = vim.api.nvim_buf_get_lines(buf2_c, 0, -1, false)
-  check(lines_2c[2] == "Coordinator assistant message for alpha", "debounce: final buffer updated")
-
-  -- 2b. Debounce coalescing across different programs: select alpha, then gamma within debounce window
-  -- -> exactly 1 export spawn for gamma.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local buf2b_a = vim.api.nvim_create_buf(false, true)
-  local buf2b_g = vim.api.nvim_create_buf(false, true)
-
-  previewer.define_preview({ state = { bufnr = buf2b_a } }, { value = alpha_prog })
-  previewer.define_preview({ state = { bufnr = buf2b_g } }, { value = gamma_prog })
-
-  vim.wait(80, function() return false end, 10) -- wait past debounce
-  check(#goose_spawns == 1, "debounce coalescing: exactly one export spawn for alpha -> gamma")
-  check(goose_spawns[1].argv[5] == "20990101_3", "debounce coalescing: spawn was for gamma")
-
-  -- 2c. Debounce timer after picker close: telescope teardown sets self.state.bufnr = nil
-  -- (and deletes the buffers). fire() must not spawn goose session export.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local fake_close_self = { state = { bufnr = vim.api.nvim_create_buf(false, true) } }
-  previewer.define_preview(fake_close_self, { value = alpha_prog })
-  fake_close_self.state.bufnr = nil
-  vim.wait(80, function() return false end, 10)
-  check(#goose_spawns == 0, "debounce timer aborted on picker close: zero goose spawns")
-
-  -- Also verify deleted buffer before debounce elapses: zero goose spawns.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local buf_invalid = vim.api.nvim_create_buf(false, true)
-  local fake_invalid_self = { state = { bufnr = buf_invalid } }
-  previewer.define_preview(fake_invalid_self, { value = alpha_prog })
-  vim.api.nvim_buf_delete(buf_invalid, { force = true })
-  vim.wait(80, function() return false end, 10)
-  check(#goose_spawns == 0, "debounce timer aborted on invalid buffer: zero goose spawns")
-
-  -- 3. Dedupe + render-on-completion: select alpha (export hangs), wait past debounce (spawn #1),
-  -- move to beta, move back to alpha with a NEW scratch bufnr, wait past debounce again ->
-  -- still exactly one spawn; release the hang -> text lands in the NEW buffer.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local alpha_hung_exit
-  pending_replies["20990101_1"] = function(on_exit)
-    alpha_hung_exit = on_exit
-  end
-
-  local buf3_old = vim.api.nvim_create_buf(false, true)
-  local buf3_beta = vim.api.nvim_create_buf(false, true)
-  local buf3_new = vim.api.nvim_create_buf(false, true)
-
-  previewer.define_preview({ state = { bufnr = buf3_old } }, { value = alpha_prog })
-  vim.wait(500, function() return #goose_spawns == 1 end, 5)
-  check(#goose_spawns == 1, "alpha export spawned while hanging")
-  check(alpha_hung_exit ~= nil, "alpha reply callback captured")
-
-  previewer.define_preview({ state = { bufnr = buf3_beta } }, { value = beta_prog })
-  previewer.define_preview({ state = { bufnr = buf3_new } }, { value = alpha_prog })
-
-  vim.wait(80, function() return false end, 10) -- wait past debounce again
-  check(#goose_spawns == 1, "still exactly one spawn while alpha in flight")
-
-  -- Release hang
-  local rel_exit = alpha_hung_exit
-  alpha_hung_exit = nil
-  pending_replies["20990101_1"] = nil
-  vim.schedule(function()
-    rel_exit({ code = 0, signal = 0, stdout = export_json, stderr = "" })
-  end)
-
-  vim.wait(500, function()
-    local l = vim.api.nvim_buf_get_lines(buf3_new, 0, -1, false)
-    return l[2] ~= "(loading…)"
-  end, 5)
-  local lines_3new = vim.api.nvim_buf_get_lines(buf3_new, 0, -1, false)
-  check(lines_3new[2] == "Coordinator assistant message for alpha", "text landed in the NEW buffer")
-
-  local lines_3old = vim.api.nvim_buf_get_lines(buf3_old, 0, -1, false)
-  check(lines_3old[2] == "(loading…)", "old buffer was not overwritten")
-
-  -- 4. Moving away before completion: alpha export hangs, move to beta (beta buffer), release ->
-  -- result cached (later selecting alpha renders text immediately with no new spawn), and beta
-  -- buffer is not overwritten with alpha's text.
-  test_state.coord_cache = {}
-  test_state.coord_inflight = {}
-  test_state.preview = nil
-  goose_spawns = {}
-
-  local alpha4_exit
-  pending_replies["20990101_1"] = function(on_exit)
-    alpha4_exit = on_exit
-  end
-
-  local buf4_alpha = vim.api.nvim_create_buf(false, true)
-  local buf4_beta = vim.api.nvim_create_buf(false, true)
-
-  previewer.define_preview({ state = { bufnr = buf4_alpha } }, { value = alpha_prog })
-  vim.wait(500, function() return #goose_spawns == 1 end, 5)
-  check(#goose_spawns == 1, "alpha export spawned")
-
-  previewer.define_preview({ state = { bufnr = buf4_beta } }, { value = beta_prog })
-
-  -- Release
-  local r4 = alpha4_exit
-  alpha4_exit = nil
-  pending_replies["20990101_1"] = nil
-  vim.schedule(function()
-    r4({ code = 0, signal = 0, stdout = export_json, stderr = "" })
-  end)
-
-  vim.wait(500, function() return test_state.coord_cache["20990101_1"] ~= nil end, 5)
-  check(test_state.coord_cache["20990101_1"] ~= nil, "alpha result cached despite moving away")
-
-  -- Beta buffer is not overwritten with alpha's text
-  local lines_4b = vim.api.nvim_buf_get_lines(buf4_beta, 0, -1, false)
-  check(lines_4b[1]:find("no coordinator session", 1, true) ~= nil, "beta buffer preserved header")
-  check(lines_4b[3]:find("^%[review%]") ~= nil, "beta buffer preserved items")
-
-  -- Later selecting alpha renders immediately with no new spawn
-  local spawns_before_4 = #goose_spawns
-  local buf4_alpha_later = vim.api.nvim_create_buf(false, true)
-  previewer.define_preview({ state = { bufnr = buf4_alpha_later } }, { value = alpha_prog })
-  local lines_4later = vim.api.nvim_buf_get_lines(buf4_alpha_later, 0, -1, false)
-  check(lines_4later[2] == "Coordinator assistant message for alpha", "later select renders cached text immediately")
-  check(#goose_spawns == spawns_before_4, "no new spawn when cached")
-
-  -- 5. Cache across <C-b>: after alpha's text is cached, call M.programs(state, "alpha") again
-  -- (fresh previewer) and preview alpha -> no new spawn, text shown immediately.
-  local picker2 = init.programs(test_state, "alpha")
-  local previewer2 = picker2.defaults.previewer
-  local spawns_before_5 = #goose_spawns
-  local buf5 = vim.api.nvim_create_buf(false, true)
-  previewer2.define_preview({ state = { bufnr = buf5 } }, { value = alpha_prog })
-  check(#goose_spawns == spawns_before_5, "cache across <C-b>: no new spawn")
-  local lines_5 = vim.api.nvim_buf_get_lines(buf5, 0, -1, false)
-  check(lines_5[2] == "Coordinator assistant message for alpha", "cache across <C-b>: text shown immediately")
-
-  -- 6. A none program never spawns an export (even after waiting past debounce).
-  local buf6 = vim.api.nvim_create_buf(false, true)
-  local spawns_before_6 = #goose_spawns
-  previewer.define_preview({ state = { bufnr = buf6 } }, { value = beta_prog })
-  vim.wait(80, function() return false end, 10)
-  check(#goose_spawns == spawns_before_6, "none program never spawns an export")
-  local lines_6 = vim.api.nvim_buf_get_lines(buf6, 0, -1, false)
-  check(lines_6[1]:find("no coordinator session", 1, true) ~= nil, "none shows no coordinator session")
-
-  -- 7. Export failure (exit 1, stderr "boom") shows "(transcript unavailable: boom)" and item lines are still present.
-  pending_replies["20990101_3"] = function(on_exit)
-    vim.schedule(function()
-      on_exit({ code = 1, signal = 0, stdout = "", stderr = "boom\n" })
-    end)
-  end
-  local buf7 = vim.api.nvim_create_buf(false, true)
-  previewer.define_preview({ state = { bufnr = buf7 } }, { value = gamma_prog })
-  local lines_7imm = vim.api.nvim_buf_get_lines(buf7, 0, -1, false)
-  check(lines_7imm[2] == "(loading…)", "gamma preview immediately loading")
-
-  vim.wait(500, function()
-    local l = vim.api.nvim_buf_get_lines(buf7, 0, -1, false)
-    return l[2] ~= "(loading…)"
-  end, 5)
-  local lines_7done = vim.api.nvim_buf_get_lines(buf7, 0, -1, false)
-  check(lines_7done[2] == "(transcript unavailable: boom)", "failure shows (transcript unavailable: boom)")
-  check(lines_7done[4]:find("^%[question%]") ~= nil, "gamma items still present below")
-  check(test_state.coord_cache["20990101_3"] ~= nil and test_state.coord_cache["20990101_3"].err == "boom",
-    "error is cached")
-
-  -- 8. No spawn of wake.sh anywhere.
-  for _, argv in ipairs(all_spawns) do
-    check(not tostring(argv[1]):match("wake%.sh$"), "no spawn of wake.sh anywhere in preview tests")
-  end
-
-  init.PREVIEW_DEBOUNCE_MS = orig_debounce
+  -- Missing brief degrades cleanly without error or spawns.
+  local buf2 = vim.api.nvim_create_buf(false, true)
+  previewer.define_preview({ state = { bufnr = buf2 } }, { value = beta_prog })
+  local body2 = table.concat(vim.api.nvim_buf_get_lines(buf2, 0, -1, false), "\n")
+  check(#spawns == 0, "hovering beta spawns zero subprocesses")
+  check(body2:find("no coord", 1, true) ~= nil, "beta without brief shows status strip")
+  check(body2:find("Nothing waiting on you", 1, true) ~= nil, "beta with no items shows Nothing waiting on you")
 end
 
 -- ID SEARCH (workstation-klqw): typing a coordinator's id on Screen 1 finds its
