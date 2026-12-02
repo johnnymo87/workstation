@@ -46,6 +46,10 @@ set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmpdir="$(mktemp -d)"
 
+# Isolate BAZEL_REAP_CONTAINER_BASE by default so tests never touch the live
+# host root ($HOME/.local/state/lgtm/mono/bazel).
+export BAZEL_REAP_CONTAINER_BASE="$tmpdir/no-container-base"
+
 pids=()
 cleanup() {
   for p in "${pids[@]:-}"; do
@@ -152,10 +156,26 @@ PYEOF
 
 run_reaper() {
   local root="$1"; shift
-  # PATH_CLAIMS_DIR: never the real ~/.local/state/path-claims; a test that
-  # wants claims passes its own (later assignments win in env).
+  # PATH_CLAIMS_DIR / BAZEL_REAP_CONTAINER_BASE: never the real host paths;
+  # a test that wants them passes its own (later assignments win in env).
   env BAZEL_REAP_BASE="$root" BAZEL_REAP_USED_PCT="${BAZEL_REAP_USED_PCT-0}" \
+    BAZEL_REAP_CONTAINER_BASE="${BAZEL_REAP_CONTAINER_BASE:-$tmpdir/no-container-base}" \
     PATH_CLAIMS_DIR="$tmpdir/no-path-claims" "$@" "$script" 2>&1
+}
+
+new_container_root() {
+  local r
+  r="$(mktemp -d "$tmpdir/croot.XXXXXX")"
+  printf '%s' "$r"
+}
+
+make_container_base() {
+  local root="$1" name="$2" age="$3"
+  local base
+  base="$(make_base "$root" "$name" "/workspace/not/used")"
+  echo "log" > "$base/command.log"
+  touch -d "$age ago" "$base/command.log" "$base/server" "$base/DO_NOT_BUILD_HERE"
+  printf '%s' "$base"
 }
 
 # ---------------------------------------------------------------------------
@@ -690,6 +710,185 @@ test_script_is_directly_executable() {
 }
 
 # ---------------------------------------------------------------------------
+# Container root tier ($BAZEL_REAP_CONTAINER_BASE).
+# ---------------------------------------------------------------------------
+
+test_container_idle_base_reaped() {
+  echo "TEST: container base idle > 6h is reaped"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000001 "7 hours")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  check "container base reaped" "$([ ! -d "$base" ] && echo yes || echo no)"
+  check "no residue anywhere under container root" \
+    "$([ -z "$(find "$croot" -name 'tclIndex' 2>/dev/null)" ] && echo yes || echo no)"
+  check "reports container reap" \
+    "$(grep -q 'reaped 20000000.*container: idle 7h' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_recent_base_kept() {
+  echo "TEST: container base idle 1h (< 6h) is kept"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000002 "1 hour")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  check "recent container base survives" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged keep with idle reason" \
+    "$(grep -q 'keep 20000000.*container: idle.*< 360m' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_pressure_shortens_window() {
+  echo "TEST: under pressure a container base idle 45m is reaped; at 50% it is kept"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000021 "45 minutes")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=50)"
+  check "45m base kept without pressure" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged the 6h window" "$(grep -q 'container: idle.*< 360m' <<<"$out" && echo yes || echo no)"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=90)"
+  check "45m base reaped under pressure" "$([ -d "$base" ] && echo no || echo yes)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000022 "10 minutes")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_USED_PCT=90)"
+  check "10m base kept under pressure" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged the 30m window" "$(grep -q 'container: idle.*< 30m' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_in_use_kept() {
+  echo "TEST: container base in use by process is kept (/proc probe fixture)"
+  local root croot base out pid execroot
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000003 "7 hours")"
+
+  execroot="$base/execroot/mono"
+  mkdir -p "$execroot"
+  ( cd "$execroot" && sleep 300 ) &
+  pid=$!
+  pids+=("$pid")
+
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  check "in-use container base survives" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged in use by live process" \
+    "$(grep -q 'keep 20000000.*container: in use by a live process' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_fd_in_use_kept() {
+  echo "TEST: container base held only by an open fd is kept (the live JVM signal)"
+  local root croot base out pid
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000013 "7 hours")"
+
+  # The file must exist before the age is set: creating it would bump server/'s mtime.
+  : >"$base/server/jvm.out"
+  touch -d "7 hours ago" "$base/server"
+  ( exec 3>>"$base/server/jvm.out"; cd / && sleep 300 ) &
+  pid=$!
+  pids+=("$pid")
+
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  check "in-use container base survives" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged in use by live process" \
+    "$(grep -q 'keep 20000000.*container: in use by a live process' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_non_hex_cache_install_untouched() {
+  echo "TEST: container root ignores non-hex, cache/ and install/"
+  local root croot out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  mkdir -p "$croot/cache" "$croot/install" "$croot/not-32-hex" \
+    "$croot/1234567890abcdef" "$croot/2000000000000000000000000000000G" \
+    "$croot/200000000000000000000000000000041"
+  touch -d "7 hours ago" "$croot/cache" "$croot/install" "$croot/not-32-hex" \
+    "$croot/1234567890abcdef" "$croot/2000000000000000000000000000000G" \
+    "$croot/200000000000000000000000000000041"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  check "cache/ untouched" "$([ -d "$croot/cache" ] && echo yes || echo no)"
+  check "install/ untouched" "$([ -d "$croot/install" ] && echo yes || echo no)"
+  check "not-32-hex untouched" "$([ -d "$croot/not-32-hex" ] && echo yes || echo no)"
+  check "short hex untouched" "$([ -d "$croot/1234567890abcdef" ] && echo yes || echo no)"
+  check "non-hex char untouched" "$([ -d "$croot/2000000000000000000000000000000G" ] && echo yes || echo no)"
+  check "long hex untouched" "$([ -d "$croot/200000000000000000000000000000041" ] && echo yes || echo no)"
+}
+
+test_container_dry_run_deletes_nothing() {
+  echo "TEST: container dry run deletes nothing"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000005 "7 hours")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_DRY_RUN=1)"
+  check "container base still present after rehearsal" "$([ -d "$base" ] && echo yes || echo no)"
+  check "says 'would reap' container base" \
+    "$(grep -q 'would reap 20000000.*container: idle' <<<"$out" && echo yes || echo no)"
+  check "does not claim to have reaped" \
+    "$(! grep -q '^\[bazel-reap\] reaped' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_missing_root_is_fine() {
+  echo "TEST: absent container base dir is a clean no-op"
+  local root out rc
+  root="$(new_root)"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$tmpdir/nonexistent-container-root")"
+  rc=$?
+  check "exits 0 with missing container root" "$([ "$rc" = 0 ] && echo yes || echo no)"
+}
+
+test_container_shares_budget_with_other_tiers() {
+  echo "TEST: container pass shares MAX_PER_PASS budget with existing tiers"
+  local root croot base_orphan base_c1 base_c2 out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base_orphan="$(make_base "$root" 00000000000000000000000000000001 "$root/gone")"
+  base_c1="$(make_container_base "$croot" 20000000000000000000000000000001 "8 hours")"
+  base_c2="$(make_container_base "$croot" 20000000000000000000000000000002 "7 hours")"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot" BAZEL_REAP_MAX=2)"
+  check "orphan reaped" "$([ ! -d "$base_orphan" ] && echo yes || echo no)"
+  check "older container base reaped" "$([ ! -d "$base_c1" ] && echo yes || echo no)"
+  check "newer container base survives" "$([ -d "$base_c2" ] && echo yes || echo no)"
+  check "says rate limit reached for container candidate" \
+    "$(grep -q 'rate limit reached (2 this pass); 20000000000000000000000000000002 waits' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_resumes_staged_leftover() {
+  echo "TEST: staged _reaping- leftover in container root is purged"
+  local root croot staged out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  staged="$croot/_reaping-99999999999999999999999999999999.4242"
+  mkdir -p "$staged/external/lib"
+  echo payload > "$staged/external/lib/thing"
+  chmod a-w "$staged/external/lib"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  check "staged container leftover is purged" "$([ ! -e "$staged" ] && echo yes || echo no)"
+  check "reports purged staged leftover" \
+    "$(grep -q 'purged staged leftover _reaping-99999999.*(container)' <<<"$out" && echo yes || echo no)"
+}
+
+test_container_missing_timestamps_kept() {
+  echo "TEST: container base with no timestamp files is kept"
+  local root croot base out
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$croot/20000000000000000000000000000006"
+  mkdir -p "$base/sub"
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  check "base with no timestamp files survives" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged no timestamp files" \
+    "$(grep -q 'keep 20000000.*container: no timestamp files' <<<"$out" && echo yes || echo no)"
+}
+
+# ---------------------------------------------------------------------------
 
 echo "=== bazel-reap regression tests ==="
 test_script_is_directly_executable
@@ -724,6 +923,17 @@ test_goose_session_stale_in_workspace_allows_reap_under_pressure
 test_goose_db_unreadable_keeps_base_under_pressure
 test_proc_in_use_keeps_base_under_pressure
 test_proc_error_keeps_base_under_pressure
+test_container_idle_base_reaped
+test_container_recent_base_kept
+test_container_pressure_shortens_window
+test_container_in_use_kept
+test_container_fd_in_use_kept
+test_container_non_hex_cache_install_untouched
+test_container_dry_run_deletes_nothing
+test_container_missing_root_is_fine
+test_container_shares_budget_with_other_tiers
+test_container_resumes_staged_leftover
+test_container_missing_timestamps_kept
 
 echo
 echo "=== $pass_count passed, $fail_count failed ==="
