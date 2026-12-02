@@ -1,0 +1,123 @@
+# lgtm-mono: the mono version of lgtm's review service (food-truck/mono wonder/ai/lgtm), run in a
+# container on the lgtm-mono network, repo by repo in place of lgtm-run (P2c-lgtm, bead
+# lgtm-oqw2.20 in johnnymo87/lgtm; its docs/plans/2026-12-02-p2c-lgtm-cutover.md).
+#
+# This file holds only what must be NixOS: the unit's place in the boot order and its lifecycle.
+# What the container gets (image, mounts, owned repos, env) is decided by
+# ~/projects/lgtm/scripts/mono-service/run.sh, and the image by that repo's
+# `src/monoServiceMain.ts deploy`, so a deploy needs no switch.
+#
+#   - Requires + After lgtm-mono-network.service: after a reboot its firewall rules (no host
+#     services, no metadata, no IPv6) are empty until that unit runs, and the container runs
+#     PR-head code next to the reviewer PATs. No docker restart policy for the same reason:
+#     dockerd would start such a container before the rules exist. Restarts are systemd's.
+#   - ConditionPathExists on owned-repos.json: the unit does nothing until the deploy tool has
+#     armed it, so this switch starts nothing.
+#   - Stop drains: the service stops taking PRs on SIGTERM and waits up to 30 min for running
+#     review turns, so `docker stop` gets the container's 40-min stop timeout. Stopping the
+#     `docker run` client alone would leave the container running, hence ExecStop, and the
+#     ExecStartPre that drains any container a crashed instance left behind.
+#   - restartIfChanged = false: see the unit.
+#   - lgtm-mono-token: mints the one-hour Vertex access token review turns use (never the
+#     refresh token; port plan §12) every 20 minutes into the directory the container mounts.
+{ config, pkgs, lib, ... }:
+
+let
+  serviceDir = "/home/dev/.local/state/lgtm-mono-service";
+  scripts = "/home/dev/projects/lgtm/scripts/mono-service";
+  toolPath = lib.makeBinPath [
+    pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.jq pkgs.nix pkgs.nodejs pkgs.systemd pkgs.util-linux
+  ];
+  alert = name: text: pkgs.writeShellScript "${name}-failure" ''
+    set -u
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
+    curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
+      --data "$(jq -n --arg t ${lib.escapeShellArg text} '{text:$t, severity:"error"}')" \
+      http://127.0.0.1:4731/alert || true
+  '';
+in
+{
+  systemd.services.lgtm-mono = {
+    description = "lgtm review service, mono version, in a container (P2c-lgtm)";
+    requires = [ "lgtm-mono-network.service" "docker.service" ];
+    after = [ "lgtm-mono-network.service" "docker.service" "network-online.target" ];
+    wants = [ "network-online.target" "lgtm-mono-token.service" ];
+    # docker.service too: a docker restart stops this unit cleanly (Requires), which triggers
+    # neither Restart= nor OnFailure; being wanted by docker brings it back once docker (and,
+    # through the same edge, lgtm-mono-network) is up again.
+    wantedBy = [ "multi-user.target" "docker.service" ];
+    onFailure = [ "lgtm-mono-failure.service" ];
+    # A restart drains review turns for up to 40 minutes; a switch must not block on that or cut
+    # reviews short. A changed unit takes effect at the deploy tool's next restart.
+    restartIfChanged = false;
+    unitConfig = {
+      ConditionPathExists = "${serviceDir}/config/owned-repos.json";
+      # Restart on failure, but a start that keeps failing (no image, network down) stops and
+      # alerts instead of looping forever.
+      StartLimitIntervalSec = 3600;
+      StartLimitBurst = 5;
+    };
+    environment = {
+      HOME = "/home/dev";
+      PATH = lib.mkForce toolPath;
+    };
+    serviceConfig = {
+      Type = "simple";
+      User = "dev";
+      Group = "dev";
+      ExecStartPre = "${pkgs.writeShellScript "lgtm-mono-pre" ''
+        set -u
+        # A container a crashed instance left behind: let it drain, then remove it.
+        docker stop lgtm-mono >/dev/null 2>&1 || true
+        docker rm -f lgtm-mono >/dev/null 2>&1 || true
+      ''}";
+      ExecStart = "${pkgs.bash}/bin/bash ${scripts}/run.sh";
+      ExecStop = "${pkgs.docker}/bin/docker stop lgtm-mono";
+      ExecStopPost = "-${pkgs.docker}/bin/docker rm -f lgtm-mono";
+      # Exit 70 is the service's own cycle-timeout exit ("restart me"); any non-zero restarts.
+      Restart = "on-failure";
+      RestartSec = 60;
+      TimeoutStartSec = 2520;
+      TimeoutStopSec = 2520;
+    };
+  };
+
+  systemd.services.lgtm-mono-failure = {
+    description = "Alert that lgtm-mono failed";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      TimeoutStartSec = 60;
+      ExecStart = alert "lgtm-mono"
+        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews in the repos it owns have stopped. journalctl -u lgtm-mono. Rollback, in this order: sudo systemctl stop lgtm-mono; drop the repos' cloudbox-mono keys in ~/projects/lgtm lgtm.yml and deploy legacy (npx tsx src/deployMain.ts); then npx tsx src/monoServiceMain.ts owned --write.";
+    };
+  };
+
+  systemd.services.lgtm-mono-token = {
+    description = "Mint the one-hour Vertex access token for lgtm-mono's review turns";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    unitConfig.ConditionPathExists = "${serviceDir}/config/owned-repos.json";
+    environment = {
+      HOME = "/home/dev";
+      PATH = lib.mkForce toolPath;
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      TimeoutStartSec = 120;
+      ExecStart = "${pkgs.bash}/bin/bash ${scripts}/mint-vertex-token.sh";
+    };
+  };
+
+  systemd.timers.lgtm-mono-token = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "1min";
+      OnUnitActiveSec = "20min";
+      Persistent = true;
+    };
+  };
+}
