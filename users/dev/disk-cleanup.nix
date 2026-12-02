@@ -2823,6 +2823,10 @@ lib.mkMerge [
   # might be actively coding, review bases belong to finished or paused PR
   # reviews. If not merged, they sit indefinitely. Reaping them after 6 hours
   # of inactivity prevents unbounded accumulation regardless of disk usage.
+  # It bounds ACCUMULATION; it is not burst relief. A base under 6 h old is
+  # reclaimed by nothing but its PR's merge, at any disk level, and the
+  # pressure tier above does not scan this root. Whether pressure should
+  # shorten the window here is an open follow-up, not decided.
   #
   # IDLE AGE AND GUARDS.
   # Idle age is judged by the newest mtime among `<base>/command.log`,
@@ -3211,6 +3215,7 @@ lib.mkMerge [
         # Staged trees are garbage by construction. Note: the lgtm-mono service's
         # own merge-time reaper uses the same _reaping- prefix on purpose.
         for tree in "$CONTAINER_BASE"/"$TRASH_PREFIX"*; do
+          [ -L "$tree" ] && continue
           [ -d "$tree" ] || continue
           if purge_tree "$tree"; then
             log "purged staged leftover $(basename "$tree") (container)"
@@ -3223,6 +3228,8 @@ lib.mkMerge [
 
         # 5b. Classify each container output base.
         for entry in "$CONTAINER_BASE"/*; do
+          # A symlink is never a base: chmod -R would follow it to its target.
+          [ -L "$entry" ] && continue
           [ -d "$entry" ] || continue
           name=$(basename "$entry")
 
@@ -3280,9 +3287,10 @@ lib.mkMerge [
 
           # Server liveness: do NOT trust server/server.pid.txt. Its pid is in the
           # container's pid namespace and means nothing on the host. Treat the base
-          # as in use if the /proc probe says the base path is in use; that catches
-          # the server JVM's cwd and open fds, which the host's /proc shows at the
-          # same path. Probe failure ("error") means KEEP.
+          # as in use if the /proc probe says the base path is in use. Measured live
+          # (2026-12-02): the container's server JVM has its cwd in the WORKTREE, and
+          # what it holds in the base is open fds (server/jvm.out, java.log.*; the
+          # client also holds `lock`), which the host's /proc shows at the same path. Probe failure ("error") means KEEP.
           # Note: the session-table guard (sessionOwnsPy) does not apply here because
           # container sessions are not in host session DBs.
           proc_dir="''${BAZEL_REAP_PROC:-/proc}"

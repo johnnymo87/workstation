@@ -761,6 +761,29 @@ test_container_in_use_kept() {
     "$(grep -q 'keep 20000000.*container: in use by a live process' <<<"$out" && echo yes || echo no)"
 }
 
+test_container_fd_in_use_kept() {
+  echo "TEST: container base held only by an open fd is kept (the live JVM signal)"
+  local root croot base out pid
+  root="$(new_root)"
+  croot="$(new_container_root)"
+  base="$(make_container_base "$croot" 20000000000000000000000000000013 "7 hours")"
+
+  # The file must exist before the age is set: creating it would bump server/'s mtime.
+  : >"$base/server/jvm.out"
+  touch -d "7 hours ago" "$base/server"
+  ( exec 3>>"$base/server/jvm.out"; cd / && sleep 300 ) &
+  pid=$!
+  pids+=("$pid")
+
+  out="$(run_reaper "$root" BAZEL_REAP_CONTAINER_BASE="$croot")"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  check "in-use container base survives" "$([ -d "$base" ] && echo yes || echo no)"
+  check "logged in use by live process" \
+    "$(grep -q 'keep 20000000.*container: in use by a live process' <<<"$out" && echo yes || echo no)"
+}
+
 test_container_non_hex_cache_install_untouched() {
   echo "TEST: container root ignores non-hex, cache/ and install/"
   local root croot out
@@ -886,6 +909,7 @@ test_proc_error_keeps_base_under_pressure
 test_container_idle_base_reaped
 test_container_recent_base_kept
 test_container_in_use_kept
+test_container_fd_in_use_kept
 test_container_non_hex_cache_install_untouched
 test_container_dry_run_deletes_nothing
 test_container_missing_root_is_fine
