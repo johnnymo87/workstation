@@ -29,7 +29,8 @@
 # writes and host store growth land on root. The watchdog below guards against
 # root running out in either mode.
 #
-# RESOURCES. Each container is capped at `cpus` CPUs and `memoryMax` RAM. Builds
+# RESOURCES. Each container is capped at `cpus` CPUs and `memoryMax` RAM, unless
+# the runner sets its own (devbox's control-only em-ci-3 does). Builds
 # that the host nix-daemon performs on a container's behalf run in nix-daemon's
 # cgroup and are NOT covered by these caps; they are bounded only by the host's
 # max-jobs/cores. Accepted risk: the closures substitute from public caches.
@@ -71,6 +72,10 @@ let
   ciUid = 2001;
 
   patInContainer = "/run/em-ci/pat";
+
+  # Per-runner overrides fall back to the host-wide values.
+  cpusOf = r: if r.cpus != null then r.cpus else cfg.cpus;
+  memoryMaxOf = r: if r.memoryMax != null then r.memoryMax else cfg.memoryMax;
 
   containerConfig = name: r: { ... }: {
     system.stateVersion = "25.11";
@@ -134,7 +139,10 @@ let
       # conformance, agno, frontend) ask for it and the Elixir job for em-ci,
       # so devbox's failover reconciler (hosts/devbox/em-ci-failover.sh) can
       # give devbox the light jobs alone during overflow.
-      extraLabels = [ "em-ci" "em-ci-light" ];
+      #
+      # Per-runner override (r.extraLabels): devbox's control-only runner
+      # registers with em-ci-control alone (hosts/devbox/em-ci.nix).
+      extraLabels = r.extraLabels;
       # A config or token change re-registers under the same name.
       replace = true;
       ephemeral = false;
@@ -149,7 +157,7 @@ let
       extraEnvironment = {
         EM_CI_RUNNER = "1";
         EM_CI_CACHE_DIR = "/var/lib/em-ci/cache";
-        EM_CI_CPUS = toString cfg.cpus;
+        EM_CI_CPUS = toString (cpusOf r);
       };
 
       extraPackages = (with pkgs; [
@@ -229,6 +237,21 @@ in
           localAddress = mkOption {
             type = types.str;
             description = "IPv4 address on the container side of the veth pair.";
+          };
+          extraLabels = mkOption {
+            type = types.listOf types.str;
+            default = [ "em-ci" "em-ci-light" ];
+            description = "Labels the runner registers with, on top of the defaults (self-hosted, Linux, host arch). A control-only runner uses [ \"em-ci-control\" ].";
+          };
+          cpus = mkOption {
+            type = types.nullOr types.ints.positive;
+            default = null;
+            description = "CPU cores for this container (also EM_CI_CPUS); null uses the host-wide cpus.";
+          };
+          memoryMax = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "MemoryMax for this container; null uses the host-wide memoryMax.";
           };
         };
       });
@@ -327,7 +350,7 @@ in
       config = containerConfig name r;
     }) cfg.runners;
 
-    systemd.services = (lib.mapAttrs' (name: _: lib.nameValuePair "container@${name}" {
+    systemd.services = (lib.mapAttrs' (name: r: lib.nameValuePair "container@${name}" {
       unitConfig = lib.mkMerge [
         (lib.mkIf (cfg.stateDevice != null) {
           RequiresMountsFor = [ "/var/lib/nixos-containers" ];
@@ -343,8 +366,8 @@ in
       # /tmp on the container root, i.e. on the container state filesystem.
       environment.SYSTEMD_NSPAWN_TMPFS_TMP = "0";
       serviceConfig = {
-        CPUQuota = "${toString (cfg.cpus * 100)}%";
-        MemoryMax = cfg.memoryMax;
+        CPUQuota = "${toString (cpusOf r * 100)}%";
+        MemoryMax = memoryMaxOf r;
         CPUWeight = 50;
         IOWeight = 20;
       };
@@ -420,7 +443,7 @@ in
       # watchdog guards against both container writes and host nix store growth.
       # Stops all containers, which fails their in-flight jobs; GitHub shows
       # them failed or queued. They stay stopped until someone starts them again:
-      #   sudo systemctl start container@em-ci-{1,2}     # devbox
+      #   sudo systemctl start container@em-ci-{1,2,3}   # devbox
       #   sudo systemctl start container@em-ci-{1,2,3}   # gamebox
       # Exits non-zero when it fires so the unit shows failed. Chat
       # alerting hooks in with bead eternal-machinery-0oycj.5.

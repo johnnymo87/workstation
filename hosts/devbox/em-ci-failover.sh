@@ -33,6 +33,15 @@
 # each, no extra GET). The gamebox half is the fallback for a dead devbox: an
 # API-added label persists on the runner once this timer stops, and a
 # re-registered gamebox runner gets it back within one pass.
+#
+# CONTROL-ONLY RUNNERS (EM_CI_CONTROL_ONLY_RUNNERS, e.g. devbox-em-ci-3): runners
+# that exist only to carry the control label, so control jobs never queue behind
+# a 12-min Linters run on em-ci-1/2 in overflow. They are registered with
+# EM_CI_CONTROL_LABEL alone. In every mode (normal, overflow, failover) they get
+# the control label (add-only, like the rest) and are held ABSENT from
+# EM_CI_LABEL and EM_CI_LIGHT_LABEL: never added, and stripped if a stray one
+# shows up. They are not in EM_CI_FALLBACK_RUNNERS, so the want/want_light logic
+# above never touches them.
 
 cred() { cat "${CREDENTIALS_DIRECTORY:?}/$1"; }
 now=${EM_CI_NOW:-$(date +%s)}
@@ -147,12 +156,20 @@ for name in $EM_CI_FALLBACK_RUNNERS; do
   reconcile "$name" "$EM_CI_LABEL" "$want"
   [ -z "$light" ] || reconcile "$name" "$light" "$want_light"
 done
+# Control-only runners never carry the heavy or light label, whatever the mode.
+for name in ${EM_CI_CONTROL_ONLY_RUNNERS:-}; do
+  reconcile "$name" "$EM_CI_LABEL" absent
+  [ -z "$light" ] || reconcile "$name" "$light" absent
+done
 
 # Control label: add-only, on devbox's runners and every online gamebox runner,
 # whatever the mode. Names come from this pass's GET, so no extra read.
 control=${EM_CI_CONTROL_LABEL:-}
 if [ -n "$control" ]; then
   for name in $EM_CI_FALLBACK_RUNNERS; do
+    reconcile "$name" "$control" present
+  done
+  for name in ${EM_CI_CONTROL_ONLY_RUNNERS:-}; do
     reconcile "$name" "$control" present
   done
   while IFS= read -r name; do

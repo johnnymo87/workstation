@@ -234,6 +234,63 @@ setup; export EM_CI_CONTROL_LABEL=""; cruns online '["em-ci"]' '["em-ci"]'; tick
 check "control: empty means no writes" '[ -z "$(writes)" ]'
 unset EM_CI_CONTROL_LABEL
 
+# 22. Control-only runner (devbox-em-ci-3, id 13): registered with em-ci-control and nothing else. The
+#     reconciler adds control on it in every mode, never adds em-ci or em-ci-light, strips either if it
+#     ever appears (drift), and never removes control. em-ci-1/2 behave exactly as in section 21.
+c3post() { grep -q "POST /repos/o/r/actions/runners/13/labels {\"labels\":\[\"$1\"\]}" <<<"$(writes)"; }
+c3writes() { grep -c '/runners/13/' <<<"$(writes)" || true; }
+c3del() { grep -q "DELETE /repos/o/r/actions/runners/13/labels/$1\$" <<<"$(writes)"; }
+# $1 gamebox status, $2 devbox-em-ci-1/2 labels json, $3 devbox-em-ci-3 labels json, [$4 gamebox busy]
+c3runs() {
+  jq -n --arg g "$1" --argjson d "$2" --argjson c "$3" --argjson b "${4:-false}" '{runners:[
+    {id:1,name:"gamebox-em-ci-1",status:$g,busy:$b,labels:[{name:"em-ci"},{name:"em-ci-control"}]},
+    {id:11,name:"devbox-em-ci-1",status:"online",busy:false,labels:($d|map({name:.}))},
+    {id:12,name:"devbox-em-ci-2",status:"online",busy:false,labels:($d|map({name:.}))},
+    {id:13,name:"devbox-em-ci-3",status:"online",busy:false,labels:($c|map({name:.}))}]}' >"$S/runners.json"
+}
+c3setup() { setup; export EM_CI_LIGHT_LABEL=em-ci-light EM_CI_CONTROL_LABEL=em-ci-control EM_CI_CONTROL_ONLY_RUNNERS=devbox-em-ci-3; }
+# normal mode (gamebox online 3 passes -> em-ci/light stripped on 11/12)
+c3setup; c3runs online '["em-ci","em-ci-light","em-ci-control"]' '[]'; tick; tick; tick
+check "control-only: normal mode adds control on em-ci-3" 'c3post em-ci-control'
+check "control-only: normal mode adds nothing else on em-ci-3" '[ "$(c3writes)" -eq "$(grep -c "POST /repos/o/r/actions/runners/13/labels {\"labels\":\[\"em-ci-control\"\]}" <<<"$(writes)")" ]'
+check "control-only: em-ci-1/2 still stripped in normal mode" 'grep -q "DELETE /repos/o/r/actions/runners/11/labels/em-ci$" <<<"$(writes)"'
+: >"$S/writes"; c3runs online '[]' '["em-ci-control"]'; tick
+check "control-only: normal mode converged, no writes on em-ci-3" '[ "$(c3writes)" -eq 0 ]'
+c3runs online '[]' '["em-ci","em-ci-light","em-ci-control"]'; tick
+check "control-only: normal mode strips a stray em-ci" 'c3del em-ci'
+check "control-only: normal mode strips a stray em-ci-light" 'c3del em-ci-light'
+check "control-only: normal mode never removes control" '! c3del em-ci-control'
+# overflow (every gamebox runner busy 2 passes -> em-ci-light added on 11/12 only)
+: >"$S/writes"; c3runs online '[]' '["em-ci-control"]' true; tick; tick
+check "control-only: overflow adds light on em-ci-1/2" 'lightpost 11 && lightpost 12'
+check "control-only: overflow never adds em-ci or em-ci-light on em-ci-3" '! c3post em-ci && ! c3post em-ci-light'
+check "control-only: overflow leaves em-ci-3 alone when it has control" '[ "$(c3writes)" -eq 0 ]'
+: >"$S/writes"; c3runs online '[]' '[]' true; tick
+check "control-only: overflow adds control on em-ci-3 if missing" 'c3post em-ci-control && [ "$(c3writes)" -eq 1 ]'
+: >"$S/writes"; c3runs online '["em-ci-light"]' '["em-ci","em-ci-light","em-ci-control"]' true; tick
+check "control-only: overflow strips stray em-ci and light from em-ci-3" 'c3del em-ci && c3del em-ci-light && ! c3del em-ci-control'
+# failover (gamebox offline 3 passes -> em-ci + light on 11/12)
+c3setup; c3runs offline '[]' '[]'; tick
+check "control-only: failover gives em-ci-1/2 both labels" 'heavypost 11 && lightpost 11 && heavypost 12 && lightpost 12'
+check "control-only: failover never adds em-ci or em-ci-light on em-ci-3" '! c3post em-ci && ! c3post em-ci-light'
+check "control-only: failover adds control on em-ci-3" 'c3post em-ci-control && [ "$(c3writes)" -eq 1 ]'
+: >"$S/writes"; c3runs offline '["em-ci","em-ci-light","em-ci-control"]' '["em-ci-control"]'; tick
+check "control-only: failover converged, no writes on em-ci-3" '[ "$(c3writes)" -eq 0 ]'
+c3runs offline '["em-ci","em-ci-light","em-ci-control"]' '["em-ci","em-ci-light","em-ci-control"]'; tick
+check "control-only: failover strips a stray em-ci and light from em-ci-3, keeps control" 'c3del em-ci && c3del em-ci-light && ! c3del em-ci-control'
+# a control-only runner that is not registered yet is tolerated
+c3setup; jq 'del(.runners[] | select(.id==13))' <<<"$(c3runs online '[]' '[]'; cat "$S/runners.json")" >"$S/r2.json"; mv "$S/r2.json" "$S/runners.json"
+check "control-only: missing runner tolerated" 'tick'
+# control label unset: the control-only runner is still never given em-ci or light
+c3setup; unset EM_CI_CONTROL_LABEL; c3runs online '[]' '[]'; tick; tick; tick
+check "control-only: control feature off, em-ci-3 untouched" '[ "$(c3writes)" -eq 0 ]'
+# a failed control write on em-ci-3 is counted and retried
+c3setup; c3runs online '[]' '[]'; touch "$S/write_down"; tick
+check "control-only: failed write is counted" '[ "$(cat $STATE_DIRECTORY/write_errors)" = 1 ]'
+rm -f "$S/write_down"; tick
+check "control-only: failed write is retried next pass" 'c3post em-ci-control'
+unset EM_CI_LIGHT_LABEL EM_CI_CONTROL_LABEL EM_CI_CONTROL_ONLY_RUNNERS
+
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
 setup; unset EM_CI_SLACK_STUB; export EM_SLACK_OWNER_ID=U0OWNER1
 mkdir -p "$S/bin"; printf '#!%s\nprintf "%%s\\n" "$*" >>"%s/curl.args"\ncat >>"%s/curl.in"\n' "$bash_bin" "$S" "$S" >"$S/bin/curl"

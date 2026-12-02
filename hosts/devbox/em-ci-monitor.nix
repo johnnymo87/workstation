@@ -1,11 +1,11 @@
 # Monitoring for the em-ci runner containers (em-ci.nix).
 #
 # Every 10 minutes a hardened oneshot checks, for johnnymo87/eternal-machinery:
-#   - both runners online (GitHub's view);
+#   - all three runners online (GitHub's view);
 #   - no em-ci job queued 20+ min while a runner is idle, or 120+ min at all;
 #   - no em-ci job failed in ./.github/ci/setup in the last 20 min (runner
 #     dirty, a disk admission floor, or devenv failing to evaluate);
-#   - both containers active, and the disk watchdog not in a failed state;
+#   - all three containers active, and the disk watchdog not in a failed state;
 #   - root disk >= 20 GB free, the em-ci Volume >= 8 GB free (jobs refuse to
 #     start below 5 GB, so this warns first).
 # Problems go to #em-alerts in the devbox Slack workspace through the em-alerts
@@ -35,7 +35,7 @@
 
 let
   runbook = "eternal-machinery docs/runbooks/ci-self-hosted.md";
-  containers = [ "em-ci-1" "em-ci-2" ];
+  containers = lib.attrNames config.services.em-ci-runners.runners;  # em-ci-1/2/3 (em-ci-3 is control-only; em-ci.nix)
 
   monitor = pkgs.writeShellApplication {
     name = "em-ci-monitor";
@@ -49,7 +49,7 @@ let
     wants = [ "network-online.target" ];
     environment = {
       EM_CI_REPO = "johnnymo87/eternal-machinery";
-      # Devbox runners only: gamebox runners are not added (offline = normal pause; the 6 h alert lives in em-ci-failover).
+      # Devbox runners only (em-ci-3 included: offline means control jobs lose a runner): gamebox runners are not added (offline = normal pause; the 6 h alert lives in em-ci-failover).
       EM_CI_RUNNERS = lib.concatMapStringsSep " " (c: "devbox-${c}") containers;
       EM_CI_CONTAINERS = lib.concatStringsSep " " containers;
       EM_CI_LABEL = "em-ci";
