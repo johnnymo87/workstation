@@ -2009,12 +2009,25 @@ down and its silence means nothing. This host has no second leg.
       ConditionPathExists = "%h/.config/teamclaude.json";
       StartLimitIntervalSec = 300;
       StartLimitBurst = 5;
+      # Every live agent turn on devbox goes through this proxy, so a restart
+      # cuts them all. Do not let a routine (or the unattended 4-hourly
+      # pull-workstation) home-manager switch bounce it: sd-switch leaves a
+      # running instance alone, and a new build takes effect only on an
+      # explicit, scheduled restart (detached `systemd-run --user`, at a quiet
+      # time). Bead workstation-dkts.5.
+      X-SwitchMethod = "keep-old";
     };
     Service = {
       Type = "simple";
       WorkingDirectory = config.home.homeDirectory;
       Environment = [
         "HOME=${config.home.homeDirectory}"
+        # Node's happy-eyeballs gives each address family 250 ms by default.
+        # devbox's IPv4 RTT to Cloudflare reached ~540 ms during the 2026-12-02
+        # episodes, so a slow-but-working route was declared dead at ~265 ms
+        # ("connect ETIMEDOUT 160.79.104.10; connect ENETUNREACH 2607:...").
+        # 3 s per attempt. Bead workstation-dkts.5.
+        "NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000"
         # Pin the config path so it never depends on XDG_CONFIG_HOME.
         "TEAMCLAUDE_CONFIG=${config.home.homeDirectory}/.config/teamclaude.json"
         # Quota experiment (bead workstation-ynoq.1, johnnymo87/teamclaude#6).
