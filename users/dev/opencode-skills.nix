@@ -223,6 +223,12 @@ let
       "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/threads.md";
   };
 
+  # formatting-slack-messages has a linked reference file (deployed on all hosts)
+  formattingSlackExtras = {
+    "${skillsDir}/formatting-slack-messages/REFERENCE.md".source =
+      "${assetsPath}/opencode/skills/formatting-slack-messages/REFERENCE.md";
+  };
+
   # monitoring-deployments has an executable rollout-monitoring python script
   monitoringDeploymentsExtras = {
     "${skillsDir}/monitoring-deployments/monitor-rollout.py" = {
@@ -442,6 +448,7 @@ in
     // beadsReferences
     // superpowersSkills
     // shepherdingExtras
+    // formattingSlackExtras
     // lib.optionalAttrs (isDarwin || isCloudbox) (
       mkSkills workOnlySkills
       // atlassianExtras
