@@ -30,6 +30,9 @@ let
   ];
   alert = name: text: pkgs.writeShellScript "${name}-failure" ''
     set -u
+    # Under lgtm's kill switch (kill-switch.sh stop) a stopped or refusing unit is intended, and
+    # this page's rollback advice (hand repos back to legacy) would be wrong.
+    [ -e ${serviceDir}/kill-switch.json ] && exit 0
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
     curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
       --data "$(jq -n --arg t ${lib.escapeShellArg text} '{text:$t, severity:"error"}')" \
@@ -72,7 +75,10 @@ in
         docker rm -f lgtm-mono >/dev/null 2>&1 || true
       ''}";
       ExecStart = "${pkgs.bash}/bin/bash ${scripts}/run.sh";
-      ExecStop = "${pkgs.docker}/bin/docker stop lgtm-mono";
+      # "-": when run.sh exits by itself (the kill switch is on, or a start refused) there is no
+      # container, and the failing `docker stop` must not turn a clean exit into a unit failure
+      # (a restart loop and a page). ExecStart's own exit status still decides.
+      ExecStop = "-${pkgs.docker}/bin/docker stop lgtm-mono";
       ExecStopPost = "-${pkgs.docker}/bin/docker rm -f lgtm-mono";
       # Exit 70 is the service's own cycle-timeout exit ("restart me"); any non-zero restarts.
       Restart = "on-failure";
