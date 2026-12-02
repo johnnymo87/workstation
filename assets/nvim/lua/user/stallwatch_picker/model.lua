@@ -48,14 +48,25 @@ M.READS = {
   "programs[].items[].what_changed",
   "programs[].items[].stale",
   "programs[].items[].updated_at",
+  "programs[].items[].answered_at",
   "programs[].items[].sessions[].id",
   "programs[].items[].sessions[].title",
   "programs[].items[].sessions[].directory",
   "programs[].items[].sessions[].directory_exists",
   "programs[].coordinator.goose_id",
-  "programs[].brief.last_update",
+  "programs[].brief.last_update.text",
+  "programs[].brief.last_update.at",
+  "programs[].brief.quiet_tick.text",
+  "programs[].brief.quiet_tick.at",
   "programs[].brief.open_alerts.total",
-  "programs[].brief.completions",
+  "programs[].brief.open_alerts.novel",
+  "programs[].brief.open_alerts.known",
+  "programs[].brief.open_alerts.other",
+  "programs[].brief.open_alerts.top[].disposition",
+  "programs[].brief.open_alerts.top[].label",
+  "programs[].brief.open_alerts.top[].events",
+  "programs[].brief.open_alerts.top[].last_at",
+  "programs[].brief.completions[].reason",
   "programs[].brief.finished_session_ids",
   "programs[].brief.worker_end_kinds",
   "programs[].brief.spend_today_usd",
@@ -255,16 +266,27 @@ function M.top_item(items, top_fingerprint)
 end
 
 M.URGENT_KINDS = { decision = true, blocker = true, error = true, stalled = true }
-M.ACTIVE_WORKER_STATES = { working = true, blocked = true, question = true, error = true }
+-- Matches session_switcher.model.STATES active/attention vocabulary.
+M.ACTIVE_WORKER_STATES = { working = true, blocked = true, retry = true, error = true }
+
+local function is_answered(it)
+  local ans_ms = M.iso_ms(it.answered_at)
+  if not ans_ms then
+    return false
+  end
+  local upd_ms = M.iso_ms(it.updated_at)
+  return not upd_ms or upd_ms <= ans_ms
+end
 
 --- Actionable items for the Screen 1 "NEEDS YOU" section, respecting
 --- items.py's ranking (`prow.top` + `prow.top_reason`):
----   - If `top` is an urgent kind (decision/blocker/error/stalled), show `top`
----     plus up to 2 additional urgent items (total <= 3).
----   - If `top` is a non-stale follow_up (or carries an explicit `top_reason`
----     explaining why it outranks parked decisions), show ONLY `top` so parked
----     decisions are never resurrected above the coordinator's pick.
----   - If `top` is a passive declared_wait/info or stale follow_up with no
+---   - Answered items (`answered_at >= updated_at`) are never surfaced.
+---   - When `top_reason` is present, show ONLY `top` (if unanswered) so the
+---     coordinator's explicit pick is never contradicted by parked decisions.
+---   - Otherwise, if `top` is an urgent kind (decision/blocker/error/stalled),
+---     show `top` plus up to 2 additional non-stale unanswered urgent items.
+---   - If `top` is a non-stale follow_up, show ONLY `top`.
+---   - If `top` is passive (`declared_wait`/`info`) or stale follow_up with no
 ---     `top_reason`, return {} so the footer carries the counts cleanly.
 --- @param prow table|nil
 --- @return table[]
@@ -280,24 +302,28 @@ function M.needs_you_items(prow)
   if not vim.tbl_contains(items, top) then
     top = items[1]
   end
-  if type(top) ~= "table" then
+  if type(top) ~= "table" or is_answered(top) then
     return {}
   end
   local top_kind = nonempty(top.kind) or ""
   local has_reason = nonempty(prow.top_reason) ~= nil
+  if has_reason then
+    return { top }
+  end
   if M.URGENT_KINDS[top_kind] then
     local out = { top }
     for _, it in ipairs(items) do
       if #out >= 3 then
         break
       end
-      if type(it) == "table" and it ~= top and M.URGENT_KINDS[nonempty(it.kind) or ""] then
+      if type(it) == "table" and it ~= top and it.stale ~= true and not is_answered(it)
+        and M.URGENT_KINDS[nonempty(it.kind) or ""] then
         table.insert(out, it)
       end
     end
     return out
   end
-  if (top_kind == "follow_up" and top.stale ~= true) or has_reason then
+  if top_kind == "follow_up" and top.stale ~= true then
     return { top }
   end
   return {}

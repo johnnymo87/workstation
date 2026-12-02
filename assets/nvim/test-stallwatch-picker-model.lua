@@ -379,9 +379,35 @@ do
   check(type(prows[1].brief) == "table" and prows[1].brief.spend_today_usd == 1.25, "program_rows carries brief")
   check(prows[2].brief == nil, "missing brief -> nil")
 
-  -- needs_you_items: urgent top -> top + additional urgent items (decision + blocker, not follow_up/info)
+  -- needs_you_items: urgent top with no top_reason -> top + non-stale unanswered urgent items (stale blocker excluded)
   local ny1 = model.needs_you_items(prows[1])
-  check(#ny1 == 2 and ny1[1].kind == "decision" and ny1[2].kind == "blocker", "urgent top includes up to 3 urgent items")
+  check(#ny1 == 1 and ny1[1].kind == "decision", "stale blocker not added as extra under urgent top")
+
+  -- needs_you_items: non-stale unanswered urgent item IS added when no top_reason
+  local two_urgent = {
+    items = {
+      { fingerprint = "d1", kind = "decision", text = "Q1", stale = false },
+      { fingerprint = "d2", kind = "blocker", text = "Q2", stale = false },
+      { fingerprint = "d3", kind = "decision", text = "Answered", stale = false, updated_at = "2026-01-01T10:00:00+00:00", answered_at = "2026-01-01T10:05:00+00:00" },
+    },
+  }
+  two_urgent.top = two_urgent.items[1]
+  local ny2 = model.needs_you_items(two_urgent)
+  check(#ny2 == 2 and ny2[1].fingerprint == "d1" and ny2[2].fingerprint == "d2", "includes non-stale unanswered urgent, skips answered")
+
+  -- needs_you_items: top_reason on urgent top respects coordinator pick and shows ONLY top
+  two_urgent.top_reason = "The only open decision."
+  local ny_reason = model.needs_you_items(two_urgent)
+  check(#ny_reason == 1 and ny_reason[1].fingerprint == "d1", "top_reason on urgent top shows only top")
+
+  -- needs_you_items: answered top -> empty
+  local ans_top = {
+    items = {
+      { fingerprint = "a1", kind = "decision", text = "Already answered", stale = false, updated_at = "2026-01-01T10:00:00+00:00", answered_at = "2026-01-01T10:05:00+00:00" },
+    },
+  }
+  ans_top.top = ans_top.items[1]
+  check(#model.needs_you_items(ans_top) == 0, "answered top -> empty needs_you")
 
   -- needs_you_items: top_reason on a follow_up respects coordinator ranking and does NOT resurrect parked decisions
   local parked_prow = {

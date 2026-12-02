@@ -56,6 +56,8 @@ local function now_ms()
   return os.time() * 1000
 end
 
+local PREVIEW_HL_NS = vim.api.nvim_create_namespace("stallwatch_picker_preview")
+
 local function render_program_preview(state, preview_state, prow)
   local now = now_ms()
   local tagged = type(prow) == "table" and prow.tag and state.snap and state.snap.tagged and state.snap.tagged[prow.tag] or nil
@@ -63,6 +65,12 @@ local function render_program_preview(state, preview_state, prow)
   local workers = model.live_workers(prow, rows, tagged)
   local lines = spec.program_brief_lines(prow, now, workers)
   set_preview(preview_state, lines)
+  vim.api.nvim_buf_clear_namespace(preview_state.bufnr, PREVIEW_HL_NS, 0, -1)
+  for idx, l in ipairs(lines) do
+    if l:match("^quiet tick") then
+      vim.api.nvim_buf_add_highlight(preview_state.bufnr, PREVIEW_HL_NS, "Comment", idx - 1, 0, -1)
+    end
+  end
 end
 
 --- Show `latest_digest` in a scratch buffer.

@@ -331,7 +331,7 @@ do
 
   check(lines[1] == "idle · 4 unread · ran 10m ago · ~$2.50 today · ⚠ 2 alerts (1 novel)",
     "status strip, got: " .. lines[1])
-  check(body:find("NEEDS YOU %(2%)") ~= nil, "NEEDS YOU section header with count")
+  check(body:find("NEEDS YOU\n", 1, true) ~= nil, "NEEDS YOU header (top_reason pins to top item)")
   check(body:find("why: Top urgent decision.", 1, true) ~= nil, "top_reason shown under top item")
   check(body:find("ALERTS FIRING %(2 open: 1 novel, 1 known%)") ~= nil, "ALERTS FIRING header")
   check(body:find("novel: dd:mon1 %(3x%)") ~= nil, "top alert row")
@@ -342,7 +342,7 @@ do
   check(body:find("Synthetic update line 1.", 1, true) ~= nil, "last update body")
   check(body:find("quiet tick 2m ago: Nothing new in this wake.", 1, true) ~= nil, "dim quiet tick line")
   check(body:find("Shipped %(24h%): PR #10 shipped") ~= nil, "Shipped (24h) line")
-  check(body:find("%+1 follow_up, 1 info") ~= nil, "footer counts remaining items across all kinds")
+  check(body:find("%+1 blocker, 1 follow_up, 1 info") ~= nil, "footer counts remaining items across all kinds")
 
   -- Degrades gracefully when brief is nil/missing (older items.sh) and when no items need user.
   local quiet_lines = spec.program_brief_lines({ tag = "empty", coord = { state = "none" }, items = {} }, NOW, {})

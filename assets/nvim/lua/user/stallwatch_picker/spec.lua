@@ -345,7 +345,7 @@ local function brief_status_line(prow, now_ms)
   end
 
   local brief = type(prow.brief) == "table" and prow.brief or nil
-  if brief and type(brief.spend_today_usd) == "number" then
+  if brief and type(brief.spend_today_usd) == "number" and brief.spend_today_usd > 0 then
     table.insert(parts, string.format("~$%.2f today", brief.spend_today_usd))
   end
 
