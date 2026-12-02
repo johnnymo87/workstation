@@ -214,22 +214,31 @@ let
       if [ "$delay" -gt 60 ]; then delay=60; fi
     done
   '';
+
+  # gclpr clipboard bridge trusted keys (macOS server). One hex public key
+  # per line; gclpr skips blank lines and lines starting with '#'. Each
+  # NixOS host has its own keypair; the private half is gclpr_private_key
+  # in secrets/<host>.yaml.
+  #
+  # Bound here so `~/.gclpr/trusted` and `launchd.agents.gclpr-server` share
+  # one source: `gclpr server` reads trusted keys only at startup, so hashing
+  # this string into the plist makes home-manager's `setupLaunchAgents`
+  # bootout/bootstrap the agent when keys change (after `linkGeneration` has
+  # updated `~/.gclpr/trusted`) and leave it running on unrelated switches.
+  gclprTrusted = ''
+    # cloudbox (assets/gclpr/key.pub)
+    482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92
+    # devbox (assets/gclpr/devbox.pub)
+    131beaeed315f7d7c6a6e34f609af119be894c6c01274be525eccd9f5841c0e3
+  '';
 in
 lib.mkIf isDarwin {
   home.file = {
     # Darwin common.conf - empty (no special options needed locally)
     ".gnupg/common.conf".text = "";
 
-    # gclpr clipboard bridge trusted keys (macOS server). One hex public key
-    # per line; gclpr skips blank lines and lines starting with '#'. Each
-    # NixOS host has its own keypair; the private half is gclpr_private_key
-    # in secrets/<host>.yaml.
-    ".gclpr/trusted".text = ''
-      # cloudbox (assets/gclpr/key.pub)
-      482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92
-      # devbox (assets/gclpr/devbox.pub)
-      131beaeed315f7d7c6a6e34f609af119be894c6c01274be525eccd9f5841c0e3
-    '';
+    # gclpr clipboard bridge trusted keys (macOS server) — see `gclprTrusted` above.
+    ".gclpr/trusted".text = gclprTrusted;
 
   };
 
@@ -1104,6 +1113,9 @@ lib.mkIf isDarwin {
           HOME = config.home.homeDirectory;
           LANG = "en_US.UTF-8";
           LC_CTYPE = "en_US.UTF-8";
+          # gclpr reads ~/.gclpr/trusted only at startup; hashing it into the
+          # plist triggers setupLaunchAgents to bootout/bootstrap on key changes.
+          GCLPR_TRUSTED_SHA256 = builtins.hashString "sha256" gclprTrusted;
         };
         RunAtLoad = true;
         KeepAlive = true;

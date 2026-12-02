@@ -75,6 +75,10 @@ hex line each in `.gclpr/trusted` in `users/dev/home.darwin.nix`; `#` lines are 
 Adding or replacing a host key therefore also needs a `home-switch` on the Mac (user config, no root),
 and on the NixOS host a `nixos-rebuild switch` (refreshes `/run/secrets`) followed by a
 home-manager switch (re-runs the activation that copies it into `~/.gclpr/key`).
+Because `gclpr server` reads `~/.gclpr/trusted` only at startup, `users/dev/home.darwin.nix`
+hashes the trusted-keys content into `GCLPR_TRUSTED_SHA256` on the `gclpr-server` launchd
+plist so `home-switch` automatically restarts `org.nix-community.home.gclpr-server`
+whenever `.gclpr/trusted` changes (after `linkGeneration` updates the symlink).
 
 ## Testing
 
@@ -123,10 +127,13 @@ printf '\033]52;c;%s\007' "$(printf 'test-raw' | base64 | tr -d '\n')"
 2. Verify the port is listening on the remote host: `netstat -tulpn | grep 2850`
 3. Verify the macOS server is running: `launchctl list | grep gclpr` or `lsof -i :2850` on macOS.
 
-**"authentication failed" or "bad signature":**
+**"authentication failed", "bad signature", or `*** ERROR: unexpected EOF`:**
 1. Verify the private key exists on the remote host: `ls -la ~/.gclpr/key` (should be 64 bytes, mode 400)
-2. Verify the public key matches: compare `xxd ~/.gclpr/key.pub` on remote with the hex in `~/.gclpr/trusted` on macOS
-3. Re-deploy keys: `nix run home-manager -- switch --flake .#dev` on remote
+2. Verify the public key matches: compare `od -An -tx1 ~/.gclpr/key.pub | tr -d ' \n'` on remote with the hex in `~/.gclpr/trusted` on macOS
+3. Verify `gclpr server` on macOS started *after* `~/.gclpr/trusted` was updated (`gclpr server` only reads `~/.gclpr/trusted` at startup, and rejects unknown keys by closing the connection, which surfaces on the client as `*** ERROR: unexpected EOF`):
+   `ps -o pid,lstart,command -p "$(pgrep -f 'gclpr server')"` vs `ls -la ~/.gclpr/trusted`.
+   If stale, restart it: `launchctl kickstart -k "gui/$(id -u)/org.nix-community.home.gclpr-server"`
+4. Re-deploy keys: `nix run home-manager -- switch --flake .#dev` (or `.#cloudbox`) on remote, and `home-switch` on macOS
 
 **Clipboard dies for a few minutes, then recovers on its own:**
 Check `~/Library/Logs/cloudbox-dev-tunnel.err.log` (or `devbox-…`) on the Mac. Repeated
