@@ -657,6 +657,24 @@
         touch $out
       '';
 
+      # cf-route-monitor (devbox route-to-api.anthropic.com probe + episode
+      # alerting, bead workstation-dkts.2). Hermetic: curl/ip are stubs.
+      # Pinned assertion count; see users/dev/test-cf-route-monitor.sh.
+      cf-route-monitor-tests = devboxPkgs.runCommand "cf-route-monitor-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep
+                              devboxPkgs.gawk devboxPkgs.jq devboxPkgs.gnused
+                              devboxPkgs.findutils ];
+      } ''
+        cd ${self}
+        bash users/dev/test-cf-route-monitor.sh 2>&1 | tee "$TMPDIR/cfr.txt"
+        grep -q '^ALL PASS (93 assertions)' "$TMPDIR/cfr.txt" || {
+          echo "GATE FAILURE: cf-route-monitor suite did not reach ALL PASS (93 assertions)." >&2
+          echo "If you added assertions, bump the pinned count here deliberately." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # Failover reconciler (devbox em-ci-failover, bead eternal-machinery-0oycj.5).
       # Pinned assertion count; see hosts/devbox/test-em-ci-failover.sh.
       em-ci-failover-tests = devboxPkgs.runCommand "em-ci-failover-tests" {

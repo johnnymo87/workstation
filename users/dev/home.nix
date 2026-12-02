@@ -12,6 +12,7 @@
     ./em-drift-detector.nix
     ./quota-telemetry.nix
     ./reading-archive.nix
+    ./cf-route-monitor.nix
     ./em-test-postgres.nix
     ./em-scratch-db-gc.nix
     ./tec-codex-bot.nix
