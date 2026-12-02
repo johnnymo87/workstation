@@ -667,8 +667,8 @@
       } ''
         cd ${self}
         bash users/dev/test-cf-route-monitor.sh 2>&1 | tee "$TMPDIR/cfr.txt"
-        grep -q '^ALL PASS (77 assertions)' "$TMPDIR/cfr.txt" || {
-          echo "GATE FAILURE: cf-route-monitor suite did not reach ALL PASS (77 assertions)." >&2
+        grep -q '^ALL PASS (93 assertions)' "$TMPDIR/cfr.txt" || {
+          echo "GATE FAILURE: cf-route-monitor suite did not reach ALL PASS (93 assertions)." >&2
           echo "If you added assertions, bump the pinned count here deliberately." >&2
           exit 1
         }

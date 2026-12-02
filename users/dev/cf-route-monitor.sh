@@ -34,6 +34,12 @@ mkdir -p "$STATE_DIR" 2>/dev/null || die "cannot create $STATE_DIR"
 
 LOG=$STATE_DIR/log.jsonl
 STATE=$STATE_DIR/state.json
+# Temp files are removed on any exit, including a SIGTERM from the unit's
+# TimeoutStartSec (a plain EXIT trap does not run on an unhandled TERM).
+TMPFILES=()
+cleanup() { [ "${#TMPFILES[@]}" -gt 0 ] && rm -f "${TMPFILES[@]}"; return 0; }
+trap cleanup EXIT
+trap 'exit 143' TERM INT
 TS=${CF_ROUTE_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 
 # probe FAMILY(4|6): print one JSON object {ok,connect_ms,total_ms,colo,curl_rc,http}.
@@ -42,7 +48,11 @@ TS=${CF_ROUTE_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 probe() {
   local fam=$1 body out rc nl tc tt http colo
   body=$(mktemp "$STATE_DIR/body.XXXXXX") || die "mktemp failed"
-  out=$(curl "-$fam" -sS -o "$body" --connect-timeout 5 -m 10 \
+  TMPFILES+=("$body")
+  # --noproxy: always measure the direct route, even if a proxy is ever put
+  # into the user manager's environment (the upstreamProxy stopgap must not
+  # make this monitor report "recovered").
+  out=$(curl "-$fam" -sS --noproxy '*' -o "$body" --connect-timeout 5 -m 10 \
     -w '%{time_namelookup} %{time_connect} %{time_total} %{http_code}' \
     "$PROBE_URL")
   rc=$?
@@ -91,7 +101,7 @@ jq -nc --arg ts "$TS" --argjson v4 "$V4" --argjson v6 "$V6" \
 DEFAULT_STATE='{
   "consecutive_fail": 0, "consecutive_ok": 0,
   "in_episode": false, "episode_start": null, "episode_fail_count": 0,
-  "colos_seen": [], "last_ok_colo": null, "first_fail_ts": null,
+  "colos_seen": [], "last_ok_colo": null, "first_fail_ts": null, "last_ts": null,
   "alert_pending": null
 }'
 if [ -f "$STATE" ] && jq -e 'type == "object"' "$STATE" >/dev/null 2>&1; then
@@ -108,7 +118,14 @@ def dur($s):
   | if $s < 60 then "\($s)s"
     elif $s < 3600 then "\($s / 60 | floor)m\($s % 60)s"
     else "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor)m" end;
-($defaults + .) as $st
+# Counters older than 5 minutes (reboot, suspended timer) do not carry over:
+# one failure before a gap plus one after is not "2 consecutive". An open
+# episode is kept; it closes after 10 OKs as usual.
+(($defaults + .)
+ | if (.last_ts != null) and ((($ts | fromdateiso8601) - (.last_ts | fromdateiso8601)) > 300)
+   then .consecutive_fail = 0 | .consecutive_ok = 0 | .first_fail_ts = null
+   else . end
+ | .last_ts = $ts) as $st
 | if $v4.ok then
     ($st
      | .consecutive_ok += 1 | .consecutive_fail = 0 | .first_fail_ts = null
@@ -136,7 +153,7 @@ def dur($s):
          | .episode_fail_count = .consecutive_fail
          | .colos_seen = []
          | .alert_pending = {
-             severity: "warn", kind: "start",
+             severity: "warning", kind: "start",
              text: ("devbox: api.anthropic.com unreachable (2 consecutive failed connects; colo before failure: \(.last_ok_colo // "unknown")). Runbook: bd show workstation-dkts.3")
            }
        else . end)
@@ -147,23 +164,37 @@ NEW=$(jq -c --argjson defaults "$DEFAULT_STATE" --argjson v4 "$V4" --arg ts "$TS
 write_state() {
   local tmp
   tmp=$(mktemp "$STATE_DIR/state.XXXXXX") || die "mktemp failed"
+  TMPFILES+=("$tmp")
   printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$STATE" || die "cannot write $STATE"
 }
 write_state "$NEW"
 
 # --- alert delivery -----------------------------------------------------------
 # POST {text,severity} to pigeon. Kept in alert_pending until delivered.
+# -m 12 is above pigeon's own /alert budget (10 s: a 5 s Cloudflare-Worker leg,
+# then the direct fallback). The Worker leg is exactly what stalls during this
+# outage, so a client timeout (curl 28) means "outcome unknown" -- pigeon may
+# still deliver. Then back off 5 minutes instead of re-posting every run;
+# any other failure (refused, HTTP error) retries on the next run.
 if jq -e '.alert_pending != null' <<<"$NEW" >/dev/null; then
-  body=$(jq -c '.alert_pending | {text, severity}' <<<"$NEW")
-  token=$(cat "$TOKEN_FILE" 2>/dev/null || true)
-  auth=()
-  [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
-  # -m 4: v4 + v6 probes may take 20 s and the unit has a 25 s timeout.
-  if curl -fsS -m 4 "${auth[@]}" -H 'Content-Type: application/json' \
-      -d "$body" "$ALERT_URL" >/dev/null; then
-    write_state "$(jq -c '.alert_pending = null' <<<"$NEW")"
-  else
-    log "alert not delivered (will retry next run): $body"
+  now_s=$(date -u -d "$TS" +%s)
+  next_s=$(jq -r '.alert_pending.next_try_s // 0' <<<"$NEW")
+  if [ "$now_s" -ge "$next_s" ]; then
+    body=$(jq -c '.alert_pending | {text, severity}' <<<"$NEW")
+    token=$(cat "$TOKEN_FILE" 2>/dev/null || true)
+    auth=()
+    [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+    curl -fsS -m 12 "${auth[@]}" -H 'Content-Type: application/json' \
+      -d "$body" "$ALERT_URL" >/dev/null
+    arc=$?
+    if [ "$arc" -eq 0 ]; then
+      write_state "$(jq -c '.alert_pending = null' <<<"$NEW")"
+    elif [ "$arc" -eq 28 ]; then
+      log "alert outcome unknown (curl timeout); retry after 5 min: $body"
+      write_state "$(jq -c --argjson n "$((now_s + 300))" '.alert_pending.next_try_s = $n' <<<"$NEW")"
+    else
+      log "alert not delivered (curl $arc; will retry next run): $body"
+    fi
   fi
 fi
 exit 0

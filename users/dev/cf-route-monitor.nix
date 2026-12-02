@@ -6,7 +6,7 @@
 # /cdn-cgi/trace every 30 s over v4 (and v6 once a v6 route exists), logs one
 # JSON line per run to ~/.local/state/cf-route-monitor/log.jsonl, and sends a
 # pigeon alert when 2 consecutive probes fail (and again after 10 consecutive
-# successes). The warn alert is the trigger for the manual upstreamProxy
+# successes). The warning alert is the trigger for the manual upstreamProxy
 # stopgap (runbook: bd show workstation-dkts.3).
 #
 # An outage is not a unit failure: the script exits 0 on failed probes, so
@@ -16,7 +16,8 @@
 # (checks.cf-route-monitor-tests).
 #
 # Budget: at most one request per 30 s per family to api.anthropic.com, no
-# credentials. TimeoutStartSec=25s fits v4 (10 s) + v6 (10 s) + alert (4 s).
+# credentials. TimeoutStartSec=40s fits v4 (10 s) + v6 (10 s) + alert (12 s). Runs cannot
+# overlap (a oneshot is not restarted while active), so this is safe.
 { pkgs, lib, isDevbox, ... }:
 
 lib.mkIf isDevbox {
@@ -29,7 +30,7 @@ lib.mkIf isDevbox {
         "HOME=%h"
         "PATH=${lib.makeBinPath [ pkgs.curl pkgs.jq pkgs.iproute2 pkgs.coreutils pkgs.gawk pkgs.gnused ]}"
       ];
-      TimeoutStartSec = "25s";
+      TimeoutStartSec = "40s";
       MemoryMax = "128M";
       MemorySwapMax = "0";
       Nice = 10;

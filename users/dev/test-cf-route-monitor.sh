@@ -28,10 +28,11 @@ eq() { # eq DESC EXPECTED ACTUAL
 # succeed unless $STUB/alert_fail exists. Every call is counted per kind.
 cat >"$STUB/bin/curl" <<'STUBEOF'
 #!/usr/bin/env bash
-out="" ; data="" ; fam="" ; url="" ; auth=""
+out="" ; data="" ; fam="" ; url="" ; auth="" ; noproxy=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -4) fam=4 ;; -6) fam=6 ;;
+    --noproxy) [ "$2" = '*' ] && noproxy=1; shift ;;
     -o) out=$2; shift ;;
     -d) data=$2; shift ;;
     -H) case "$2" in Authorization:*) auth=$2 ;; esac; shift ;;
@@ -44,12 +45,14 @@ done
 case "$url" in
   */alert)
     echo x >>"$STUB/alert_calls"
+    if [ -e "$STUB/alert_timeout" ]; then exit 28; fi
     if [ -e "$STUB/alert_fail" ]; then exit 22; fi
     printf '%s\n' "$data" >>"$STUB/alerts.log"
     [ -n "$auth" ] && printf '%s\n' "$auth" >>"$STUB/auth.log"
     exit 0 ;;
   *cdn-cgi*)
     echo "$fam" >>"$STUB/probe_calls"
+    [ "$noproxy" = 1 ] || echo "$fam" >>"$STUB/proxied_probes"
     IFS='|' read -r rc timing colo <"$STUB/v$fam"
     if [ -n "$out" ]; then
       if [ "$rc" = 0 ]; then printf 'fl=1\nip=1.2.3.4\ncolo=%s\nhttp=2\n' "$colo" >"$out"; else : >"$out"; fi
@@ -85,7 +88,7 @@ run_once() {
   CF_ROUTE_NOW=$ts PATH="$STUB/bin:$PATH" bash "$SCRIPT" 2>>"$T/stderr"
   LAST_RC=$?
 }
-reset() { rm -rf "$STATE_DIR" "$STUB/alerts.log" "$STUB/alert_calls" "$STUB/probe_calls" "$STUB/alert_fail" "$STUB/has_v6" "$STUB/auth.log"; }
+reset() { rm -rf "$STATE_DIR" "$STUB/alerts.log" "$STUB/alert_calls" "$STUB/probe_calls" "$STUB/alert_fail" "$STUB/alert_timeout" "$STUB/proxied_probes" "$STUB/has_v6" "$STUB/auth.log"; }
 alerts() { [ -f "$STUB/alerts.log" ] && wc -l <"$STUB/alerts.log" | tr -d ' ' || echo 0; }
 alert_calls() { [ -f "$STUB/alert_calls" ] && wc -l <"$STUB/alert_calls" | tr -d ' ' || echo 0; }
 last_log() { tail -n 1 "$STATE_DIR/log.jsonl"; }
@@ -142,7 +145,7 @@ run_once 2026-12-02T10:01:00Z "$FAIL_V4"
 eq "two failures: one alert" 1 "$(alerts)"
 eq "two failures: in episode" true "$(st .in_episode)"
 eq "episode_start is the FIRST failure" 2026-12-02T10:00:30Z "$(st .episode_start)"
-eq "alert severity warn" warn "$(jq -r .severity "$STUB/alerts.log")"
+eq "alert severity warning" warning "$(jq -r .severity "$STUB/alerts.log")"
 eq "alert body has only text+severity" "severity,text" "$(jq -r 'keys | join(",")' "$STUB/alerts.log")"
 want='devbox: api.anthropic.com unreachable (2 consecutive failed connects; colo before failure: AMS). Runbook: bd show workstation-dkts.3'
 eq "alert text" "$want" "$(jq -r .text "$STUB/alerts.log")"
@@ -185,15 +188,15 @@ run_once 2026-12-02T12:00:00Z "$OK_V4"
 run_once 2026-12-02T12:00:30Z "$FAIL_V4"
 run_once 2026-12-02T12:01:00Z "$FAIL_V4"
 eq "undelivered: exit 0" 0 "$LAST_RC"
-eq "undelivered: kept pending" warn "$(st .alert_pending.severity)"
+eq "undelivered: kept pending" warning "$(st .alert_pending.severity)"
 eq "undelivered: one attempt so far" 1 "$(alert_calls)"
 run_once 2026-12-02T12:01:30Z "$FAIL_V4"
 eq "undelivered: retried on next run" 2 "$(alert_calls)"
-eq "undelivered: still pending" warn "$(st .alert_pending.severity)"
+eq "undelivered: still pending" warning "$(st .alert_pending.severity)"
 rm "$STUB/alert_fail"
 run_once 2026-12-02T12:02:00Z "$FAIL_V4"
 eq "retry delivered" 1 "$(alerts)"
-eq "delivered text is the original start alert" "warn" "$(jq -r .severity "$STUB/alerts.log")"
+eq "delivered text is the original start alert" "warning" "$(jq -r .severity "$STUB/alerts.log")"
 eq "pending cleared after delivery" null "$(st .alert_pending)"
 run_once 2026-12-02T12:02:30Z "$FAIL_V4"
 eq "no resend after delivery" 1 "$(alerts)"
@@ -276,6 +279,53 @@ echo "$OK_V4" >"$STUB/v4"
 PATH="$STUB/bin:$PATH" bash "$SCRIPT" 2>>"$T/stderr"
 eq "real timestamp is ISO UTC" 1 "$(last_log | jq -r '.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") | if . then 1 else 0 end')"
 eq "no body temp files left behind" 0 "$(find "$STATE_DIR" -name 'body.*' | wc -l | tr -d ' ')"
+
+# --- 12. probes always bypass any proxy ------------------------------------------------
+reset
+touch "$STUB/has_v6"
+run_once 2026-12-02T19:00:00Z "$OK_V4" "$OK_V4"
+eq "both probes ran" 2 "$(wc -l <"$STUB/probe_calls" | tr -d ' ')"
+eq "no probe without --noproxy '*'" 0 "$( [ -f "$STUB/proxied_probes" ] && wc -l <"$STUB/proxied_probes" | tr -d ' ' || echo 0)"
+
+# --- 13. stale counters do not carry over a gap -----------------------------------------
+reset
+run_once 2026-12-02T20:00:00Z "$OK_V4"
+run_once 2026-12-02T20:00:30Z "$FAIL_V4"
+# Six minutes later (reboot): one more failure is NOT "2 consecutive".
+run_once 2026-12-02T20:06:30Z "$FAIL_V4"
+eq "gap: no episode from a stale failure" false "$(st .in_episode)"
+eq "gap: counter restarted" 1 "$(st .consecutive_fail)"
+eq "gap: first_fail_ts is the post-gap failure" 2026-12-02T20:06:30Z "$(st .first_fail_ts)"
+eq "gap: no alert" 0 "$(alerts)"
+run_once 2026-12-02T20:07:00Z "$FAIL_V4"
+eq "gap: episode starts at the post-gap failure" 2026-12-02T20:06:30Z "$(st .episode_start)"
+# An open episode survives a gap and still needs 10 OKs to close.
+run_once 2026-12-02T20:20:00Z "$OK_V4"
+eq "gap: open episode kept" true "$(st .in_episode)"
+
+# --- 14. alert timeout = outcome unknown: back off 5 minutes --------------------------
+reset
+touch "$STUB/alert_timeout"
+run_once 2026-12-02T21:00:00Z "$FAIL_V4"
+run_once 2026-12-02T21:00:30Z "$FAIL_V4"
+eq "timeout: one attempt" 1 "$(alert_calls)"
+eq "timeout: still pending" warning "$(st .alert_pending.severity)"
+eq "timeout: next try in 5 min" "$(( $(date -u -d 2026-12-02T21:00:30Z +%s) + 300 ))" "$(st .alert_pending.next_try_s)"
+run_once 2026-12-02T21:01:00Z "$FAIL_V4"
+run_once 2026-12-02T21:04:00Z "$FAIL_V4"
+eq "timeout: no re-post inside the backoff" 1 "$(alert_calls)"
+rm "$STUB/alert_timeout"
+run_once 2026-12-02T21:05:30Z "$FAIL_V4"
+eq "timeout: retried after the backoff" 2 "$(alert_calls)"
+eq "timeout: delivered, pending cleared" null "$(st .alert_pending)"
+# A plain failure (refused) still retries on the very next run.
+reset
+touch "$STUB/alert_fail"
+run_once 2026-12-02T22:00:00Z "$FAIL_V4"
+run_once 2026-12-02T22:00:30Z "$FAIL_V4"
+run_once 2026-12-02T22:01:00Z "$FAIL_V4"
+eq "refused: retried next run (no backoff)" 2 "$(alert_calls)"
+eq "refused: no next_try_s" null "$(st .alert_pending.next_try_s)"
 
 if [ "$fail" -eq 0 ]; then
   echo "ALL PASS ($pass assertions)"
