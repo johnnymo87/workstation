@@ -67,7 +67,7 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
           "BREAKGLASS_PROBE_GOOSE_BIN=${gooseBreakglass}/bin/goose-breakglass"
           "BREAKGLASS_PROBE_CLAUDE_BIN=${claudeBreakglass}/bin/claude-breakglass"
           "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.bash ]}:/home/dev/.nix-profile/bin:/run/current-system/sw/bin"
-        ];
+        ] ++ lib.optional isCloudbox "BREAKGLASS_PROBE_CLAUDE_MODEL=claude-opus-5-5";
         ExecStart = "${breakglassProbe}/bin/breakglass-probe";
       };
     };

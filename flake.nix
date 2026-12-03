@@ -2991,8 +2991,8 @@
         CLAUDE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/claude-breakglass { claudeCode = devboxPkgs.claude-code; }}/bin/claude-breakglass";
       } ''
         bash ${self}/pkgs/claude-breakglass/test.sh | tee "$TMPDIR/out.txt"
-        grep -q '^claude-breakglass: 17 passed, 0 failed$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 17 claude-breakglass assertions." >&2; exit 1; }
+        grep -q '^claude-breakglass: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 25 claude-breakglass assertions." >&2; exit 1; }
         touch $out
       '';
 

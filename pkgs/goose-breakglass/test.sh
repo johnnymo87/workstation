@@ -79,13 +79,13 @@ out="$(
   GOOSE_BREAKGLASS_CURRENT_LINK="$tmp/cur" \
   GOOSE_BREAKGLASS_ROOT="$tmp/root2" \
   GOOSE_BREAKGLASS_PROJECT_FILE="$tmp/project" \
-  "$BIN" --model claude-sonnet-4-5@20250929 run --no-session -t hi 2>/dev/null
+  "$BIN" --model claude-sonnet-5-5 run --no-session -t hi 2>/dev/null
 )"; rc=$?
 check "fallback to current exits 0" "0" "$rc"
 grep -q '^TAG=current$' <<<"$out" && ok || bad "expected current fallback ($out)"
 grep -q '^ARGS=run --no-session -t hi$' <<<"$out" && ok || bad "expected passthrough args ($out)"
 cfg2="$(cat "$tmp/root2/config/config.yaml")"
-grep -q '^GOOSE_MODEL: claude-sonnet-4-5@20250929$' <<<"$cfg2" && ok || bad "expected model override ($cfg2)"
+grep -q '^GOOSE_MODEL: claude-sonnet-5-5$' <<<"$cfg2" && ok || bad "expected model override ($cfg2)"
 
 # 3. --bin override works and rejects non-executable path
 out="$(
