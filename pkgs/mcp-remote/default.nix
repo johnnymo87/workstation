@@ -54,10 +54,12 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
     fetcherVersion = 4;
-    # pnpm >= 11 sets pnpm_config_force_ignores_platform=true in fetchPnpmDeps
-    # (and fetcherVersion = 4 dumps the v11+ SQLite index to text for
-    # reproducibility). Measured on aarch64-linux with pnpm 12.9.0; verify on aarch64-darwin.
-    hash = "sha256-c+OcqAH9oy0oBjJ8bID20c1qBhS86MuGdlocE8lK4Dc=";
+    # pnpm 12's fetchPnpmDeps tarball still differs between Linux and Darwin.
+    hash =
+      if stdenv.hostPlatform.isDarwin then
+        "sha256-bC4TlgDrKo7bmgvZRnRo4150tGxbs+dvoJj68R1bhm8="
+      else
+        "sha256-c+OcqAH9oy0oBjJ8bID20c1qBhS86MuGdlocE8lK4Dc=";
   };
 
   nativeBuildInputs = [

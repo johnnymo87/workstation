@@ -56,7 +56,12 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-uN4wlonw1sxkL61cIUpbsww49BA2bDxejj7na0Rfo3w=";
+    # pnpm 12's fetchPnpmDeps tarball still differs between Linux and Darwin.
+    hash =
+      if stdenv.hostPlatform.isDarwin then
+        "sha256-csoDoeiVaCEqC7jN69n06Z+l7qvDYDkEsBXMxRNKho4="
+      else
+        "sha256-uN4wlonw1sxkL61cIUpbsww49BA2bDxejj7na0Rfo3w=";
   };
 
   nativeBuildInputs = [
