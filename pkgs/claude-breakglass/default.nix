@@ -8,13 +8,21 @@
 #   - cloudbox / darwin (hostMode = "vertex"): direct Vertex via ADC
 #     (CLAUDE_CODE_USE_VERTEX=1, CLOUD_ML_REGION=global, project ID read
 #     dynamically from /run/secrets/google_cloud_project, GOOGLE_CLOUD_PROJECT,
-#     or macOS Keychain google-cloud-project).
+#     or macOS Keychain google-cloud-project), with primary, tier-alias,
+#     small/fast, and subagent models pinned to current non-deprecated Vertex
+#     models (otherwise Claude Code's 3P Vertex probe and default tier fall
+#     back to deprecated claude-sonnet-4-5@20250929).
 #   - devbox (hostMode = "max"): direct Anthropic via Claude Max subscription
 #     login (~/.claude/.credentials.json), bypassing cfp-shaper/teamclaude.
 { writeShellApplication
 , coreutils
 , claudeCode
 , hostMode ? "vertex" # "vertex" (cloudbox, darwin) | "max" (devbox)
+, defaultModel ? "claude-opus-5-5"
+, defaultOpusModel ? "claude-opus-5-5"
+, defaultSonnetModel ? "claude-sonnet-5-5"
+, defaultHaikuModel ? "claude-haiku-5-5"
+, defaultSubagentModel ? "claude-sonnet-5-5"
 }:
 
 writeShellApplication {
@@ -55,6 +63,12 @@ writeShellApplication {
         CLAUDE_CODE_USE_VERTEX="1" \
         ANTHROPIC_VERTEX_PROJECT_ID="$project_id" \
         CLOUD_ML_REGION="global" \
+        ANTHROPIC_MODEL="${defaultModel}" \
+        ANTHROPIC_DEFAULT_OPUS_MODEL="${defaultOpusModel}" \
+        ANTHROPIC_DEFAULT_SONNET_MODEL="${defaultSonnetModel}" \
+        ANTHROPIC_DEFAULT_HAIKU_MODEL="${defaultHaikuModel}" \
+        ANTHROPIC_SMALL_FAST_MODEL="${defaultHaikuModel}" \
+        CLAUDE_CODE_SUBAGENT_MODEL="${defaultSubagentModel}" \
         DISABLE_AUTOUPDATER="1" \
         "$claude_bin" "$@"
     elif [ "$host_mode" = "max" ]; then
@@ -62,6 +76,12 @@ writeShellApplication {
         -u ANTHROPIC_BASE_URL \
         -u ANTHROPIC_AUTH_TOKEN \
         -u ANTHROPIC_API_KEY \
+        -u ANTHROPIC_MODEL \
+        -u ANTHROPIC_DEFAULT_OPUS_MODEL \
+        -u ANTHROPIC_DEFAULT_SONNET_MODEL \
+        -u ANTHROPIC_DEFAULT_HAIKU_MODEL \
+        -u ANTHROPIC_SMALL_FAST_MODEL \
+        -u CLAUDE_CODE_SUBAGENT_MODEL \
         -u CLAUDE_CODE_USE_VERTEX \
         -u ANTHROPIC_VERTEX_BASE_URL \
         -u ANTHROPIC_VERTEX_PROJECT_ID \
