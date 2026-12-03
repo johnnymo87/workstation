@@ -59,11 +59,6 @@
       inherit (inputs) nixpkgs-cloudflared;
     };
 
-    # setproctitle's fork tests segfault on Darwin and block azure-cli, which
-    # is a HOME package (home.base.nix). Shared by the darwin system and the
-    # Mac's standalone home-manager so the two evaluate one package set.
-    setproctitleDarwinOverlay = import ./overlays/setproctitle-darwin.nix;
-
     # Centralized pkgs definition to prevent drift
     pkgsFor = system: import nixpkgs {
       inherit system;
@@ -80,17 +75,12 @@
 
     # The package set the Mac's standalone home-manager evaluates against.
     # It must equal the darwin system's pkgs (same nixpkgs, same allowUnfree,
-    # same overlays in the same order: the flake-level module below puts
-    # cloudflared first, then configuration.nix adds setproctitle). Home-manager
-    # used to be a nix-darwin module with useGlobalPkgs, which guaranteed that;
-    # standalone it has to be kept true by hand. Drift here does not break
-    # anything loudly -- it silently rebuilds, and silently changes the store
-    # path in every launchd plist, which re-bootstraps (restarts) those agents.
-    darwinHomePkgs = import nixpkgs {
-      system = darwinSystem;
-      config.allowUnfree = true;
-      overlays = [ cloudflaredOverlay setproctitleDarwinOverlay ];
-    };
+    # same overlays in the same order). Home-manager used to be a nix-darwin
+    # module with useGlobalPkgs, which guaranteed that; standalone it has to
+    # be kept true by hand. Drift here does not break anything loudly -- it
+    # silently rebuilds, and silently changes the store path in every launchd
+    # plist, which re-bootstraps (restarts) those agents.
+    darwinHomePkgs = darwinPkgs;
 
     # Self-packaged tools (updated via nix-update in CI)
     localPkgsFor = system: let
