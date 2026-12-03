@@ -11,7 +11,7 @@
 #      tool call per wrapper (Linux systemd user timer on cloudbox & devbox;
 #      cloudbox also pins BREAKGLASS_PROBE_CLAUDE_MODEL explicitly to match
 #      claude-breakglass's Vertex default).
-{ config, pkgs, lib, isDevbox, isCloudbox, isDarwin, ... }:
+{ config, pkgs, lib, localPkgs, isDevbox, isCloudbox, isDarwin, ... }:
 
 let
   gooseCli = pkgs.callPackage ../../pkgs/goose { };
@@ -23,7 +23,7 @@ let
   };
 
   claudeBreakglass = pkgs.callPackage ../../pkgs/claude-breakglass {
-    claudeCode = pkgs.claude-code;
+    claudeCode = localPkgs.claude-code;
     hostMode = if isDevbox then "max" else "vertex";
   };
 
@@ -34,7 +34,7 @@ in
 lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
   {
     home.packages = [
-      pkgs.claude-code
+      localPkgs.claude-code
       gooseBreakglass
       claudeBreakglass
       breakglassProbe
