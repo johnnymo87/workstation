@@ -6765,7 +6765,9 @@ EOF
   # `ethtool -K eth0 rx-gro-hw on`.
   systemd.services.gve-rx-gro-hw-off = {
     description = "Disable gve hardware RX GRO on eth0 (breaks forwarded TCP to containers)";
-    wantedBy = [ "multi-user.target" ];
+    # The device too, so a gve unbind/rebind (a new netdev, feature back on)
+    # re-runs it; bindsTo stops it when eth0 goes away.
+    wantedBy = [ "multi-user.target" "sys-subsystem-net-devices-eth0.device" ];
     bindsTo = [ "sys-subsystem-net-devices-eth0.device" ];
     after = [ "sys-subsystem-net-devices-eth0.device" ];
     before = [ "docker.service" ];
