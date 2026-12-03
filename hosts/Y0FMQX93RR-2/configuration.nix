@@ -86,11 +86,6 @@ in
   # Allow unfree
   nixpkgs.config.allowUnfree = true;
 
-  # setproctitle fork tests segfault on Darwin; see the overlay file. The same
-  # overlay is applied to the standalone home-manager's pkgs (darwinHomePkgs in
-  # flake.nix) so system and home evaluate one package set.
-  nixpkgs.overlays = [ (import ../../overlays/setproctitle-darwin.nix) ];
-
   # Primary user (single-user laptop ergonomics)
   system.primaryUser = mac.username;
 
