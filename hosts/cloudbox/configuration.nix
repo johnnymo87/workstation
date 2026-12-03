@@ -6751,6 +6751,42 @@ EOF
   networking.dhcpcd.denyInterfaces = [ "veth*" "docker*" "br-*" "lgtm-sample*" ];
   networking.dhcpcd.persistent = true;
 
+  # Turn off gve's hardware receive GRO on eth0. With it on, the 26.11 kernel
+  # (6.18.66, booted 2026-12-03 19:56Z) dropped every forwarded TCP data
+  # segment that arrived without PSH: they passed tcpdump on eth0 and died in
+  # validate_xmit_skb (kfree_skb reason NOT_SPECIFIED) on the way to the docker
+  # bridge. Retransmits died the same way, so every TLS handshake from every
+  # container hung ("net/http: TLS handshake timeout"), while the host's own
+  # sockets, which never forward, were fine. lgtm-mono could not reach GitHub
+  # for 2.5 h. The same failure showed at container MTU 1460, so this is not
+  # MTU. The previous boot (6.18.64) had none of it. Software GRO still
+  # coalesces, so the host loses little. Re-test before removing this: start a
+  # container, run curl https://api.github.com in it, then
+  # `ethtool -K eth0 rx-gro-hw on`.
+  systemd.services.gve-rx-gro-hw-off = {
+    description = "Disable gve hardware RX GRO on eth0 (breaks forwarded TCP to containers)";
+    # The device too, so a gve unbind/rebind (a new netdev, feature back on)
+    # re-runs it; bindsTo stops it when eth0 goes away.
+    wantedBy = [ "multi-user.target" "sys-subsystem-net-devices-eth0.device" ];
+    bindsTo = [ "sys-subsystem-net-devices-eth0.device" ];
+    after = [ "sys-subsystem-net-devices-eth0.device" ];
+    before = [ "docker.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    path = [ pkgs.ethtool pkgs.gnugrep ];
+    script = ''
+      ethtool -K eth0 rx-gro-hw off
+      ethtool -k eth0 | grep -q '^rx-gro-hw: off' || {
+        echo "rx-gro-hw is still on for eth0:" >&2
+        ethtool -k eth0 | grep rx-gro-hw >&2
+        exit 1
+      }
+      echo "eth0 rx-gro-hw off"
+    '';
+  };
+
   # Disable Google OS Login (we manage users/keys declaratively via NixOS)
   security.googleOsLogin.enable = lib.mkForce false;
   users.mutableUsers = false;
