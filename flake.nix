@@ -3194,16 +3194,16 @@
           echo "GATE FAILURE: stallwatch_picker.model did not report expected 183 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  stallwatch_picker\.spec unit tests (159 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: stallwatch_picker.spec did not report expected 159 assertions." >&2
+        grep -q '^PASS  stallwatch_picker\.spec unit tests (165 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: stallwatch_picker.spec did not report expected 165 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.source unit tests (110 assertions via nvim -l)' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: stallwatch_picker.source did not report expected 110 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  stallwatch_picker\.init unit tests (144 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: stallwatch_picker.init did not report expected 144 assertions." >&2
+        grep -q '^PASS  stallwatch_picker\.init unit tests (147 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: stallwatch_picker.init did not report expected 147 assertions." >&2
           exit 1
         }
         touch $out
