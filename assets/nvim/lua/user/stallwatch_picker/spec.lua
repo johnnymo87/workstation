@@ -21,7 +21,6 @@ M.NOT_ENABLED_MARK = "[disabled]"
 M.WAKE_PENDING_MARK = "⏳"
 M.COORD_MARK = { live = "●", dir_missing = "✗", unresolved = "?", none = "○", unsupported = "○" }
 M.PREVIEW_TITLE = "Program brief"
-M.BRIEF_UPDATE_MAX_LINES = 8
 M.BRIEF_WORKERS_MAX = 5
 
 local function oneline(s)
@@ -327,6 +326,10 @@ end
 
 local function brief_status_line(prow, now_ms)
   local parts = {}
+  local tag = nonempty(prow.tag)
+  if tag then
+    table.insert(parts, tag)
+  end
   local c = type(prow.coord) == "table" and prow.coord or {}
   if type(c.row) == "table" then
     table.insert(parts, nonempty(c.row.effective_state) or "?")
@@ -521,13 +524,7 @@ function M.program_brief_lines(prow, now_ms, live_workers)
         local age = iso_age(lu.at, now_ms)
         table.insert(block, age and ("LAST UPDATE (" .. age .. " ago)") or "LAST UPDATE")
         local cleaned = (lu_text:gsub("\r", ""):gsub("%s+$", ""))
-        local n = 0
         for line in (cleaned .. "\n"):gmatch("([^\n]*)\n") do
-          n = n + 1
-          if n > M.BRIEF_UPDATE_MAX_LINES then
-            table.insert(block, "…")
-            break
-          end
           table.insert(block, line)
         end
       end

@@ -639,7 +639,7 @@ do
   previewer.define_preview({ state = { bufnr = buf1 } }, { value = alpha_prog })
   local body1 = table.concat(vim.api.nvim_buf_get_lines(buf1, 0, -1, false), "\n")
   check(#spawns == 0, "hovering alpha spawns zero subprocesses (no goose export)")
-  check(body1:find("idle · 3 unread", 1, true) ~= nil, "status strip shows state and unread")
+  check(body1:find("alpha · idle · 3 unread", 1, true) ~= nil, "status strip shows tag, state, and unread")
   check(body1:find("~$1.50 today", 1, true) ~= nil, "status strip shows spend today")
   check(body1:find("NEEDS YOU", 1, true) ~= nil, "shows NEEDS YOU section")
   check(body1:find("ALERTS FIRING", 1, true) ~= nil, "shows ALERTS FIRING section")
@@ -650,13 +650,43 @@ do
   check(body1:find("quiet tick", 1, true) ~= nil, "shows quiet tick note")
   check(body1:find("Shipped %(24h%): PR #10 merged") ~= nil, "shows 24h completions")
 
-  -- Missing brief degrades cleanly without error or spawns.
+  -- Switching selection to beta re-renders the preview to beta (not cached on alpha).
   local buf2 = vim.api.nvim_create_buf(false, true)
   previewer.define_preview({ state = { bufnr = buf2 } }, { value = beta_prog })
   local body2 = table.concat(vim.api.nvim_buf_get_lines(buf2, 0, -1, false), "\n")
   check(#spawns == 0, "hovering beta spawns zero subprocesses")
-  check(body2:find("no coord", 1, true) ~= nil, "beta without brief shows status strip")
+  check(body2:find("beta · no coord", 1, true) ~= nil, "beta without brief shows tag + status strip")
   check(body2:find("Nothing waiting on you", 1, true) ~= nil, "beta with no items shows Nothing waiting on you")
+  check(not body2:find("alpha", 1, true), "beta preview does not leak alpha content")
+end
+
+-- init.open joins coordinator rows via model.index_rows(snap.rows) so live
+-- coordinators render their real effective_state + unread (never "coord ?").
+do
+  local snap = vim.deepcopy(SNAP)
+  table.insert(snap.rows, {
+    id = "goose:20990101_1",
+    pigeon_session_id = "gse_42ee2165-0000-4000-8000-00000000abcd",
+    effective_state = "working",
+    unread_state = "counted",
+    unread = 7,
+    dir_missing = false,
+  })
+  local before = #new_calls
+  init.open({
+    flow = ctrl,
+    fetch = function(_o, cb) cb(snap, nil) end,
+    system = function() return { pid = 1, kill = function() end } end,
+  })
+  local p1 = new_calls[before + 1]
+  local previewer = p1.defaults.previewer
+  local alpha_row = p1.defaults.finder.results[1]
+  local buf = vim.api.nvim_create_buf(false, true)
+  previewer.define_preview({ state = { bufnr = buf } }, { value = alpha_row })
+  local line1 = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]
+  check(line1:find("alpha · working · 7 unread", 1, true) ~= nil,
+    "init.open resolves live coordinator state instead of 'coord ?', got: " .. tostring(line1))
+  check(not line1:find("coord ?", 1, true), "live coordinator never renders 'coord ?'")
 end
 
 -- ID SEARCH (workstation-klqw): typing a coordinator's id on Screen 1 finds its

@@ -329,7 +329,7 @@ do
   local lines = spec.program_brief_lines(live_prow, NOW, workers)
   local body = table.concat(lines, "\n")
 
-  check(lines[1] == "idle · 4 unread · ran 10m ago · ~$2.50 today · ⚠ 2 alerts (1 novel)",
+  check(lines[1] == "alpha · idle · 4 unread · ran 10m ago · ~$2.50 today · ⚠ 2 alerts (1 novel)",
     "status strip, got: " .. lines[1])
   check(body:find("NEEDS YOU\n", 1, true) ~= nil, "NEEDS YOU header (top_reason pins to top item)")
   check(body:find("why: Top urgent decision.", 1, true) ~= nil, "top_reason shown under top item")
@@ -344,11 +344,40 @@ do
   check(body:find("Shipped %(24h%): PR #10 shipped") ~= nil, "Shipped (24h) line")
   check(body:find("%+1 blocker, 1 follow_up, 1 info") ~= nil, "footer counts remaining items across all kinds")
 
+  -- No line/character truncation: long multi-line LAST UPDATE and long quiet_tick render in full.
+  local long_lines = {}
+  for i = 1, 20 do
+    table.insert(long_lines, string.format("Update line %02d with full text preserved", i))
+  end
+  local long_quiet = "Nothing new in this wake. " .. string.rep("detail ", 30) .. "end-marker."
+  local full_prow = {
+    tag = "longprog",
+    coord = {
+      state = "live",
+      goose_id = "20990101_2",
+      row = { effective_state = "working", unread_state = "counted", unread = 0 },
+    },
+    items = {},
+    brief = {
+      last_update = { text = table.concat(long_lines, "\n"), at = "2026-01-01T11:50:00+00:00" },
+      quiet_tick = { text = long_quiet, at = "2026-01-01T11:58:00+00:00" },
+    },
+  }
+  local full_out = spec.program_brief_lines(full_prow, NOW, {})
+  local full_body = table.concat(full_out, "\n")
+  check(full_out[1] == "longprog · working · 0 unread", "live working coord status strip, got: " .. full_out[1])
+  check(full_body:find("Update line 01 with full text preserved", 1, true) ~= nil, "first line of long update present")
+  check(full_body:find("Update line 20 with full text preserved", 1, true) ~= nil, "20th line of long update present (not clipped at 8 lines)")
+  check(not full_body:find("\n…\n", 1, true), "no ellipsis truncation line in LAST UPDATE")
+  check(full_body:find("end-marker.", 1, true) ~= nil, "long quiet_tick rendered in full without clipping")
+
   -- Degrades gracefully when brief is nil/missing (older items.sh) and when no items need user.
   local quiet_lines = spec.program_brief_lines({ tag = "empty", coord = { state = "none" }, items = {} }, NOW, {})
   local quiet_body = table.concat(quiet_lines, "\n")
-  check(quiet_lines[1] == "no coord", "missing brief still renders status strip")
+  check(quiet_lines[1] == "empty · no coord", "missing brief still renders status strip, got: " .. quiet_lines[1])
   check(quiet_body:find("Nothing waiting on you", 1, true) ~= nil, "empty items -> Nothing waiting on you")
+  local unres_lines = spec.program_brief_lines({ tag = "ghost", coord = { state = "unresolved", goose_id = "20990101_9" }, items = {} }, NOW, {})
+  check(unres_lines[1] == "ghost · coord ?", "unresolved coord shows coord ?, got: " .. unres_lines[1])
   check(spec.program_brief_lines(nil, NOW, nil)[1] == "(unnamed)", "nil prow degrades safely")
 end
 
