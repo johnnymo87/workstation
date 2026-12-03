@@ -73,12 +73,15 @@ out="$(
 )"; rc=$?
 check "vertex missing project exits 1" "1" "$rc"
 
-# 3. Max mode (devbox) clears Vertex + proxy + API key env so direct Max OAuth is used
+# 3. Max mode (devbox) clears Vertex + proxy + API key + model pin env so direct Max OAuth uses Anthropic defaults
 out="$(
   CLAUDE_CODE_USE_VERTEX="1" \
   ANTHROPIC_VERTEX_PROJECT_ID="leak" \
   ANTHROPIC_BASE_URL="http://127.0.0.1:3457" \
   ANTHROPIC_API_KEY="teamclaude-managed" \
+  ANTHROPIC_MODEL="vertex-leak" \
+  ANTHROPIC_DEFAULT_SONNET_MODEL="vertex-leak" \
+  CLAUDE_CODE_SUBAGENT_MODEL="vertex-leak" \
   OPENCODE_DB="/tmp/old.db" \
   CLAUDE_BREAKGLASS_HOST_MODE="max" \
   CLAUDE_BREAKGLASS_BIN="$tmp/fake-claude" \
@@ -90,8 +93,9 @@ grep -q '^ANTHROPIC_VERTEX_PROJECT_ID=<unset>$' <<<"$out" && ok || bad "project 
 grep -q '^ANTHROPIC_BASE_URL=<unset>$' <<<"$out" && ok || bad "base url leaked in max mode ($out)"
 grep -q '^ANTHROPIC_API_KEY=<unset>$' <<<"$out" && ok || bad "api key leaked in max mode ($out)"
 grep -q '^OPENCODE_DB=<unset>$' <<<"$out" && ok || bad "OPENCODE_DB leaked in max mode ($out)"
-grep -q '^ANTHROPIC_MODEL=<unset>$' <<<"$out" && ok || bad "ANTHROPIC_MODEL unexpectedly set in max mode ($out)"
-grep -q '^ANTHROPIC_DEFAULT_SONNET_MODEL=<unset>$' <<<"$out" && ok || bad "ANTHROPIC_DEFAULT_SONNET_MODEL unexpectedly set in max mode ($out)"
+grep -q '^ANTHROPIC_MODEL=<unset>$' <<<"$out" && ok || bad "ANTHROPIC_MODEL leaked in max mode ($out)"
+grep -q '^ANTHROPIC_DEFAULT_SONNET_MODEL=<unset>$' <<<"$out" && ok || bad "ANTHROPIC_DEFAULT_SONNET_MODEL leaked in max mode ($out)"
+grep -q '^CLAUDE_CODE_SUBAGENT_MODEL=<unset>$' <<<"$out" && ok || bad "CLAUDE_CODE_SUBAGENT_MODEL leaked in max mode ($out)"
 grep -q '^DISABLE_AUTOUPDATER=1$' <<<"$out" && ok || bad "DISABLE_AUTOUPDATER not set in max mode ($out)"
 
 echo "claude-breakglass: $pass passed, $fail failed"

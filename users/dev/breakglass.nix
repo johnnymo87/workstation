@@ -8,8 +8,9 @@
 #      via ~/.claude/skills (non-destructive activation so pre-existing files
 #      never abort home-switch / pull-workstation).
 #   3. breakglass-probe: weekly alert-only smoke test executing one read-only
-#      tool call per wrapper using each wrapper's default model (Linux systemd
-#      user timer on cloudbox & devbox).
+#      tool call per wrapper (Linux systemd user timer on cloudbox & devbox;
+#      cloudbox also pins BREAKGLASS_PROBE_CLAUDE_MODEL explicitly to match
+#      claude-breakglass's Vertex default).
 { config, pkgs, lib, isDevbox, isCloudbox, isDarwin, ... }:
 
 let
