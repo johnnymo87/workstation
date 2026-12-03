@@ -1339,7 +1339,7 @@ lib.mkIf isCloudbox {
       if ${pkgs.nix}/bin/nix eval "$repo#packages.aarch64-linux.home-manager.name" >/dev/null 2>&1; then
         ${pkgs.nix}/bin/nix run "$repo#home-manager" -- switch --flake "$repo#cloudbox"
       else
-        ${pkgs.nix}/bin/nix run github:nix-community/home-manager/release-26.05 -- switch --flake "$repo#cloudbox"
+        ${pkgs.nix}/bin/nix run github:nix-community/home-manager/release-26.11 -- switch --flake "$repo#cloudbox"
       fi
 
       echo "Update complete"

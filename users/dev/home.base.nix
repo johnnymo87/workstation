@@ -1659,7 +1659,7 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
         editorconfig git_config gitcommit gitignore go
         html http javascript json json5 lua luadoc
         make markdown markdown_inline nix python
-        regex ruby sql ssh_config tmux toml
+        regex ruby sql ssh_config toml
         typescript vimdoc xml yaml
       ]))
       (pkgs.vimUtils.buildVimPlugin {

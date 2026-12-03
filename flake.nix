@@ -2,15 +2,15 @@
   description = "Workstation configuration";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
     nix-darwin = {
-      url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -1016,7 +1016,10 @@
         globalEnv = cfg.systemd.globalEnvironment or { };
         systemdUnits = cfg.systemd.units or { };
 
-        script = if svc != null && svc ? script && builtins.isString svc.script then svc.script else "";
+        script =
+          if svc != null && svc ? script && builtins.isString svc.script && svc.script != "" then svc.script
+          else if svc != null && svc ? serviceConfig && builtins.isString (svc.serviceConfig.ExecStart or null) then svc.serviceConfig.ExecStart
+          else "";
         iniMatch = builtins.match ".*grafana server [^\n]*-config ([^ \n]+).*" script;
         rawIniPath =
           if iniMatch != null then builtins.head iniMatch

@@ -152,10 +152,10 @@ def _handle_signal(signum, frame):
     sys.exit(128 + signum)
 
 
-def _watch_stdin():
+def _watch_stdin(stdin_fd):
     p = select.poll()
     try:
-        p.register(sys.stdin.fileno(), select.POLLHUP | select.POLLERR)
+        p.register(stdin_fd, select.POLLHUP | select.POLLERR)
     except Exception as exc:
         sys.stderr.write(f"ro-shell: failed to register stdin with poll: {exc}\n")
         return
@@ -258,8 +258,13 @@ def working_dir_from(ctx):
         meta = ctx.request_context.meta
     except Exception:
         return None
-    extra = (getattr(meta, "model_extra", None) or {}) if meta is not None else {}
-    wd = extra.get("agent-working-dir")
+    if meta is None:
+        return None
+    if isinstance(meta, dict):
+        wd = meta.get("agent-working-dir")
+    else:
+        extra = getattr(meta, "model_extra", None) or {}
+        wd = extra.get("agent-working-dir")
     return wd if isinstance(wd, str) and os.path.isdir(wd) else None
 
 
@@ -267,13 +272,24 @@ def main():
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGHUP, _handle_signal)
 
-    # Watch stdin in a background thread so if stdin closes (e.g. goose disconnects)
-    # during an in-flight tool execution, running child processes are killed immediately.
-    threading.Thread(target=_watch_stdin, daemon=True).start()
+    # Duplicate fd 0 before mcp.run() starts: mcp 2.x's stdio_server() moves the
+    # wire stdin to a private fd and redirects fd 0 to /dev/null, so polling fd 0
+    # directly would never observe client disconnect (POLLHUP). os.dup() sets
+    # O_CLOEXEC (PEP 446), so child processes do not inherit this watcher fd.
+    try:
+        stdin_fd = os.dup(sys.stdin.fileno())
+    except Exception as exc:
+        sys.stderr.write(f"ro-shell: failed to dup stdin: {exc}\n")
+        stdin_fd = None
+    if stdin_fd is not None:
+        threading.Thread(target=_watch_stdin, args=(stdin_fd,), daemon=True).start()
 
-    from mcp.server.fastmcp import Context, FastMCP
+    try:
+        from mcp.server.mcpserver import Context, MCPServer
+    except ModuleNotFoundError:
+        from mcp.server.fastmcp import Context, FastMCP as MCPServer
 
-    mcp = FastMCP("ro-shell")
+    mcp = MCPServer("ro-shell")
 
     @mcp.tool(description=SHELL_DOCSTRING)
     def shell(command: str, timeout_secs: int = DEFAULT_TIMEOUT, ctx: Context = None) -> str:
