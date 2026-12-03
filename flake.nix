@@ -95,11 +95,18 @@
     # Self-packaged tools (updated via nix-update in CI)
     localPkgsFor = system: let
       p = pkgsFor system;
+      unstablePkgs = import inputs.nixpkgs-unstable {
+        inherit system;
+        config.allowUnfree = true;
+      };
       goose = p.callPackage ./pkgs/goose { };
       goose-link = p.callPackage ./pkgs/goose-link { };
       ro-shell = p.callPackage ./pkgs/ro-shell { };
       cfp = p.callPackage ./pkgs/claude-failover-proxy { };
     in {
+      # Claude Code from nixpkgs-unstable (>= 2.1.280 required by Vertex for
+      # claude-opus-5-5; stable nixpkgs 26.05 ships 2.1.223 which 400s).
+      claude-code = unstablePkgs.claude-code;
       ask-question = p.callPackage ./pkgs/ask-question { };
       # Named `bazel-scope` rather than `bazel`: the DERIVATION provides bin/bazel
       # (it has to shadow the real one on PATH), but a flake output called `bazel`
@@ -2988,7 +2995,7 @@
 
       claude-breakglass = devboxPkgs.runCommand "claude-breakglass-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
-        CLAUDE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/claude-breakglass { claudeCode = devboxPkgs.claude-code; }}/bin/claude-breakglass";
+        CLAUDE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/claude-breakglass { claudeCode = (localPkgsFor devboxSystem).claude-code; }}/bin/claude-breakglass";
       } ''
         bash ${self}/pkgs/claude-breakglass/test.sh | tee "$TMPDIR/out.txt"
         grep -q '^claude-breakglass: 26 passed, 0 failed$' "$TMPDIR/out.txt" || {
