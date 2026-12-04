@@ -101,19 +101,24 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   wake comes back over the relay. `add --quota` stays cloudbox-only (exit 1),
   as do `extend` and `reopen` (exit 2); `--program` works only for a program
   run on this same host (exit 4 otherwise, and always on macOS). Any other
-  exit 2 there means that host's eng-agent-platform checkout is missing (use
-  `swarm_schedule`) or predates the relay (stderr says "runs on cloudbox
-  only"; say so in your report).
+  exit 2 there means that host's eng-agent-platform checkout is missing or
+  predates the relay (stderr says "runs on cloudbox only"): use
+  `swarm_schedule`, and for a stale checkout say in your report that it needs
+  `git pull --ff-only`.
 - **Exit 6 means do NOT re-run.** A relayed `add` or `cancel` that times out
-  exits 6: it was sent to cloudbox and its outcome is unknown. Check `agent-wait
-  list --mine` in about 5 minutes, and a notice (`wait.registered`,
-  `wait.refused`, or the cancel equivalent) may arrive as a swarm message. A
-  read (`list`, `show`) that times out exits 5 and is safe to retry.
+  exits 6: it was sent to cloudbox and its outcome is unknown, and a re-run
+  with a relative `--at` or `--deadline` registers a duplicate. Run
+  `agent-wait list --mine` (`--program <tag>` for a program wait) once; if the
+  wait is not there yet, do not sleep or poll: end the turn reporting it as
+  *unconfirmed*. A `wait.registered` or `wait.refused` swarm message arrives
+  when cloudbox processes it (`wait.cancelled` / `wait.cancel_refused` for a
+  cancel). A read (`list`, `show`) that times out exits 5 and is safe to
+  retry.
 
 A wait on a person with no thread or conversation to watch has no checker: that is still a
 timed wake, or a word to whoever tracks it. When only the date matters, either
-tool works; `--at` survives a deleted worktree (the wake reroutes) and has no
-30-day limit. A goose worker (pull mode) cannot receive `swarm_schedule` wakes,
+tool works; `--at` survives a deleted worktree on cloudbox (the wake
+reroutes) and has no 30-day limit. A goose worker (pull mode) cannot receive `swarm_schedule` wakes,
 so its timed wake is `agent-wait add --at`.
 
 ## Arguments worth knowing

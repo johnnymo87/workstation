@@ -184,12 +184,11 @@ repos, which hosts), the wake budget, and how to check it is working:
    from the PR branch if it is gone; never work at a shared repo root). If the
    head has commits you do not recognise, stop and say so.
 2. Run one `monitor-pr.py` pass. The payload is what a sweep saw; this is now.
-3. Fix: real failures in your diff; re-run a flake rather than editing code
-   and end the turn (if the re-run fails again, the shepherd wakes you again,
-   up to twice per commit; once you have had three wakes for one commit, a
-   further failure there reaches nobody, so push a fix or tell the human rather
-   than re-running once more); if trunk
-   itself is red, say so and stop. Put the payload's
+3. Fix: real failures in your diff; a flake, re-run once rather than editing
+   code, and end the turn. If a later wake says the re-run failed again on
+   this commit, treat the failure as real: push a fix or tell the human (the
+   shepherd stops at three wakes per commit, so a further re-run could fail
+   unseen for 3 days). If trunk itself is red, say so and stop. Put the payload's
    `X-Shepherd-Wake: <owner>/<repo>#<n>` trailer on each commit.
 4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human

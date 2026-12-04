@@ -122,11 +122,12 @@ it, and passes already run count against it:
    depend on the rollout before you start.
 2. **Still exit 3 at the cap:** end the turn and schedule **one** wake an
    hour out (`scheduling-wakes`; there is no rollout checker, so it is a timed
-   wake). Use `agent-wait add --at +1h --note "<payload>"` (on the Mac it
-   relays to cloudbox): a merged branch's worktree is pruned nightly, and a
-   `swarm_schedule` wake into a deleted directory never runs. Only if
-   `agent-wait` exits 2 (no checkout on this host), `swarm_schedule` with
-   `after: "1h"`; on exit 6, do not re-run it. The payload carries the full invocation, "wake 1 of 2", and
+   wake). On cloudbox, `agent-wait add --at +1h --note "<payload>"`: a
+   merged branch's worktree is pruned nightly, and a `swarm_schedule` wake
+   into a deleted directory never runs. On the Mac either works (`agent-wait`
+   relays to cloudbox there); if it exits 2, use `swarm_schedule` with
+   `after: "1h"`, and on exit 6 do not re-run it: end the turn calling the
+   wake unconfirmed. The payload carries the full invocation, "wake 1 of 2", and
    that the 15 passes are spent, so the count survives compaction. On that
    wake: one pass, no new 15.
 3. **At most two such wakes.** Still rolling after the second: stop and tell

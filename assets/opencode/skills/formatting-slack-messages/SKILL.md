@@ -102,8 +102,8 @@ agent-wait add --slack https://<workspace>.slack.com/archives/C0123ABCD/p1731500
 
 **When `agent-wait` cannot register a watch:**
 
-- **Exit `6` (devbox or macOS):** the request was sent to cloudbox but its outcome is unknown. **Do not re-run it.** Check `agent-wait list --mine` in about 5 minutes and quote the id from there; if no wait appears, report the thread as **unwatched**.
-- **`agent-wait` missing or exits `2` (devbox or macOS):** that host has no eng-agent-platform checkout, so nothing can register. **Do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
+- **Exit `6` (devbox or macOS):** the request was sent to cloudbox but its outcome is unknown. **Do not re-run it** (a relative `--deadline` makes a re-run a duplicate). Run `agent-wait list --mine` once (`--program <tag>` for a program wait) and quote the id if it is there; if not, do not sleep or poll: report the watch as **unconfirmed**. A `wait.registered` or `wait.refused` swarm message arrives when cloudbox processes it.
+- **`agent-wait` missing or exits `2` (devbox or macOS):** that host's eng-agent-platform checkout is missing, or predates the relay (stderr says "runs on cloudbox only"; report that it needs `git pull --ff-only`), so nothing can register. **Do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
 - **Any other non-zero exit:** fix the invocation (e.g. permalink format or channel access); if it still fails, report the thread as **unwatched** rather than moving on silently.
 
 ## Attaching a file

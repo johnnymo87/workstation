@@ -69,8 +69,8 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   base requires, so a review still on its way can be merged over, and on a PR
   that is already mergeable (`mergeStateStatus` `CLEAN`) `--auto` merges at
   once. See `SKILL.md`, "Merging".
-- **Re-running a check a third time on the same commit.** A re-run that fails
-  again re-wakes you, but only twice per commit (lgtm-0q1b.54); after the third
-  wake the commit is on a 3-day cooldown and a further failure reaches nobody. A
-  check that has failed three times is not a flake: push a fix, or tell the
-  human.
+- **Re-running a check again after a wake says the re-run failed.** A failure
+  that survives a re-run is not a flake: push a fix, or tell the human. The
+  shepherd re-wakes you on a same-commit failure only twice (lgtm-0q1b.54), and
+  a re-wake can be spent on a sibling check failing late rather than on your
+  re-run, so you cannot count on another wake for that commit.
