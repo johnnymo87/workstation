@@ -9,7 +9,7 @@
 #
 # ONE CONTAINER PER REPO. A personal account has no account-level runners, so
 # a runner registers against exactly one repo (`repo` below), and each
-# container runs one non-ephemeral runner. Labels: the defaults (self-hosted,
+# container runs one EPHEMERAL runner (see "ONE JOB, THEN CLEAN"). Labels: the defaults (self-hosted,
 # Linux, ARM64) plus `cloudbox-ci`, so a workflow asks for
 #   runs-on: [self-hosted, cloudbox-ci]
 #
@@ -24,8 +24,16 @@
 # The egress fence drops anything from a container to the host itself or to a
 # private / link-local range -- which on GCP includes the metadata server
 # (169.254.169.254, i.e. the VM's service-account tokens) and the VPC/VPN
-# ranges. The isolation is against accidents, not hostile code: the repos are
-# the owner's own, and the job never runs as `dev`.
+# ranges. The job never runs as `dev`.
+#
+# ONE JOB, THEN CLEAN. lgtm and claude-failover-proxy have outside
+# collaborators with write access, who can push a branch whose workflow runs
+# here. So nothing a job writes may reach the next job: the runner is
+# ephemeral (it takes one job, exits, and the restart re-registers it), every
+# start wipes HOME (= workDir) and the runner state, PrivateTmp gives each
+# start a fresh /tmp and /var/tmp, and there is NO persistent cache dir (npm,
+# uv and bun caches live under HOME). The job user owns nothing else on the
+# container's disk. The cost is a cold dependency install per job.
 #
 # RESOURCES. Each container is capped (cpus / memoryMax) and pinned to a
 # cpuset (allowedCPUs), and every container lives in machine-pci.slice, which
@@ -134,7 +142,6 @@ let
     systemd.tmpfiles.rules = [
       "d /var/lib/pci       0750 ${ciUser} ${ciUser} -"
       "d /var/lib/pci/work  0750 ${ciUser} ${ciUser} -"
-      "d /var/lib/pci/cache 0750 ${ciUser} ${ciUser} -"
     ];
 
     services.github-runners.pci = {
@@ -145,7 +152,7 @@ let
       name = "${cfg.namePrefix}-${name}";
       extraLabels = cfg.labels;
       replace = true;
-      ephemeral = false;
+      ephemeral = true;
       tokenFile = tokenInContainer;
       tokenType = "access";
       user = ciUser;
@@ -159,10 +166,6 @@ let
         # The container's CPU quota. nproc agrees (the cpuset), but a job can
         # read this rather than trust that.
         PCI_CPUS = toString cfg.cpus;
-        # Warm caches outside the workDir wipe.
-        XDG_CACHE_HOME = "/var/lib/pci/cache";
-        npm_config_cache = "/var/lib/pci/cache/npm";
-        UV_CACHE_DIR = "/var/lib/pci/cache/uv";
       };
 
       extraPackages = ciTools;
@@ -171,12 +174,15 @@ let
         # Keep jobs off the host nix-daemon (see header). List options
         # concatenate, so the upstream entries stay.
         InaccessiblePaths = [ "/nix/var/nix/daemon-socket" ];
-        # LOAD-BEARING, see em-ci-runners.nix: the first registration runs
-        # before the container's veth is up and fails by construction; the
-        # retry 60 s later succeeds. Upstream sets Restart=no.
-        Restart = lib.mkForce "on-failure";
-        RestartSec = "60s";
-        ReadWritePaths = [ "/var/lib/pci/cache" ];
+        # Always: an ephemeral runner exits 0 after its one job and must come
+        # back for the next (upstream's on-success), AND the first
+        # registration after a container start runs before the veth is up and
+        # fails by construction (em-ci-runners.nix explains), so failures must
+        # retry too. 15 s is the gap between jobs; the failing first attempt
+        # still ends inside the 60 s container start timeout, so this cannot
+        # loop the container itself.
+        Restart = lib.mkForce "always";
+        RestartSec = "15s";
         # ProtectHome=yes makes /home mode 000 (EACCES on lookups); tmpfs keeps
         # it hidden but answers ENOENT.
         ProtectHome = "tmpfs";

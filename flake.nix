@@ -907,6 +907,7 @@
           "no public repo in allowedRepos" = !(builtins.any (r: builtins.elem r publicRepos) (pci.allowedRepos or [ ]));
           "runner url matches repo" = builtins.all (n: (runner n).url == "https://github.com/${pci.runners.${n}.repo}") names;
           "runners carry cloudbox-ci" = builtins.all (n: builtins.elem "cloudbox-ci" (runner n).extraLabels) names;
+          "runner is ephemeral (no state between jobs; outside collaborators push here)" = builtins.all (n: (runner n).ephemeral) names;
           "runner user is not dev or root" = builtins.all (n: !(builtins.elem (runner n).user [ "dev" "root" null ])) names;
           "every container in machine-pci.slice" = builtins.all (n: (svc n).Slice or null == "machine-pci.slice") names;
           "every container CPU-capped" = builtins.all (n: (svc n) ? CPUQuota) names;
