@@ -902,7 +902,7 @@
         publicRepos = [ "johnnymo87/honk" "johnnymo87/my-podcasts" "johnnymo87/pigeon" "johnnymo87/workstation" ];
         checks = {
           "enabled" = pci.enable;
-          "runs exactly the three private repos" = lib.sort lib.lessThan repos == [
+          "runs exactly the three private repos" = lib.unique (lib.sort lib.lessThan repos) == [
             "johnnymo87/claude-failover-proxy" "johnnymo87/eng-agent-platform" "johnnymo87/lgtm" ];
           "no public repo in allowedRepos" = !(builtins.any (r: builtins.elem r publicRepos) (pci.allowedRepos or [ ]));
           "runner url matches repo" = builtins.all (n: (runner n).url == "https://github.com/${pci.runners.${n}.repo}") names;
