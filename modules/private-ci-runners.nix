@@ -97,8 +97,22 @@ let
     fi
   '';
 
+  # The jobs' tools. On the runner's PATH, AND in the container's
+  # /run/current-system/sw/bin, because the repos' scripts hardcode that path
+  # the way cloudbox lays it out (lgtm's scripts/lgtm-review execs
+  # /run/current-system/sw/bin/node; eng-agent-platform's lane sandbox shims
+  # exec /run/current-system/sw/bin/git).
+  ciTools = with pkgs; [
+    bash gawk gnused gnugrep coreutils findutils diffutils procps
+    util-linux which file less getent
+    git gnutar gzip zstd xz unzip curl jq sqlite openssh
+    nodejs python3 uv gh shellcheck
+  ];
+
   containerConfig = name: r: { ... }: {
     system.stateVersion = "26.11";
+
+    environment.systemPackages = ciTools;
 
     # Generic-Linux binaries fetched by actions (setup-bun, setup-node, uv's
     # managed Pythons) need a loader; nix-ld supplies it, as on em-ci.
@@ -151,12 +165,7 @@ let
         UV_CACHE_DIR = "/var/lib/pci/cache/uv";
       };
 
-      extraPackages = with pkgs; [
-        bash gawk gnused gnugrep coreutils findutils diffutils procps
-        util-linux which file less
-        git gnutar gzip zstd xz unzip curl jq sqlite openssh
-        nodejs python3 uv gh
-      ];
+      extraPackages = ciTools;
 
       serviceOverrides = {
         # Keep jobs off the host nix-daemon (see header). List options
