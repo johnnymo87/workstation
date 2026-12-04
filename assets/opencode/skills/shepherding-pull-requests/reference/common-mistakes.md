@@ -69,6 +69,8 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   base requires, so a review still on its way can be merged over, and on a PR
   that is already mergeable (`mergeStateStatus` `CLEAN`) `--auto` merges at
   once. See `SKILL.md`, "Merging".
-- **Re-running a flaky check and ending the turn.** The shepherd wakes once per
-  head commit; a re-run that fails again on the same commit reaches nobody.
-  Watch the re-run with `--loop`.
+- **Re-running a check again after a wake says the re-run failed.** A failure
+  that survives a re-run is not a flake: push a fix, or tell the human. The
+  shepherd re-wakes you on a same-commit failure only twice (lgtm-0q1b.54), and
+  a re-wake can be spent on a sibling check failing late rather than on your
+  re-run, so you cannot count on another wake for that commit.

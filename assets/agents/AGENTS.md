@@ -32,8 +32,10 @@ wake *before you stop*:
 `swarm_schedule(after: "13h", ref: "bd:...", message: "<self-contained>")`.
 The payload must stand alone, because the session that receives it may have
 compacted away why it was scheduled. If you are waiting on something checkable
-(another PR merging, a reply in a Slack thread), on cloudbox register it with
-`agent-wait add` instead of polling with wakes. See `scheduling-wakes`.
+(another PR merging, a reply in a Slack thread), register it with
+`agent-wait add` instead of polling with wakes (it runs on cloudbox; devbox and
+macOS relay to it, and exit 6 there means "sent, do not re-run"). See
+`scheduling-wakes`.
 **A PR you opened is the exception:** no wake, no `--until` wait and no CI
 polling for it, because `lgtm-shepherd` wakes you when it needs work. See
 `shepherding-pull-requests`.

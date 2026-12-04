@@ -1,6 +1,6 @@
 ---
 name: scheduling-wakes
-description: 'Schedules, reads, and cancels future self-wakes with swarm_schedule and swarm_scheduled. Use when you are about to end a turn with something still owed to the future and would need swarm_schedule to return to it — "check the deploy after the 09:00 run", "the rate limit clears in 4h", "verify this tomorrow". Not for a PR you authored (its CI, reviews and merge reach you through lgtm-shepherd; see shepherding-pull-requests). Also use when a scheduled wake arrives (an envelope carrying scheduled_for or delivered_late_ms) and you need to know what it can and cannot be trusted to mean, when your work is gated on someone else''s item, or when a claim in an already-queued payload turns out to be wrong. Also use when you are waiting on something checkable (another PR merging, a reply in a Slack thread or DM or on a Jira issue, a PR someone will open, a date): on cloudbox that is registered with `agent-wait add`, not polled with timed wakes.'
+description: 'Schedules, reads, and cancels future self-wakes with swarm_schedule and swarm_scheduled. Use when you are about to end a turn with something still owed to the future and would need swarm_schedule to return to it — "check the deploy after the 09:00 run", "the rate limit clears in 4h", "verify this tomorrow". Not for a PR you authored (its CI, reviews and merge reach you through lgtm-shepherd; see shepherding-pull-requests). Also use when a scheduled wake arrives (an envelope carrying scheduled_for or delivered_late_ms) and you need to know what it can and cannot be trusted to mean, when your work is gated on someone else''s item, or when a claim in an already-queued payload turns out to be wrong. Also use when you are waiting on something checkable (another PR merging, a reply in a Slack thread or DM or on a Jira issue, a PR someone will open, a date): that is registered with `agent-wait add` (on cloudbox, or relayed to it from devbox and macOS), not polled with timed wakes.'
 ---
 
 # Scheduling Wakes
@@ -34,7 +34,7 @@ Measured, not hoped for: a wake scheduled at 21:30 was delivered at 09:00 the
 next morning, 119ms late, by a daemon process that had been restarted at 03:00
 — a different process than the one that accepted it.
 
-## Waiting on a condition? Register it with `agent-wait` (cloudbox)
+## Waiting on a condition? Register it with `agent-wait`
 
 A timed wake that checks "has #6630 merged yet?" pays a cold turn per check to
 learn, almost always, that nothing changed. If the thing you wait on can be
@@ -44,7 +44,7 @@ you get one wake carrying your note and what it saw:
 ```bash
 agent-wait add --pr acme/infra#6630 --note "rebase #6551 onto main, undraft it"   # --until merged (default) | closed | approved | feedback
 agent-wait add --slack <permalink of your own question> --keep --note "apply the reviewer's choice of fix"
-agent-wait add --slack <DM or channel id, e.g. D0123ABCD> --from <user id> --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."   # new top-level messages
+agent-wait add --slack <DM or channel id, e.g. D0123ABCD> --from <user id> --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."   # new messages and thread replies
 agent-wait add --jira <link to your own comment> --note "apply the answer to the spec"   # --until comment (default) | status:<name>
 agent-wait add --new-pr acme/infra --author some-login --path 'deploy/**' --note "review the follow-up"   # a PR not opened yet
 agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the variant check"
@@ -69,9 +69,10 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   reply since the last wake (none while one is still waiting for you to go
   idle); every 25th wake also tells the human.
 - **A whole DM, MPIM or channel:** pass its bare id (or an
-  `…/archives/<id>` link) to watch for new *top-level* messages, which is how a
-  DM gets answered. A reply in a thread there does not fire it, so also register
-  a thread wait on your own message's permalink. `--since <time>` (RFC3339 or
+  `…/archives/<id>` link) to watch for new top-level messages, which is how a
+  DM gets answered, and for replies in threads of recent messages there, so one
+  watch also catches a reply to your own message. In a busy channel, watch a
+  much older thread by its permalink instead. `--since <time>` (RFC3339 or
   `2h` ago, at most 7 days) counts from when you asked rather than from
   registration. On a channel, pass `--from`. Cancel a `--keep` watch when the
   window closes; `--deadline-wakes` wakes you to do so.
@@ -95,15 +96,30 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   coordinator; if the coordinator should own it, tell the coordinator.
 - No deadline by default. `--deadline +3d` posts a line in the human's chat when
   it passes and leaves the wait open.
-- **cloudbox only.** On devbox and macOS `agent-wait` exits 2 (except `add --pr
-  --watch`, which relays to cloudbox; see `shepherding-pull-requests`); use
-  `swarm_schedule` there.
+- **Off cloudbox.** The registry runs on cloudbox. On devbox and macOS, `add`,
+  `list`, `show` and `cancel` relay to it over pigeon (a few seconds), and the
+  wake comes back over the relay. `add --quota` stays cloudbox-only (exit 1),
+  as do `extend` and `reopen` (exit 2); `--program` works only for a program
+  run on this same host (exit 4 otherwise, and always on macOS). Any other
+  exit 2 there means that host's eng-agent-platform checkout is missing or
+  predates the relay (stderr says "runs on cloudbox only"): use
+  `swarm_schedule`, and for a stale checkout say in your report that it needs
+  `git pull --ff-only`.
+- **Exit 6 means do NOT re-run.** A relayed `add` or `cancel` that times out
+  exits 6: it was sent to cloudbox and its outcome is unknown, and a re-run
+  with a relative `--at` or `--deadline` registers a duplicate. Run
+  `agent-wait list --mine` (`--program <tag>` for a program wait) once; if the
+  wait is not there yet, do not sleep or poll: end the turn reporting it as
+  *unconfirmed*. A `wait.registered` or `wait.refused` swarm message arrives
+  when cloudbox processes it (`wait.cancelled` / `wait.cancel_refused` for a
+  cancel). A read (`list`, `show`) that times out exits 5 and is safe to
+  retry.
 
 A wait on a person with no thread or conversation to watch has no checker: that is still a
 timed wake, or a word to whoever tracks it. When only the date matters, either
-tool works; `--at` survives a deleted worktree (the wake reroutes) and has no
-30-day limit. A goose worker (pull mode) cannot receive `swarm_schedule` wakes,
-so on cloudbox its timed wake is `agent-wait add --at`.
+tool works; `--at` survives a deleted worktree on cloudbox (the wake
+reroutes) and has no 30-day limit. A goose worker (pull mode) cannot receive `swarm_schedule` wakes,
+so its timed wake is `agent-wait add --at`.
 
 ## Arguments worth knowing
 
