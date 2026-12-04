@@ -917,8 +917,8 @@
           "runner cannot reach the host nix-daemon (GITHUB_TOKEN, uncapped builds)" = builtins.all (n:
             builtins.elem "/nix/var/nix/daemon-socket"
               cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.InaccessiblePaths) names;
-          "public-repo guard runs before the runner" = builtins.all (n: lib.hasInfix "pci-visibility-guard"
-              (builtins.head cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre)) names;
+          "logs-dir wipe and public-repo guard run before the runner" = builtins.all (n: let pre = cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre; in
+              lib.hasInfix "pci-prestart" (builtins.elemAt pre 0) && lib.hasInfix "pci-visibility-guard" (builtins.elemAt pre 1)) names;
           "slice CPU-capped" = slice ? CPUQuota;
           "slice memory-capped" = slice ? MemoryMax;
           "every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;

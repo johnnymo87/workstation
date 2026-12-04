@@ -117,6 +117,14 @@ let
     nodejs python3 uv gh shellcheck
   ];
 
+  preStart = pkgs.writeShellScript "pci-prestart" ''
+    if [ -e /run/pci-runner-failed ]; then
+      ${pkgs.coreutils}/bin/rm -f /run/pci-runner-failed
+      ${pkgs.coreutils}/bin/sleep 45
+    fi
+    ${pkgs.findutils}/bin/find /var/log/github-runner/pci -mindepth 1 -delete 2>/dev/null || true
+  '';
+
   containerConfig = name: r: { ... }: {
     system.stateVersion = "26.11";
 
@@ -142,6 +150,8 @@ let
     systemd.tmpfiles.rules = [
       "d /var/lib/pci       0750 ${ciUser} ${ciUser} -"
       "d /var/lib/pci/work  0750 ${ciUser} ${ciUser} -"
+      # Gone since the runners went ephemeral; remove what earlier jobs left.
+      "R /var/lib/pci/cache - - - -"
     ];
 
     services.github-runners.pci = {
@@ -189,10 +199,20 @@ let
       };
     };
 
-    # Public-repo guard before every start (a failure is retried by
-    # Restart=on-failure, like the first registration) ...
+    # Before every start, as root: (1) after a FAILED run, wait, so a failure
+    # loop (revoked token, stale runner) costs about one guard call and one
+    # registration per minute from the shared PAT, not one per 15 s; (2) wipe
+    # the runner's logs dir, the one job-writable path the ephemeral cleanup
+    # misses (upstream links it into HOME as _diag); (3) the public-repo guard.
+    # The failure mark lives in /run, which the job cannot write.
     systemd.services.github-runner-pci.serviceConfig.ExecStartPre =
-      lib.mkBefore [ "+${visibilityGuard r}" ];
+      lib.mkBefore [ "+${preStart}" "+${visibilityGuard r}" ];
+    systemd.services.github-runner-pci.serviceConfig.ExecStopPost =
+      [ "+${pkgs.writeShellScript "pci-mark-failure" ''
+        if [ "''${SERVICE_RESULT:-}" != success ]; then
+          ${pkgs.coreutils}/bin/touch /run/pci-runner-failed
+        fi
+      ''}" ];
     # ... and daily, stopping the runner if the repo has gone public.
     systemd.services.pci-visibility-check = {
       serviceConfig.Type = "oneshot";
