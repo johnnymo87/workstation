@@ -122,9 +122,11 @@ let
   # it, exec'ing the ROOT checkout's script (never a worktree), so the CLI
   # tracks that checkout without a rebuild.
   #
-  # On every host, though the registry runs on cloudbox: elsewhere `add --pr
-  # --watch` relays to cloudbox via pigeon when the checkout exists (other
-  # subcommands refuse with exit 2), and with no checkout this wrapper exits 2
+  # On every host, though the registry runs on cloudbox: elsewhere (devbox,
+  # macOS) `add` (except --quota), `list`, `show` and `cancel` relay to
+  # cloudbox via pigeon when the checkout exists (eng-agent-platform#561;
+  # `extend`/`reopen` refuse with exit 2, and a relayed mutation that times
+  # out exits 6, "sent, do not re-run"). With no checkout this wrapper exits 2
   # too, so a skill can treat 2 off cloudbox as "no checkout, or cloudbox-only
   # subcommand (skip --watch, or use swarm_schedule for other waits)".
   # Without the wrapper the same agent would get 127, which a skill cannot
@@ -144,7 +146,7 @@ let
       ${if isCloudbox then ''
       echo "agent-wait: the wait registry's checkout is MISSING on cloudbox (no $script), so no wait can be registered or fire. Tell the human; use swarm_schedule meanwhile." >&2
       '' else ''
-      echo "agent-wait: no eng-agent-platform checkout on THIS host (no $script). The wait registry runs on cloudbox: for \`add --pr --watch\`, skip it (no checkout here); for other waits use swarm_schedule." >&2
+      echo "agent-wait: no eng-agent-platform checkout on THIS host (no $script). The wait registry runs on cloudbox, and other hosts relay to it through their own checkout, so nothing can be relayed from here: for \`add --pr --watch\`, skip it; for other waits use swarm_schedule." >&2
       ''}
       exit 2
     fi

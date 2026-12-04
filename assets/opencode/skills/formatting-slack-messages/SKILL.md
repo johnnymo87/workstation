@@ -76,7 +76,7 @@ If you forgot and sent with the default `text/markdown`, rewrite to native mrkdw
 
 **By default, register a reply watch immediately after posting** — especially for a question, a request, or a new thread that someone outside the session will answer. That way no reply goes unseen, the same way `lgtm-shepherd` watches PRs you open.
 
-On **cloudbox**, run `agent-wait add` from the posting session right after the post succeeds:
+Run `agent-wait add` from the posting session right after the post succeeds. The registry runs on cloudbox; on devbox and macOS the same command relays there:
 
 ```bash
 agent-wait add --slack https://<workspace>.slack.com/archives/C0123ABCD/p1731500000123456 \
@@ -91,7 +91,7 @@ agent-wait add --slack https://<workspace>.slack.com/archives/C0123ABCD/p1731500
 - **Session vs. coordinator ownership:**
   - Regular or worker session: omit `--program` — wakes route to the current session (falling back to its program coordinator if the session is gone). Do not pass `--program` from a worker to hand off a wait; tell the coordinator if they should own it.
   - Program coordinator posting for a program: add `--program <tag>`.
-- **Narrowing and DMs:** pass `--from U0123ABCD` when only one person's reply counts. In a DM or MPIM, replies often arrive as new top-level messages rather than in-thread, so also watch the conversation top level (`agent-wait add --slack D0123ABCD --from U0123ABCD --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."`). See `scheduling-wakes` for full `agent-wait` options and batching behavior.
+- **Narrowing and DMs:** pass `--from U0123ABCD` when only one person's reply counts. In a DM or MPIM, replies often arrive as new top-level messages rather than in-thread, so watch the whole conversation instead of the thread: a bare conversation id (`D…`, `C…`, `G…`) fires on new top-level messages and on replies in threads of recent messages, so it covers a reply to your own post too (`agent-wait add --slack D0123ABCD --from U0123ABCD --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."`). See `scheduling-wakes` for full `agent-wait` options and batching behavior.
 
 **Exceptions — do NOT register a watch when:**
 
@@ -102,8 +102,9 @@ agent-wait add --slack https://<workspace>.slack.com/archives/C0123ABCD/p1731500
 
 **When `agent-wait` cannot register a watch:**
 
-- **Off cloudbox (`agent-wait` missing or exits `2`):** `agent-wait` runs only on cloudbox. **Do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
-- **Any other non-zero exit (on cloudbox):** fix the invocation (e.g. permalink format or channel access); if it still fails, report the thread as **unwatched** rather than moving on silently.
+- **Exit `6` (devbox or macOS):** the request was sent to cloudbox but its outcome is unknown. **Do not re-run it.** Check `agent-wait list --mine` in about 5 minutes and quote the id from there; if no wait appears, report the thread as **unwatched**.
+- **`agent-wait` missing or exits `2` (devbox or macOS):** that host has no eng-agent-platform checkout, so nothing can register. **Do not invent a polling loop** (`sleep` + `slack_conversations_replies`) or recurring `swarm_schedule` checks. Tell the human explicitly in your report that the Slack thread is **unwatched** so they know to check for replies (or, if there is a known future checkpoint, schedule a single `swarm_schedule` wake per `scheduling-wakes`).
+- **Any other non-zero exit:** fix the invocation (e.g. permalink format or channel access); if it still fails, report the thread as **unwatched** rather than moving on silently.
 
 ## Attaching a file
 

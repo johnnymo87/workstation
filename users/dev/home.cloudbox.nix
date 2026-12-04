@@ -1681,7 +1681,7 @@ lib.mkIf isCloudbox {
       # the recipe installs unit files from that same working tree, so reading the doc anywhere
       # else (origin/main) could pair a new recipe with old files. `;` not `&&` after status: it
       # exits non-zero for exactly the dead or missing timer this alarm is about.
-      "\"LANE_HINT=Check: systemctl --user status agent-wait.timer agent-wait-coverage.timer; journalctl --user -u agent-wait.service -n 100. If the units are gone, update the checkout and run the command this prints (it restores both timers): git -C ~/projects/eng-agent-platform pull --ff-only && sed -n '/^### Restoring the units/,/^## /p' ~/projects/eng-agent-platform/docs/plans/2026-11-13-wait-registry-design.md\""
+      "\"LANE_HINT=Check: systemctl --user status agent-wait.timer agent-wait-coverage.timer agent-wait-relay.service; journalctl --user -u agent-wait.service -n 100. If the units are gone, update the checkout and run the command this prints (it restores both timers and agent-wait-relay.service, which answers devbox and macOS): git -C ~/projects/eng-agent-platform pull --ff-only && sed -n '/^### Restoring the units/,/^## /p' ~/projects/eng-agent-platform/docs/plans/2026-11-13-wait-registry-design.md\""
       "PATH=${pkgs.coreutils}/bin:/run/current-system/sw/bin:/run/wrappers/bin"
     ];
   };

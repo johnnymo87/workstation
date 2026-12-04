@@ -38,7 +38,7 @@ woken only after 5 quiet minutes. Expect 10-20 minutes, not one sweep.
 
 | Signal | Goes to |
 |---|---|
-| `ci_red` (once per head commit: a re-run that fails again on the same commit wakes nobody for 3 days), `needs_reply` (a thread whose last comment is not yours), `conflicted` | a wake to the session that opened the PR |
+| `ci_red` (on a new head commit; and again when a check re-run on that commit fails again, up to 2 re-wakes per commit, after which that commit is on a 3-day cooldown), `needs_reply` (a thread whose last comment is not yours), `conflicted` | a wake to the session that opened the PR |
 | `base_merged` (stacked parent merged, or the PR was retargeted) | a wake asking for a rebase; to the human instead if the branch has commits by another login or authorship cannot be read |
 | `landable` (green, threads clear, and approved, or needing no approval on a repo lgtm does not review), `idle` (no movement for hours) | one chat line to the human; nobody is woken |
 | merged | a merge notice to the authoring session (or a rollout wake, where lgtm watches the rollout). It is your cue for post-merge work |

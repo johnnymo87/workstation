@@ -170,7 +170,7 @@ who is pending, whether auto-merge is armed, and what happens next (below).
 | Event | Who hears |
 |---|---|
 | CI red on a new head, a thread waiting on your reply, a merge conflict, a moved base | **you**: a wake in this session, with what the sweep saw, usually 10-20 minutes after the event |
-| CI red again on a head it already woke you about (a re-run that failed) | **nobody**, for days |
+| CI red again on a head it already woke you about (a re-run that failed) | **you** again, up to twice more per head; after that, **nobody** for 3 days |
 | Green, threads clear, and approved or needing no approval (`landable`); or no movement for hours (`idle`) | the human, one chat line |
 | Merged | you: a merge notice, your cue for any post-merge step |
 
@@ -185,9 +185,11 @@ repos, which hosts), the wake budget, and how to check it is working:
    head has commits you do not recognise, stop and say so.
 2. Run one `monitor-pr.py` pass. The payload is what a sweep saw; this is now.
 3. Fix: real failures in your diff; re-run a flake rather than editing code
-   (a re-run is not a push: if it fails again on the same commit, nobody is
-   woken, so watch it with `--loop` below); if trunk itself is red, say so and
-   stop. Put the payload's
+   and end the turn (if the re-run fails again, the shepherd wakes you again,
+   up to twice per commit; once you have had three wakes for one commit, a
+   further failure there reaches nobody, so push a fix or tell the human rather
+   than re-running once more); if trunk
+   itself is red, say so and stop. Put the payload's
    `X-Shepherd-Wake: <owner>/<repo>#<n>` trailer on each commit.
 4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human
@@ -213,17 +215,13 @@ without `-q` or `| tail`, and check again.
 
 ## The one allowed wait
 
-After re-running a flaky check (see above), use it to see the re-run through.
-
 Right after your own push, if your next step genuinely depends on that CI
 result (a check you cannot run locally decides what you build next), first do
 any work that does not depend on it. Then use `monitor-pr.py <n> --loop`: each
 call polls up to 60 seconds (`--budget-seconds` up to 240), and you may call it
 again only while that dependency still holds, until the head's 10-minute
 allowance is spent. Then the script stops sleeping: end the turn, saying what
-is paused on which result. After a new push, a red result wakes you; after a
-re-run on the same commit it does not, so say in your report that a second
-failure there will reach nobody and the human should look. A green result wakes
+is paused on which result. A red result wakes you. A green result wakes
 nobody unless it merges (auto-merge) and the merge notice arrives, so say that
 paused work resumes when the human or a merge brings you back.
 
