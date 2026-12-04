@@ -879,6 +879,49 @@
           echo "cloudbox-pigeon-slack-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval + 4 script checks passed" > $out
         '';
 
+      # cloudbox's self-hosted runners for private repos (lgtm-0q1b.55,
+      # hosts/cloudbox/private-ci.nix). Pins the properties whose loss would be
+      # silent: no PUBLIC repo ever gets a runner here (a fork PR would run its
+      # code on cloudbox), every container is capped and sits in the capped
+      # machine-pci.slice (CI must not starve the agents), the registration
+      # token is root-only, and no container starts without the egress fence
+      # (it keeps jobs off cloudbox's loopback services and GCP's metadata).
+      cloudbox-ci-runners-wiring = let
+        cfg = self.nixosConfigurations.cloudbox.config;
+        lib = devboxPkgs.lib;
+        pci = cfg.services.private-ci-runners or { enable = false; runners = { }; };
+        names = builtins.attrNames pci.runners;
+        repos = map (n: pci.runners.${n}.repo) names;
+        unit = n: cfg.systemd.services."container@${n}";
+        svc = n: (unit n).serviceConfig;
+        runner = n: cfg.containers.${n}.config.services.github-runners.pci;
+        secret = cfg.sops.secrets.${pci.tokenSecret or "pci_runner_token"} or null;
+        slice = cfg.systemd.slices.machine-pci.sliceConfig or { };
+        publicRepos = [ "johnnymo87/honk" "johnnymo87/my-podcasts" "johnnymo87/pigeon" "johnnymo87/workstation" ];
+        checks = {
+          "enabled" = pci.enable;
+          "runs exactly the three private repos" = lib.sort lib.lessThan repos == [
+            "johnnymo87/claude-failover-proxy" "johnnymo87/eng-agent-platform" "johnnymo87/lgtm" ];
+          "no public repo in allowedRepos" = !(builtins.any (r: builtins.elem r publicRepos) (pci.allowedRepos or [ ]));
+          "runner url matches repo" = builtins.all (n: (runner n).url == "https://github.com/${pci.runners.${n}.repo}") names;
+          "runners carry cloudbox-ci" = builtins.all (n: builtins.elem "cloudbox-ci" (runner n).extraLabels) names;
+          "runner user is not dev or root" = builtins.all (n: !(builtins.elem (runner n).user [ "dev" "root" null ])) names;
+          "every container in machine-pci.slice" = builtins.all (n: (svc n).Slice or null == "machine-pci.slice") names;
+          "every container CPU-capped" = builtins.all (n: (svc n) ? CPUQuota) names;
+          "every container memory-capped" = builtins.all (n: (svc n) ? MemoryMax) names;
+          "slice CPU-capped" = slice ? CPUQuota;
+          "slice memory-capped" = slice ? MemoryMax;
+          "every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;
+          "egress fence drops link-local (GCP metadata)" = lib.hasInfix "169.254.0.0/16" (cfg.systemd.services.pci-egress-fence.script or "");
+          "token secret root-only" = secret != null && secret.owner == "root" && secret.mode == "0400";
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "cloudbox-ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "cloudbox-ci-runners-wiring" { } ''
+          echo "cloudbox-ci-runners-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
       # pigeon-daemon survives a Node change from a system switch (pigeon-odrg).
       # cloudbox's 26.05 switch moved the daemon to a new Node ABI and it
       # crash-looped 54 times on ERR_DLOPEN_FAILED until better-sqlite3 was
@@ -4224,6 +4267,7 @@
         ./hosts/cloudbox/lgtm-sample-network.nix
         ./hosts/cloudbox/lgtm-mono-network.nix
         ./hosts/cloudbox/lgtm-mono.nix
+        ./hosts/cloudbox/private-ci.nix
       ];
     };
 
