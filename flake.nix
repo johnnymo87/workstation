@@ -882,9 +882,11 @@
       # cloudbox's self-hosted runners for private repos (lgtm-0q1b.55,
       # hosts/cloudbox/private-ci.nix). Pins the properties whose loss would be
       # silent: no PUBLIC repo ever gets a runner here (a fork PR would run its
-      # code on cloudbox), every container is capped and sits in the capped
-      # machine-pci.slice (CI must not starve the agents), the registration
-      # token is root-only, and no container starts without the egress fence
+      # code on cloudbox) and a repo turned public stops its runner, every
+      # container is capped and sits in the capped machine-pci.slice (CI must
+      # not starve the agents), the registration token is root-only, jobs
+      # cannot reach the host nix-daemon (it carries GITHUB_TOKEN and builds
+      # outside the caps), and no container starts without the egress fence
       # (it keeps jobs off cloudbox's loopback services and GCP's metadata).
       cloudbox-ci-runners-wiring = let
         cfg = self.nixosConfigurations.cloudbox.config;
@@ -909,6 +911,13 @@
           "every container in machine-pci.slice" = builtins.all (n: (svc n).Slice or null == "machine-pci.slice") names;
           "every container CPU-capped" = builtins.all (n: (svc n) ? CPUQuota) names;
           "every container memory-capped" = builtins.all (n: (svc n) ? MemoryMax) names;
+          "every container cpuset-pinned" = builtins.all (n: (svc n) ? AllowedCPUs) names;
+          "slice cpuset-pinned" = slice ? AllowedCPUs;
+          "runner cannot reach the host nix-daemon (GITHUB_TOKEN, uncapped builds)" = builtins.all (n:
+            builtins.elem "/nix/var/nix/daemon-socket"
+              cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.InaccessiblePaths) names;
+          "public-repo guard runs before the runner" = builtins.all (n: lib.hasInfix "pci-visibility-guard"
+              (builtins.head cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre)) names;
           "slice CPU-capped" = slice ? CPUQuota;
           "slice memory-capped" = slice ? MemoryMax;
           "every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;

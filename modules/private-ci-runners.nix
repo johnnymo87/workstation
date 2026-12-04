@@ -27,15 +27,40 @@
 # ranges. The isolation is against accidents, not hostile code: the repos are
 # the owner's own, and the job never runs as `dev`.
 #
-# RESOURCES. Each container is capped (cpus / memoryMax), and every container
-# lives in machine-pci.slice, which caps them TOGETHER (sliceCpus /
-# sliceMemoryMax), so CI as a whole cannot starve the agent sessions however
-# many repos run at once. CPUWeight/IOWeight are low so agents win contention.
+# RESOURCES. Each container is capped (cpus / memoryMax) and pinned to a
+# cpuset (allowedCPUs), and every container lives in machine-pci.slice, which
+# caps them TOGETHER (sliceCpus / sliceMemoryMax / sliceAllowedCPUs), so CI as
+# a whole cannot take more than that however many repos run at once. The
+# cpuset also makes nproc / os.availableParallelism() inside a job report the
+# container's share, not every host CPU. NOT covered: disk IO (cloudbox's NVMe
+# scheduler is `none`, so IOWeight does nothing) and CPUWeight, which only
+# competes with siblings under machine.slice; the hard caps are what protect
+# the agents.
+#
+# THE HOST NIX DAEMON. Every NixOS container gets the host's nix-daemon socket
+# bind-mounted. On cloudbox that daemon carries GITHUB_TOKEN and builds outside
+# every cap, so a job that could reach it could leak the token (a fixed-output
+# derivation sees impureEnvVars) or run builds with the host's max-jobs. The
+# runner service therefore has the socket in InaccessiblePaths; jobs inherit
+# that mount namespace. Do not use nix in these workflows.
+#
+# PUBLIC REPOS. Before every runner start, and daily, a guard asks GitHub
+# whether the repo is still private, and refuses to start (or stops) the
+# runner if it is not. A repo made public later stops getting jobs here.
+#
+# RUNNER VERSION. GitHub stops queueing jobs to a runner more than 30 days
+# behind the latest release, and these checks are REQUIRED with no hosted
+# fallback, so a stale runner blocks every merge in these repos. The package
+# is stable nixpkgs' (2.338.2 = latest at authoring), refreshed by the weekly
+# flake.lock update. If a release outruns it by weeks, take
+# nixpkgs-unstable's, as em-ci-runners.nix does. Check:
+#   gh api repos/actions/runner/releases --jq '.[0].tag_name'
+#   nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-lgtm.config.services.github-runners.pci.package.version
 #
 # CREDENTIAL. tokenFile is a PAT the runner's root-only ExecStartPre passes to
 # config.sh (--pat), which mints a registration token. The file is bind-mounted
-# read-only into the container and is root-0400 there; the job user cannot
-# read it. Only needed at (re-)registration; afterwards the runner uses its own
+# read-only into the container and is root-0400 there, and the upstream module
+# also puts it in the runner's InaccessiblePaths; the job user cannot read it. Only needed at (re-)registration; afterwards the runner uses its own
 # stored credential. ROTATION: a new value reaches a container only when the
 # container restarts (restartUnits below does that on the next switch).
 #
@@ -57,6 +82,20 @@ let
   ciUser = "pci";
 
   tokenInContainer = "/run/pci/token";
+
+  # Refuses unless GitHub says the repo is private. Runs as root in the
+  # container (it reads the token). Fails closed: no answer is a refusal.
+  visibilityGuard = r: pkgs.writeShellScript "pci-visibility-guard" ''
+    set -euo pipefail
+    tok=$(cat ${tokenInContainer})
+    priv=$(${pkgs.curl}/bin/curl -fsS --max-time 20 \
+      -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+      https://api.github.com/repos/${r.repo} | ${pkgs.jq}/bin/jq -r .private)
+    if [ "$priv" != true ]; then
+      echo "pci: ${r.repo} is not private (private=$priv); refusing to run its CI here" >&2
+      exit 1
+    fi
+  '';
 
   containerConfig = name: r: { ... }: {
     system.stateVersion = "26.11";
@@ -103,8 +142,8 @@ let
 
       extraEnvironment = {
         PCI_RUNNER = "1";
-        # Jobs size their parallelism from this (vitest --maxWorkers, xdist -n),
-        # not from nproc, which reports every host CPU inside the container.
+        # The container's CPU quota. nproc agrees (the cpuset), but a job can
+        # read this rather than trust that.
         PCI_CPUS = toString cfg.cpus;
         # Warm caches outside the workDir wipe.
         XDG_CACHE_HOME = "/var/lib/pci/cache";
@@ -120,6 +159,9 @@ let
       ];
 
       serviceOverrides = {
+        # Keep jobs off the host nix-daemon (see header). List options
+        # concatenate, so the upstream entries stay.
+        InaccessiblePaths = [ "/nix/var/nix/daemon-socket" ];
         # LOAD-BEARING, see em-ci-runners.nix: the first registration runs
         # before the container's veth is up and fails by construction; the
         # retry 60 s later succeeds. Upstream sets Restart=no.
@@ -130,6 +172,26 @@ let
         # it hidden but answers ENOENT.
         ProtectHome = "tmpfs";
       };
+    };
+
+    # Public-repo guard before every start (a failure is retried by
+    # Restart=on-failure, like the first registration) ...
+    systemd.services.github-runner-pci.serviceConfig.ExecStartPre =
+      lib.mkBefore [ "+${visibilityGuard r}" ];
+    # ... and daily, stopping the runner if the repo has gone public.
+    systemd.services.pci-visibility-check = {
+      serviceConfig.Type = "oneshot";
+      path = [ pkgs.systemd ];
+      script = ''
+        if ! ${visibilityGuard r}; then
+          systemctl stop github-runner-pci.service
+          exit 1
+        fi
+      '';
+    };
+    systemd.timers.pci-visibility-check = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = { OnBootSec = "1h"; OnUnitActiveSec = "1d"; };
     };
   };
 in
@@ -145,6 +207,7 @@ in
           };
           hostAddress = mkOption { type = types.str; description = "Host side of the veth pair."; };
           localAddress = mkOption { type = types.str; description = "Container side of the veth pair."; };
+          allowedCPUs = mkOption { type = types.str; description = "cpuset for this container (AllowedCPUs), within sliceAllowedCPUs."; };
         };
       });
       description = "Container name -> repo and addressing. Names must match pci-* (egress fence) and be <= 11 chars (ve-<name>).";
@@ -162,6 +225,7 @@ in
     cpus = mkOption { type = types.ints.positive; description = "CPUs per container (CPUQuota)."; };
     memoryMax = mkOption { type = types.str; description = "MemoryMax per container."; };
     sliceCpus = mkOption { type = types.ints.positive; description = "CPUs for all containers together (machine-pci.slice CPUQuota)."; };
+    sliceAllowedCPUs = mkOption { type = types.str; description = "cpuset for all containers together (machine-pci.slice AllowedCPUs)."; };
     sliceMemoryMax = mkOption { type = types.str; description = "MemoryMax for all containers together (machine-pci.slice)."; };
     nameservers = mkOption {
       type = types.listOf types.str;
@@ -231,6 +295,7 @@ in
       description = "Self-hosted CI runner containers (aggregate cap)";
       sliceConfig = {
         CPUQuota = "${toString (cfg.sliceCpus * 100)}%";
+        AllowedCPUs = cfg.sliceAllowedCPUs;
         MemoryMax = cfg.sliceMemoryMax;
         MemorySwapMax = "0";
         CPUWeight = 50;
@@ -238,7 +303,7 @@ in
       };
     };
 
-    systemd.services = (lib.mapAttrs' (name: _: lib.nameValuePair "container@${name}" {
+    systemd.services = (lib.mapAttrs' (name: r: lib.nameValuePair "container@${name}" {
       requires = [ "pci-egress-fence.service" ];
       after = [ "pci-egress-fence.service" ];
       # Keep /tmp on the container root, not a tmpfs charged to the memory cap.
@@ -246,6 +311,7 @@ in
       serviceConfig = {
         Slice = lib.mkForce "machine-pci.slice";
         CPUQuota = "${toString (cfg.cpus * 100)}%";
+        AllowedCPUs = r.allowedCPUs;
         MemoryMax = cfg.memoryMax;
         MemorySwapMax = "0";
         CPUWeight = 50;
