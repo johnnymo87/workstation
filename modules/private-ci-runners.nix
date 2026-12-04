@@ -196,6 +196,23 @@ let
         # ProtectHome=yes makes /home mode 000 (EACCES on lookups); tmpfs keeps
         # it hidden but answers ENOENT.
         ProtectHome = "tmpfs";
+        # The container is the isolation boundary, as on em-ci. Upstream's
+        # filter kills (SIGSYS) any capset -- eng-agent-platform's lane-push.sh
+        # re-execs through `setpriv --pdeathsig`, which calls it -- and its
+        # ~@mount / RestrictNamespaces stop the lane sandbox's bwrap/unshare
+        # tests. Same list as upstream minus ~capset and ~@mount. The job has
+        # no capabilities (empty bounding set), so capset can only drop.
+        RestrictNamespaces = false;
+        SystemCallFilter = lib.mkForce [
+          "~@clock"
+          "~@cpu-emulation"
+          "~@module"
+          "~@obsolete"
+          "~@raw-io"
+          "~@reboot"
+          "~setdomainname"
+          "~sethostname"
+        ];
       };
     };
 
@@ -393,7 +410,7 @@ in
 
       # Root-disk guard: stop every runner container when root runs low. They
       # stay stopped until started by hand:
-      #   sudo systemctl start container@pci-{lgtm,eap,cfp}
+      #   sudo systemctl start container@pci-{lgtm,eap,eap2,cfp}
       pci-disk-watchdog = {
         description = "Stop private-ci runner containers when root disk is low";
         serviceConfig.Type = "oneshot";
