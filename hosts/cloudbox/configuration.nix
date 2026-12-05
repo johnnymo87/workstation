@@ -1854,10 +1854,9 @@ in
   # A manual run four minutes clear had all six legs succeed. :04 runs after
   # lgtm-run's Tier 1 batch in ~98% of cycles (:03 would have landed within a
   # minute of it about half the time); :08 runs two minutes AHEAD of the next
-  # lgtm-run. devbox's shepherd (*:7/10, +60s) searches 2 legs as the same
-  # user around :07-:08, so the :08 slot shares a minute with it: 8 searches,
-  # against lgtm-run's own 6 at once. Fallback if 403s show up in either unit
-  # (journalctl -u lgtm-shepherd -u lgtm-run | grep 'secondary rate limit',
+  # lgtm-run. (devbox's shepherd at *:7/10 was retired in
+  # eng-agent-platform-0q1b.73/.43; cloudbox now sweeps all repos alone.) Fallback
+  # if 403s show up (journalctl -u lgtm-shepherd | grep 'secondary rate limit',
   # grouped by minute within the cycle): :04/:07.
   #
   # RandomizedDelaySec is gone and AccuracySec pinned, because jitter was the

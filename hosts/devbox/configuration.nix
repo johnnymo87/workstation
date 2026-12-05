@@ -35,10 +35,16 @@ let
   };
   cfp-shaper = (pkgs.callPackage ../../pkgs/claude-failover-proxy { }).shaper;
 
-  # lgtm author-side shepherd for the repos devbox owns (lgtm-5ksr.5). See
-  # systemd.services.lgtm-shepherd below. Flip to false to stop it; nothing
-  # else reads its state.
-  enableLgtmShepherd = true;
+  # lgtm author-side shepherd for devbox-owned repos (lgtm-5ksr.5). Retired in
+  # eng-agent-platform-0q1b.73/.43: cloudbox's single shepherd now sweeps all
+  # repos (including eternal-machinery, my-podcasts, and yt-to-lichess), reading
+  # the single cloudbox agent-wait owner registry and routing wakes/merge notices
+  # to cloudbox, devbox, or macOS sessions via pigeon. To roll back, flip back
+  # to true AND restore devbox ownership in shepherd/lgtm.yml AND restore
+  # agentwait's devbox local owner store (eap#593 removed both). Note: devbox's
+  # stall-watch (`evidence.py --shepherd-state`) reads local shepherd state and
+  # gets exit 3 (unknown, safe fallback) once devbox state is moved aside.
+  enableLgtmShepherd = false;
   # The shepherd's code: eng-agent-platform's shepherd/ package, in that repo's
   # root checkout (as agent-wait runs here). Moved from the deprecated lgtm repo
   # in lgtm-0q1b.68 (plan: eng-agent-platform
@@ -897,12 +903,15 @@ in
   # lgtm author-side PR shepherd, devbox half (lgtm-5ksr.5; design in lgtm
   # docs/plans/2026-10-02-multi-box-ownership-design.md).
   #
-  # Same program as cloudbox's lgtm-shepherd (hosts/cloudbox/configuration.nix),
-  # narrowed by lgtm.yml's `ownership:` block to the repos devbox owns
-  # (johnnymo87/eternal-machinery, my-podcasts, yt-to-lichess at the time of
-  # writing). Cloudbox stopped shepherding those when the block landed, so
-  # while this is off NOTHING watches them.
+  # RETIRED in eng-agent-platform-0q1b.73/.43 (enableLgtmShepherd = false
+  # above): cloudbox's single shepherd now sweeps all repos (including
+  # johnnymo87/eternal-machinery, my-podcasts, yt-to-lichess) and routes wakes
+  # and merge notices to devbox/Mac sessions over pigeon using cloudbox's
+  # agent-wait owner registry. Kept gated here for rollback (rollback also
+  # requires reverting eap#593's shepherd/lgtm.yml + agentwait local-store
+  # changes).
   #
+  # Historical notes (when enabled):
   # Shepherd ONLY. Devbox reviews nothing: no lgtm-run, no reviewer PATs in
   # ~/.config/lgtm/tokens (boxes.devbox.reviewers is [] in lgtm.yml).
   #

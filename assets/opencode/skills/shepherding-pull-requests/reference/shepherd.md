@@ -19,18 +19,17 @@ say.
 
 | Host | Cadence |
 |---|---|
-| cloudbox | every 4-6 min |
-| devbox | every 10 min |
+| cloudbox | every 4-6 min (sweeps all configured repos; devbox's shepherd was retired in `eng-agent-platform-0q1b.73`/`.43`) |
 
-Which box watches which repo is the `ownership:` map in the shepherd's own
-`lgtm.yml` (eng-agent-platform `shepherd/lgtm.yml`, read by both boxes):
+Which repos are watched is the `ownership:` map in the shepherd's own
+`lgtm.yml` (eng-agent-platform `shepherd/lgtm.yml`, read by cloudbox):
 
 ```bash
 sed -n '/^ownership:/,/^$/p' ~/projects/eng-agent-platform/shepherd/lgtm.yml
 ```
 
-A repo it does not name (a new personal repo, an upstream OSS repo) is watched
-by neither box and gets no merge notice. So is any **draft** PR. Say so in your
+A repo it does not name (a new personal repo, an upstream OSS repo) is not
+watched and gets no merge notice. So is any **draft** PR. Say so in your
 report: nothing will wake you or the human about it.
 
 Latency: a red CI must still be red on a sweep at least 8 minutes after it was
@@ -56,21 +55,23 @@ every commit you push in response.
 ## How it finds your session
 
 First the record `agent-wait add --pr <owner>/<repo>#<n> --watch` wrote; failing
-that, a scan of session transcripts for the `gh pr create` that printed the PR
-URL. The record is cheaper and survives a transcript the scan cannot read, so
-write it every time (SKILL.md, step 4).
+that, on cloudbox only, a scan of cloudbox's local session transcripts for the
+`gh pr create` that printed the PR URL. Off cloudbox (devbox and the Mac), the
+relayed `--watch` record is the **only** way the shepherd finds your session —
+without it, wakes and merge notices route to the human instead of you. Write it
+every time (SKILL.md, step 4).
 
 - **Hosts.** On cloudbox `--watch` records directly. On devbox and the Mac it
   relays the claim to cloudbox's registry through pigeon ("recorded within ~5
-  minutes"), and cloudbox's shepherd then wakes that session on its own host.
-  devbox's own shepherd does not read that registry yet (`lgtm-0q1b.43`); for
-  devbox's own projects it finds you by transcript scan, and the relayed record
-  is harmless.
+  minutes"), and cloudbox's single shepherd sweeps all configured repos and
+  wakes that session on its own host via pigeon.
 - **Exit codes.** 2 off cloudbox: no eng-agent-platform checkout or an outdated
-  one (stderr says which; `git pull` there fixes the second); skip it. 1 bad
+  one (stderr says which; `git pull` there fixes the second); skip it and note
+  in your report that the shepherd will not be able to wake this session. 1 bad
   args, 4 session unresolved, 5 relay send failed, or a later `owner.refused`
-  swarm message: the claim was not recorded. Say so in your report; do not
-  retry in a loop.
+  swarm message: the claim was not recorded (off cloudbox, wakes will route to
+  the human instead of this session). Say so in your report; do not retry in a
+  loop.
 - **Ownership.** Every session shares one GitHub identity, so `--watch` from any
   session takes the PR and its wakes from its owner. Run it only for a PR you
   opened or the human asked you to take over. On cloudbox, check first with
