@@ -78,10 +78,13 @@ def _snippet(text: str, limit: int = 240) -> str:
 
 _AGY_AUTH_MARKERS = (
     "authentication required",
-    "authentication failed or timed out",
-    "not logged into antigravity",
+    "authentication failed",
+    "not authenticated",
+    "not logged into",
     "run 'agy' to log in",
     "please sign in",
+    "sign-in update needed",
+    "failed to select license",
 )
 
 
@@ -185,6 +188,7 @@ def probe_agy(
     nonce: str,
     timeout: int,
 ) -> ProbeOutcome:
+    agy_timeout = max(1, timeout - 10)
     cmd = [
         agy_bin,
         "--add-dir",
@@ -196,7 +200,7 @@ def probe_agy(
         "--output-format",
         "json",
         "--print-timeout",
-        f"{timeout}s",
+        f"{agy_timeout}s",
     ]
     if model:
         cmd += ["--model", model]
@@ -210,6 +214,16 @@ def probe_agy(
                 payload = parsed
         except json.JSONDecodeError:
             payload = None
+
+    if res.returncode == 0 and payload is not None and payload.get("status") == "SUCCESS":
+        response_text = str(payload.get("response", ""))
+        if nonce in response_text:
+            return ProbeOutcome("agy-breakglass", True, "ok")
+        return ProbeOutcome(
+            "agy-breakglass",
+            False,
+            f"nonce missing from response: {_snippet(response_text)}",
+        )
 
     err_field = str(payload.get("error", "")) if payload is not None else ""
     if _is_agy_auth_required(res.stderr, err_field):
@@ -233,20 +247,11 @@ def probe_agy(
             False,
             f"invalid json: {_snippet(res.stdout)}",
         )
-    if payload.get("status") != "SUCCESS":
-        return ProbeOutcome(
-            "agy-breakglass",
-            False,
-            f"status={payload.get('status')!r}: {_snippet(err_field or str(payload.get('response', '')))}",
-        )
-    response_text = str(payload.get("response", ""))
-    if nonce not in response_text:
-        return ProbeOutcome(
-            "agy-breakglass",
-            False,
-            f"nonce missing from response: {_snippet(response_text)}",
-        )
-    return ProbeOutcome("agy-breakglass", True, "ok")
+    return ProbeOutcome(
+        "agy-breakglass",
+        False,
+        f"status={payload.get('status')!r}: {_snippet(err_field or str(payload.get('response', '')))}",
+    )
 
 
 def emit_alert(
@@ -271,6 +276,7 @@ def emit_alert(
             "Subscriptions -> Gemini Enterprise seat) to complete one-time login. "
             "Emergency fallback: `AGY_ADC_AUTH=true agy-breakglass`."
         )
+        ttl = "518400"  # 6d: re-alert on subsequent weekly runs if login is still missing
     else:
         sig = f"breakglass-probe:{host}:{names}"
         details = "; ".join(f"{f.name}: {f.detail}" for f in failures)
@@ -286,8 +292,9 @@ def emit_alert(
                 "if recovery goose is stale, run `sudo goose-link recovery`."
             )
         msg = f"[WARNING] breakglass-probe failed on {host}: {details}. {remediation}"
+        ttl = "0"
 
-    runner([alert_bin, str(state_file), sig, msg, "0"], 30)
+    runner([alert_bin, str(state_file), sig, msg, ttl], 30)
 
 
 def clear_alert_state(state_dir: Path) -> None:

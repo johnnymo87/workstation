@@ -3064,8 +3064,8 @@
       } ''
         cd ${self}
         python3 pkgs/breakglass-probe/test_breakglass_probe.py 2>&1 | tee "$TMPDIR/bp.txt"
-        grep -q '^Ran 10 tests' "$TMPDIR/bp.txt" && grep -q '^OK$' "$TMPDIR/bp.txt" || {
-          echo "GATE FAILURE: breakglass-probe suite did not run 10 tests OK." >&2; exit 1; }
+        grep -q '^Ran 11 tests' "$TMPDIR/bp.txt" && grep -q '^OK$' "$TMPDIR/bp.txt" || {
+          echo "GATE FAILURE: breakglass-probe suite did not run 11 tests OK." >&2; exit 1; }
         touch $out
       '';
 

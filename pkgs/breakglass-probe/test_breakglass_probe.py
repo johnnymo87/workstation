@@ -129,6 +129,34 @@ class TestBreakglassProbe(unittest.TestCase):
         self.assertEqual(alert_calls[0][2], "breakglass-probe:cloudbox:agy-breakglass:needs-login")
         self.assertIn("[ACTION NEEDED]", alert_calls[0][3])
         self.assertIn("AGY_ADC_AUTH=true", alert_calls[0][3])
+        self.assertEqual(alert_calls[0][4], "518400")
+
+    def test_agy_success_ignores_stderr_auth_noise(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd, timeout):
+            calls.append(list(cmd))
+            return bp.RunResult(
+                0,
+                json.dumps({"status": "SUCCESS", "response": "ok-nonce\n"}),
+                "Cache refresh: not logged into Antigravity (recovered)",
+            )
+
+        rc, outcomes = bp.run_probes(
+            only="agy",
+            timeout=60,
+            no_alert=True,
+            host="cloudbox",
+            goose_bin="goose-bg",
+            agy_bin="agy-bg",
+            secondary="agy",
+            state_dir=self.state_dir,
+            runner=fake_runner,
+            nonce="ok-nonce",
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(outcomes[0].ok)
+        self.assertIn("50s", calls[0])
 
     def test_agy_real_failure_emits_warning_not_needs_login(self) -> None:
         alert_calls: list[list[str]] = []
