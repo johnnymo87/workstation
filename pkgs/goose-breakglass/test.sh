@@ -70,6 +70,7 @@ grep -q '^OPENCODE_DB=<unset>$' <<<"$out" && ok || bad "OPENCODE_DB leaked ($out
 grep -q '^GOOSE_DISABLE_KEYRING=true$' <<<"$out" && ok || bad "GOOSE_DISABLE_KEYRING not set ($out)"
 cfg1="$(cat "$tmp/root1/config/config.yaml")"
 grep -q '^GOOSE_PROVIDER: gcp_vertex_ai$' <<<"$cfg1" && ok || bad "expected gcp_vertex_ai ($cfg1)"
+grep -q '^GOOSE_MODEL: gemini-4-neon$' <<<"$cfg1" && ok || bad "expected gemini-4-neon default ($cfg1)"
 grep -q '^GCP_PROJECT_ID: proj-test-123$' <<<"$cfg1" && ok || bad "expected proj-test-123 ($cfg1)"
 
 # 2. Falls back to current link when recovery is missing, honours --model and passthrough args

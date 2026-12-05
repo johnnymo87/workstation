@@ -1,16 +1,17 @@
-# Break-glass recovery tools behind Goose (epic workstation-i0hi, Phase 1):
+# Break-glass recovery tools behind Goose (epic workstation-i0hi):
 #   1. goose-breakglass: isolated standalone Goose CLI (/var/lib/goose/recovery
 #      on NixOS, pinned Goose on Darwin) with private GOOSE_PATH_ROOT and direct
-#      Vertex via ADC (cloudbox/Mac) or cfp-shaper -> teamclaude (devbox).
-#   2. pkgs.claude-code + claude-breakglass: stock heterogeneous CLI (Vertex
-#      direct via ADC on cloudbox/Mac; direct Claude Max OAuth login on devbox),
-#      sharing ~/.agents/AGENTS.md via ~/.claude/CLAUDE.md and ~/.agents/skills
-#      via ~/.claude/skills (non-destructive activation so pre-existing files
-#      never abort home-switch / pull-workstation).
+#      Vertex via ADC defaulting to gemini-4-neon (cloudbox/Mac) or
+#      cfp-shaper -> teamclaude defaulting to claude-opus-5-5 (devbox).
+#   2. Heterogeneous stock second CLI:
+#      - cloudbox / Mac (work): pkgs.antigravity-cli (`agy`) + agy-breakglass
+#        (default gemini-4-neon-medium; interactive Gemini Enterprise seat login
+#        with `AGY_ADC_AUTH=true` emergency ADC fallback; zero Claude dependency).
+#      - devbox (personal): localPkgs.claude-code + claude-breakglass (direct
+#        Claude Max OAuth login), sharing ~/.agents/AGENTS.md via
+#        ~/.claude/CLAUDE.md and ~/.agents/skills via ~/.claude/skills.
 #   3. breakglass-probe: weekly alert-only smoke test executing one read-only
-#      tool call per wrapper (Linux systemd user timer on cloudbox & devbox;
-#      cloudbox also pins BREAKGLASS_PROBE_CLAUDE_MODEL explicitly to match
-#      claude-breakglass's Vertex default).
+#      tool call per wrapper (Linux systemd user timer on cloudbox & devbox).
 { config, pkgs, lib, localPkgs, isDevbox, isCloudbox, isDarwin, ... }:
 
 let
@@ -19,12 +20,18 @@ let
 
   gooseBreakglass = pkgs.callPackage ../../pkgs/goose-breakglass {
     hostMode = if isDevbox then "devbox" else "vertex";
+    defaultModel = if isDevbox then "claude-opus-5-5" else "gemini-4-neon";
     pinnedGooseBin = "${gooseCli}/bin/goose";
   };
 
   claudeBreakglass = pkgs.callPackage ../../pkgs/claude-breakglass {
     claudeCode = localPkgs.claude-code;
-    hostMode = if isDevbox then "max" else "vertex";
+    hostMode = "max";
+  };
+
+  agyBreakglass = pkgs.callPackage ../../pkgs/agy-breakglass {
+    antigravityCli = pkgs.antigravity-cli;
+    defaultModel = "gemini-4-neon-medium";
   };
 
   breakglassProbe = pkgs.callPackage ../../pkgs/breakglass-probe { };
@@ -34,14 +41,21 @@ in
 lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
   {
     home.packages = [
-      localPkgs.claude-code
       gooseBreakglass
-      claudeBreakglass
       breakglassProbe
+    ] ++ lib.optionals isDevbox [
+      localPkgs.claude-code
+      claudeBreakglass
+    ] ++ lib.optionals (isCloudbox || isDarwin) [
+      pkgs.antigravity-cli
+      agyBreakglass
     ];
+  }
 
-    # Share global instructions and skills with Claude Code without clobbering
-    # pre-existing user files (home.file would abort activation on collision).
+  # Share global instructions and skills with Claude Code on devbox without
+  # clobbering pre-existing user files (home.file would abort activation on
+  # collision).
+  (lib.mkIf isDevbox {
     home.activation.ensureClaudeBreakglassLinks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       claude_dir="${config.home.homeDirectory}/.claude"
       run mkdir -p "$claude_dir"
@@ -52,11 +66,15 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
         run ln -s "${config.home.homeDirectory}/.agents/skills" "$claude_dir/skills"
       fi
     '';
-  }
+  })
 
   (lib.mkIf (isCloudbox || isDevbox) {
     systemd.user.services.breakglass-probe = {
-      Unit.Description = "Weekly read-only tool-call smoke probe for goose-breakglass and claude-breakglass";
+      Unit.Description =
+        if isCloudbox then
+          "Weekly read-only tool-call smoke probe for goose-breakglass and agy-breakglass"
+        else
+          "Weekly read-only tool-call smoke probe for goose-breakglass and claude-breakglass";
       Service = {
         Type = "oneshot";
         TimeoutStartSec = 300;
@@ -66,9 +84,14 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
           "BREAKGLASS_PROBE_STATE=${config.home.homeDirectory}/.local/state/breakglass-probe"
           "BREAKGLASS_PROBE_ALERT=${driftAlert}"
           "BREAKGLASS_PROBE_GOOSE_BIN=${gooseBreakglass}/bin/goose-breakglass"
-          "BREAKGLASS_PROBE_CLAUDE_BIN=${claudeBreakglass}/bin/claude-breakglass"
           "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.bash ]}:/home/dev/.nix-profile/bin:/run/current-system/sw/bin"
-        ] ++ lib.optional isCloudbox "BREAKGLASS_PROBE_CLAUDE_MODEL=claude-opus-5-5";
+        ] ++ lib.optionals isCloudbox [
+          "BREAKGLASS_PROBE_SECONDARY=agy"
+          "BREAKGLASS_PROBE_AGY_BIN=${agyBreakglass}/bin/agy-breakglass"
+        ] ++ lib.optionals isDevbox [
+          "BREAKGLASS_PROBE_SECONDARY=claude"
+          "BREAKGLASS_PROBE_CLAUDE_BIN=${claudeBreakglass}/bin/claude-breakglass"
+        ];
         ExecStart = "${breakglassProbe}/bin/breakglass-probe";
       };
     };

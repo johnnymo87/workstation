@@ -9,12 +9,13 @@
 #     with a minimal config.yaml enabling only the builtin developer extension.
 #   - Provider:
 #     * cloudbox / darwin: gcp_vertex_ai direct via ADC (bypasses cfp and
-#       aigateway). Project ID read dynamically from
-#       /run/secrets/google_cloud_project, GOOGLE_CLOUD_PROJECT env, or
+#       aigateway), defaulting to gemini-4-neon. Project ID read dynamically
+#       from /run/secrets/google_cloud_project, GOOGLE_CLOUD_PROJECT env, or
 #       macOS Keychain (google-cloud-project).
 #     * devbox: anthropic via cfp-shaper -> teamclaude (http://127.0.0.1:3457),
-#       covering goose binary/sessions.db/honkd failures; claude-breakglass
-#       (direct Claude Max OAuth) covers local proxy outages on devbox.
+#       defaulting to claude-opus-5-5, covering goose binary/sessions.db/honkd
+#       failures; claude-breakglass (direct Claude Max OAuth) covers local
+#       proxy outages on devbox.
 #
 # Defaults to interactive `session` when called with no positional args;
 # otherwise passes all remaining args straight to goose (e.g. `run --no-session ...`).
@@ -22,7 +23,7 @@
 , coreutils
 , hostMode ? "vertex" # "vertex" (cloudbox, darwin) | "devbox"
 , pinnedGooseBin ? ""
-, defaultModel ? "claude-opus-5-5"
+, defaultModel ? (if hostMode == "devbox" then "claude-opus-5-5" else "gemini-4-neon")
 }:
 
 writeShellApplication {

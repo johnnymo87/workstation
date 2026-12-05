@@ -3028,14 +3028,14 @@
         touch $out
       '';
 
-      # Break-glass wrappers and weekly read-only tool-call probe (workstation-i0hi.1).
+      # Break-glass wrappers and weekly read-only tool-call probe (workstation-i0hi.1, .19).
       goose-breakglass = devboxPkgs.runCommand "goose-breakglass-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
         GOOSE_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/goose-breakglass { }}/bin/goose-breakglass";
       } ''
         bash ${self}/pkgs/goose-breakglass/test.sh | tee "$TMPDIR/out.txt"
-        grep -q '^goose-breakglass: 25 passed, 0 failed$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 25 goose-breakglass assertions." >&2; exit 1; }
+        grep -q '^goose-breakglass: 26 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 26 goose-breakglass assertions." >&2; exit 1; }
         touch $out
       '';
 
@@ -3049,13 +3049,23 @@
         touch $out
       '';
 
+      agy-breakglass = devboxPkgs.runCommand "agy-breakglass-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+        AGY_BREAKGLASS_BIN = "${devboxPkgs.callPackage ./pkgs/agy-breakglass { antigravityCli = devboxPkgs.antigravity-cli; }}/bin/agy-breakglass";
+      } ''
+        bash ${self}/pkgs/agy-breakglass/test.sh | tee "$TMPDIR/out.txt"
+        grep -q '^agy-breakglass: 24 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 24 agy-breakglass assertions." >&2; exit 1; }
+        touch $out
+      '';
+
       breakglass-probe = devboxPkgs.runCommand "breakglass-probe-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         cd ${self}
         python3 pkgs/breakglass-probe/test_breakglass_probe.py 2>&1 | tee "$TMPDIR/bp.txt"
-        grep -q '^Ran 6 tests' "$TMPDIR/bp.txt" && grep -q '^OK$' "$TMPDIR/bp.txt" || {
-          echo "GATE FAILURE: breakglass-probe suite did not run 6 tests OK." >&2; exit 1; }
+        grep -q '^Ran 11 tests' "$TMPDIR/bp.txt" && grep -q '^OK$' "$TMPDIR/bp.txt" || {
+          echo "GATE FAILURE: breakglass-probe suite did not run 11 tests OK." >&2; exit 1; }
         touch $out
       '';
 
