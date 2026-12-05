@@ -140,6 +140,18 @@ Each project that uses human-in-the-loop visual QA needs its own Chrome instance
 
 Agents talk to the port directly, with no MCP server: `curl -s http://127.0.0.1:9222/json/version` confirms the forward and the browser, and `/json/list` gives each tab's `webSocketDebuggerUrl`. CDP commands (`Page.navigate`, `Page.captureScreenshot`, `Runtime.evaluate`, ...) go over that websocket; `bun` is on PATH on every host and its built-in `WebSocket` is enough, so no CDP library or `npx` package is needed. See each project's VQA skill for the specific Chrome launch command.
 
+**Focus protection and escape hatch:** on macOS, `127.0.0.1:9222` is served by `cdp-focus-proxy` (launchd agent `org.nix-community.home.cdp-focus-proxy`), which forwards to Chrome-Agent on localhost-only `:9224`. The proxy forces `background: true` on new tabs (`Target.createTarget`, `/json/new`) and swallows bring-to-front commands (`Page.bringToFront`, `Target.activateTarget`, `/json/activate`, `Browser.setWindowBounds` windowState changes) so agents do not steal macOS window focus; swallowed calls are logged to `~/Library/Logs/cdp-focus-proxy.err.log`. When the human genuinely needs to act in Chrome-Agent (sign-in, 2FA, CAPTCHA), bring a tab forward explicitly with the `raise-agent-tab` CLI (available on macOS, cloudbox, and devbox via the `:9222` forward):
+
+```bash
+raise-agent-tab --list                       # list open page targets
+raise-agent-tab <targetId> --reason "2FA"    # bring a specific tab forward
+raise-agent-tab --url example.com            # match by URL substring
+# Or directly via HTTP:
+curl -s -X POST http://127.0.0.1:9222/_proxy/raise -H 'content-type: application/json' -d '{"targetId":"...","reason":"..."}'
+```
+
+On the Mac itself, `127.0.0.1:9224` is also available as an unfiltered localhost-only CDP port.
+
 ## Can't SSH After Recreate
 
 Host key changed because server was recreated with new IP or reinstalled.

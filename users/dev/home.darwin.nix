@@ -510,16 +510,19 @@ lib.mkIf isDarwin {
       };
     };
 
-    # The agent Chrome on 127.0.0.1:9222 (reverse-forwarded to devbox and
-    # cloudbox): the browser agents drive, kept apart from everyday browsing.
+    # The agent Chrome on 127.0.0.1:9224 (localhost-only, behind cdp-focus-proxy
+    # on 127.0.0.1:9222 which is reverse-forwarded to devbox and cloudbox): the
+    # browser agents drive, kept apart from everyday browsing.
     # Same wrapper and same always-on shape as gcloud-reauth-chrome above:
     # Cmd-Q brings it back windowless within ThrottleInterval, so agents can
-    # rely on 9222 being up. It does not hold up logout or restart; launchd
+    # rely on it being up. It does not hold up logout or restart; launchd
     # does not respawn agents while the GUI session is ending. Its profile is
     # set to clear cookies on exit, so a quit is also how you sign it out of
     # everything. Chrome-Agent is kept unlinked from the 1Password desktop app
     # (see linkOnePasswordNativeHost) so its extension runs standalone against
-    # a dedicated agent vault. Stop it for real with:
+    # a dedicated agent vault. Port 9224 is also the Mac-local unfiltered escape
+    # hatch; remote agents use `raise-agent-tab` (POST :9222/_proxy/raise).
+    # Stop it for real with:
     #   launchctl bootout "gui/$(id -u)/org.nix-community.home.agent-chrome"
     agent-chrome = {
       enable = true;
@@ -527,7 +530,7 @@ lib.mkIf isDarwin {
         ProgramArguments = [ "${config.home.profileDirectory}/bin/gcloud-reauth-chrome" ];
         EnvironmentVariables = {
           REAUTH_CHROME_PROFILE = "${config.home.homeDirectory}/Library/Application Support/Chrome-Agent";
-          REAUTH_CDP_PORT = "9222";
+          REAUTH_CDP_PORT = "9224";
           REAUTH_CHROME_LABEL = "agent-chrome";
         };
         RunAtLoad = true;
@@ -536,6 +539,30 @@ lib.mkIf isDarwin {
         ProcessType = "Interactive";
         StandardOutPath = "${config.home.homeDirectory}/Library/Logs/agent-chrome.out.log";
         StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/agent-chrome.err.log";
+      };
+    };
+
+    # Focus-filtering CDP proxy on 127.0.0.1:9222 in front of agent-chrome (:9224).
+    # Rewrites new-tab requests (Target.createTarget, /json/new) to background
+    # targets and swallows bring-to-front commands (Page.bringToFront,
+    # Target.activateTarget, /json/activate, Browser.setWindowBounds windowState)
+    # so remote agents driving Chrome-Agent do not steal macOS window focus.
+    # Deliberate escape hatch: `raise-agent-tab` (POST /_proxy/raise) or Mac-local :9224.
+    cdp-focus-proxy = {
+      enable = true;
+      config = {
+        ProgramArguments = [ "${localPkgs.cdp-focus-proxy}/bin/cdp-focus-proxy" ];
+        EnvironmentVariables = {
+          CDP_PROXY_LISTEN_HOST = "127.0.0.1";
+          CDP_PROXY_LISTEN_PORT = "9222";
+          CDP_PROXY_UPSTREAM_HOST = "127.0.0.1";
+          CDP_PROXY_UPSTREAM_PORT = "9224";
+        };
+        RunAtLoad = true;
+        KeepAlive = true;
+        ThrottleInterval = 5;
+        StandardOutPath = "${config.home.homeDirectory}/Library/Logs/cdp-focus-proxy.out.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/cdp-focus-proxy.err.log";
       };
     };
 
