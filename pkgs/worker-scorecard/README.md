@@ -106,7 +106,8 @@ PR any worker has evidence for (a branch-only candidate whose create named no
 applies a port of lgtm's
 `selectAttribution` / `resolveAttribution` against GitHub's `createdAt` and
 `headRefName`, so a PR counts for a worker exactly when lgtm would route that
-PR's wakes to it. Keep the port in step with lgtm.
+PR's wakes to it. Keep the port in step with
+eng-agent-platform's `shepherd/src/prAttribution.ts` (lgtm's own copy is frozen).
 
 Per PR, from GitHub:
 

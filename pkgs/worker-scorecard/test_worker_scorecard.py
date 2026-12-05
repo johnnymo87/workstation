@@ -262,7 +262,7 @@ class TestPricing(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
-# attribution (port of lgtm's prAttribution.ts)
+# attribution (port of eng-agent-platform shepherd/src/prAttribution.ts)
 # --------------------------------------------------------------------------
 
 
