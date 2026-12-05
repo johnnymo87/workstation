@@ -11,7 +11,7 @@ set -euo pipefail
 
 DEST_VAULT="Agent"
 SRC_VAULT=""
-ACCOUNT=""
+ACCOUNT="my.1password.com"
 DRY_RUN=0
 ITEM=""
 
@@ -20,7 +20,8 @@ usage() {
 Usage: share-to-agent [--vault <source-vault>] [--dest <dest-vault>] [--account <account>] [--dry-run] <item>
 
 Copies a single 1Password item (by title or ID) into the destination vault
-(default: Agent) without modifying the original item or printing secret values.
+(default: Agent, account: my.1password.com) without modifying the original item
+or printing secret values.
 EOF
   exit 2
 }
@@ -156,7 +157,7 @@ jq '
     end
 ' "$RAW_JSON" >"$CLEAN_JSON"
 
-op item create "${ACCOUNT_ARGS[@]}" --vault "$DEST_VAULT" --format json - <"$CLEAN_JSON" >"$CREATED_JSON"
+op item create "${ACCOUNT_ARGS[@]}" --vault "$DEST_VAULT" --format json --template "$CLEAN_JSON" >"$CREATED_JSON"
 
 NEW_ID="$(jq -r '.id // "<unknown>"' "$CREATED_JSON")"
 NEW_VAULT="$(jq -r --arg d "$DEST_VAULT" '.vault.name // $d' "$CREATED_JSON")"

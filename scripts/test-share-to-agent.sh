@@ -27,7 +27,28 @@ case "${1:-} ${2:-}" in
     cat "$MOCK_OP_ITEM_JSON"
     ;;
   "item create")
-    cat >"$MOCK_OP_CREATED_STDIN"
+    template_file=""
+    shift 2
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --template)
+          template_file="${2:-}"
+          shift 2
+          ;;
+        --template=*)
+          template_file="${1#--template=}"
+          shift
+          ;;
+        *)
+          shift
+          ;;
+      esac
+    done
+    if [ -z "$template_file" ] || [ ! -r "$template_file" ]; then
+      echo "mock op item create: missing readable --template file" >&2
+      exit 1
+    fi
+    cp "$template_file" "$MOCK_OP_CREATED_STDIN"
     printf '{"id":"new-item-id-42","title":"Example Login","vault":{"id":"v-agent","name":"Agent"}}\n'
     ;;
   "signout "*)
@@ -73,8 +94,9 @@ out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/i
 grep -q "copied 'Example Login' (LOGIN) from 'Personal' -> 'Agent' (id: new-item-id-42)" <<<"$out" || fail "unexpected copy output: $out"
 if grep -qF "$SECRET_PW" <<<"$out"; then fail "secret password leaked to output"; fi
 if grep -qF "JBSWY3DPEHPK3PXP" <<<"$out"; then fail "TOTP seed leaked to output"; fi
-grep -q "^item get .*--reveal" "$TMP/op.log" || fail "op item get did not pass --reveal"
-grep -q "^signout" "$TMP/op.log" || fail "op signout was not called"
+grep -q "^item get .*--account my\.1password\.com.*--reveal" "$TMP/op.log" || fail "op item get did not pass default --account and --reveal"
+grep -q "^item create .*--account my\.1password\.com.*--template " "$TMP/op.log" || fail "op item create did not pass default --account and --template"
+grep -q "^signout --account my\.1password\.com" "$TMP/op.log" || fail "op signout was not called with default --account"
 jq -e 'has("id") | not' "$TMP/created.json" >/dev/null || fail ".id was not stripped"
 jq -e 'has("vault") | not' "$TMP/created.json" >/dev/null || fail ".vault was not stripped"
 jq -e 'has("version") | not' "$TMP/created.json" >/dev/null || fail ".version was not stripped"
@@ -113,3 +135,13 @@ out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/i
 grep -q "1 file attachment(s)" <<<"$out" || fail "missing file attachment warning: $out"
 jq -e 'has("files") | not' "$TMP/created.json" >/dev/null || fail ".files was not stripped"
 pass "file attachment warning emitted and .files stripped"
+
+# 5. --account override
+: >"$TMP/op.log"
+: >"$TMP/created.json"
+out="$(PATH="$TMP/bin:$PATH" MOCK_OP_LOG="$TMP/op.log" MOCK_OP_ITEM_JSON="$TMP/item.json" MOCK_OP_CREATED_STDIN="$TMP/created.json" \
+  bash "$HELPER" --account custom.1password.com --vault Personal "Example Login" 2>&1)"
+grep -q "^item get .*--account custom\.1password\.com" "$TMP/op.log" || fail "op item get did not use overridden --account"
+grep -q "^item create .*--account custom\.1password\.com" "$TMP/op.log" || fail "op item create did not use overridden --account"
+grep -q "^signout --account custom\.1password\.com" "$TMP/op.log" || fail "op signout did not use overridden --account"
+pass "--account override propagates to get, create, and signout"
