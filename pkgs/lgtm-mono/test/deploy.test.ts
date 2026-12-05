@@ -55,7 +55,7 @@ describe("deploySubcommand", () => {
       }
 
       if (cmd === "bash") {
-        if (args.some((a) => a.includes('git -C "$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive'))) {
+        if (args.some((a) => a.includes("archive"))) {
           const buildDir = args[args.length - 1];
           stagedTreeDir = join(buildDir, "wonder", "ai", "lgtm");
           mkdirSync(stagedTreeDir, { recursive: true });
@@ -104,7 +104,7 @@ describe("deploySubcommand", () => {
           return { exitCode: 0, stdout: `img1\tlgtm-mono:${sha12}\n`, stderr: "" };
         }
         if (args[0] === "inspect") {
-          return { exitCode: 0, stdout: `running lgtm-mono:${sha12}\n`, stderr: "" };
+          return { exitCode: 0, stdout: `running lgtm-mono:${sha12} 2026-12-05T10:00:00Z\n`, stderr: "" };
         }
       }
 
@@ -131,7 +131,7 @@ describe("deploySubcommand", () => {
     await deploySubcommand({
       sha: fullSha,
       serviceDir,
-      env: { serviceDir, exec, healthCheckPollIntervalMs: 10 },
+      env: { serviceDir, exec, healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
     });
 
     const monoGit = join(serviceDir, "mono.git");
@@ -139,15 +139,28 @@ describe("deploySubcommand", () => {
     expect(gitCalls.length).toBeGreaterThan(0);
     for (const c of gitCalls) {
       expect(c.args.join(" ")).not.toContain("projects/mono");
-      if (c.args[0] === "-C") {
-        expect(c.args[1]).toBe(monoGit);
-        expect(c.args[2]).toBe("-c");
-        expect(c.args[3]).toBe("core.hooksPath=/dev/null");
-        expect(c.args[4]).toBe("-c");
-        expect(c.args[5]).toBe("protocol.file.allow=never");
+      if (c.args[0].startsWith("--git-dir=")) {
+        expect(c.args[0]).toBe(`--git-dir=${monoGit}`);
+        expect(c.args[1]).toBe("-c");
+        expect(c.args[2]).toBe("core.hooksPath=/dev/null");
+        expect(c.args[3]).toBe("-c");
+        expect(c.args[4]).toBe("protocol.file.allow=never");
         expect(c.options?.env?.GIT_NO_REPLACE_OBJECTS).toBe("1");
       }
     }
+  });
+
+  it("fails if git config fails", async () => {
+    const { exec } = makeMockExec({
+      "config remote.origin.url": { exitCode: 1, stderr: "config failed" },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/Failed to configure git remote\.origin\.url/);
   });
 
   it("refuses a sha whose compare status is behind/diverged/error", async () => {
@@ -268,7 +281,7 @@ describe("deploySubcommand", () => {
     const record = await deploySubcommand({
       sha: fullSha,
       serviceDir,
-      env: { serviceDir, exec, tooling: "test-tooling", healthCheckPollIntervalMs: 10 },
+      env: { serviceDir, exec, tooling: "test-tooling", healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
     });
 
     expect(record.sha).toBe(fullSha);
@@ -285,6 +298,12 @@ describe("deploySubcommand", () => {
     expect(buildCall!.args).toContain(`lgtm-mono.tooling=test-tooling`);
     expect(buildCall!.args).toContain(".");
 
+    const shaCeilingFile = join(serviceDir, "ceilings", `${sha12}.json`);
+    expect(existsSync(shaCeilingFile)).toBe(true);
+    expect(JSON.parse(readFileSync(shaCeilingFile, "utf-8"))).toEqual({
+      repos: { "food-truck/mono": {} },
+    });
+
     const ceilingFile = join(serviceDir, "deployed-ceiling.json");
     expect(existsSync(ceilingFile)).toBe(true);
     expect(JSON.parse(readFileSync(ceilingFile, "utf-8"))).toEqual({
@@ -300,7 +319,7 @@ describe("deploySubcommand", () => {
     expect(JSON.parse(readFileSync(historyFile, "utf-8").trim()).sha).toBe(fullSha);
   });
 
-  it("--stage-only writes no deployed.json, does not restart, and prints record", async () => {
+  it("--stage-only writes ceilings/<sha12>.json but no deployed.json or deployed-ceiling.json, does not restart, and prints record", async () => {
     const { exec, calls } = makeMockExec();
     const logs: string[] = [];
 
@@ -312,6 +331,8 @@ describe("deploySubcommand", () => {
     });
 
     expect(record.sha).toBe(fullSha);
+    expect(existsSync(join(serviceDir, "ceilings", `${sha12}.json`))).toBe(true);
+    expect(existsSync(join(serviceDir, "deployed-ceiling.json"))).toBe(false);
     expect(existsSync(join(serviceDir, "deployed.json"))).toBe(false);
     expect(existsSync(join(serviceDir, "history.jsonl"))).toBe(false);
     expect(calls.some((c) => c.cmd === "sudo" && c.args.includes("restart"))).toBe(false);
@@ -360,6 +381,11 @@ describe("deploySubcommand", () => {
       }),
     );
 
+    mkdirSync(join(serviceDir, "ceilings"), { recursive: true });
+    writeFileSync(join(serviceDir, "ceilings", `${sha12}.json`), "{}");
+    writeFileSync(join(serviceDir, "ceilings", `${prev12}.json`), "{}");
+    writeFileSync(join(serviceDir, "ceilings", "cccccccccccc.json"), "{}");
+
     const { exec, calls } = makeMockExec({
       "docker image ls": {
         exitCode: 0,
@@ -382,6 +408,11 @@ describe("deploySubcommand", () => {
     expect(rmCalls.some((c) => c.args.includes("lgtm-mono:cccccccccccc"))).toBe(true);
     expect(rmCalls.some((c) => c.args.includes(`lgtm-mono:${sha12}`))).toBe(false);
     expect(rmCalls.some((c) => c.args.includes(`lgtm-mono:${prev12}`))).toBe(false);
+
+    // Ceilings pruned
+    expect(existsSync(join(serviceDir, "ceilings", "cccccccccccc.json"))).toBe(false);
+    expect(existsSync(join(serviceDir, "ceilings", `${sha12}.json`))).toBe(true);
+    expect(existsSync(join(serviceDir, "ceilings", `${prev12}.json`))).toBe(true);
   });
 
   it("health-check failure exits non-zero if container fails to reach running status", async () => {
@@ -389,9 +420,9 @@ describe("deploySubcommand", () => {
     writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
 
     const { exec } = makeMockExec({
-      "docker inspect -f {{.State.Status}} {{.Config.Image}} lgtm-mono": {
+      "docker inspect": {
         exitCode: 0,
-        stdout: "created lgtm-mono:old\n",
+        stdout: "created lgtm-mono:old 2026-12-05T10:00:00Z\n",
       },
     });
 
@@ -407,5 +438,61 @@ describe("deploySubcommand", () => {
         },
       }),
     ).rejects.toThrow(/Post-restart health check failed/);
+  });
+
+  it("health-check fails if container crash-loops (StartedAt changes during window)", async () => {
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    let count = 0;
+    const { exec } = makeMockExec();
+    const customExec: ExecFn = async (cmd, args, options) => {
+      if (cmd === "docker" && args[0] === "inspect" && args[1] === "-f") {
+        count++;
+        // StartedAt changes on each call
+        return { exitCode: 0, stdout: `running lgtm-mono:${sha12} 2026-12-05T10:00:0${count}Z\n`, stderr: "" };
+      }
+      return exec(cmd, args, options);
+    };
+
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: {
+          serviceDir,
+          exec: customExec,
+          healthCheckTimeoutSec: 0.05,
+          healthCheckStableWindowSec: 0.1,
+          healthCheckPollIntervalMs: 10,
+        },
+      }),
+    ).rejects.toThrow(/did not remain stably running/);
+  });
+
+  it("health-check succeeds when container is running with unchanged StartedAt across window", async () => {
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    const { exec } = makeMockExec({
+      "docker inspect": {
+        exitCode: 0,
+        stdout: `running lgtm-mono:${sha12} 2026-12-05T10:00:00Z\n`,
+      },
+    });
+
+    const record = await deploySubcommand({
+      sha: fullSha,
+      serviceDir,
+      env: {
+        serviceDir,
+        exec,
+        healthCheckTimeoutSec: 1,
+        healthCheckStableWindowSec: 0.02,
+        healthCheckPollIntervalMs: 10,
+      },
+    });
+
+    expect(record.sha).toBe(fullSha);
   });
 });

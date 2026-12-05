@@ -30,15 +30,33 @@ let
   toolPath = lib.makeBinPath [
     pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.jq pkgs.nix pkgs.nodejs pkgs.systemd pkgs.util-linux
   ];
-  alert = name: text: pkgs.writeShellScript "${name}-failure" ''
+  alert = { name, text, dedupHours ? 0 }: pkgs.writeShellScript "${name}-failure" ''
     set -u
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
+    echo "LGTM-ALERT: ${text}" >&2
+
     # Under lgtm's kill switch (lgtm-mono-kill-switch stop) a stopped or refusing unit is intended, and
     # this page's rollback advice would be wrong.
     [ -e ${serviceDir}/kill-switch.json ] && exit 0
-    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
-    curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
+
+    ${lib.optionalString (dedupHours > 0) ''
+      stamp="${serviceDir}/${name}-paged"
+      now=$(date +%s)
+      if [ -f "$stamp" ]; then
+        last=$(stat -c %Y "$stamp" 2>/dev/null || cat "$stamp" 2>/dev/null || echo 0)
+        if [ $(( now - last )) -lt $(( ${toString dedupHours} * 3600 )) ]; then
+          exit 0
+        fi
+      fi
+    ''}
+
+    if curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
       --data "$(jq -n --arg t ${lib.escapeShellArg text} '{text:$t, severity:"error"}')" \
-      http://127.0.0.1:4731/alert || true
+      http://127.0.0.1:4731/alert; then
+      ${lib.optionalString (dedupHours > 0) ''
+        touch "$stamp" 2>/dev/null || true
+      ''}
+    fi
   '';
 in
 {
@@ -97,8 +115,10 @@ in
       User = "dev";
       Group = "dev";
       TimeoutStartSec = 60;
-      ExecStart = alert "lgtm-mono"
-        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback (previous image) or lgtm-mono deploy --sha <older merged sha at or after food-truck/mono#6375>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+      ExecStart = alert {
+        name = "lgtm-mono";
+        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha at or after food-truck/mono#6375>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+      };
     };
   };
 
@@ -128,8 +148,11 @@ in
       User = "dev";
       Group = "dev";
       TimeoutStartSec = 60;
-      ExecStart = alert "lgtm-mono-token"
-        "lgtm-mono-token (Vertex access token mint) failed. Reviews will fail once the current token expires (within the hour). journalctl -u lgtm-mono-token. Stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+      ExecStart = alert {
+        name = "lgtm-mono-token";
+        dedupHours = 6;
+        text = "lgtm-mono-token (Vertex access token mint) failed. Reviews will fail once the current token expires (within the hour). journalctl -u lgtm-mono-token. Stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+      };
     };
   };
 

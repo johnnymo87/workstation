@@ -1576,8 +1576,59 @@ lib.mkIf isCloudbox {
   };
 
   # ---- lgtm-mono egress and feed watches (lgtm-oqw2.87, lgtm-oqw2.75) --------
-  # NOTE: The hand-installed unit files in ~/.config/systemd/user (lgtm-mono-egress-watch.*
-  # and lgtm-mono-feed-watch.*) must be removed before the first home-manager switch (operator step).
+  # Hand-installed regular files in ~/.config/systemd/user/ are cleaned up before checkLinkTargets
+  # so that HM can create its managed symlinks without colliding.
+  home.activation.cleanupHandInstalledLgtmMonoWatches = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
+    user_systemd="$HOME/.config/systemd/user"
+    wants_dir="$user_systemd/timers.target.wants"
+
+    clean_watch_pair() {
+      local name="$1" ts_file="$2" timer_desc="$3"
+      local svc="$user_systemd/$name.service"
+      local tmr="$user_systemd/$name.timer"
+      local want="$wants_dir/$name.timer"
+      local svc_was_legacy=0
+
+      # 1. Service: delete only if regular file (not symlink) and contains expected ts file
+      if [ ! -L "$svc" ] && [ -f "$svc" ]; then
+        if ${pkgs.gnugrep}/bin/grep -q "$ts_file" "$svc" 2>/dev/null; then
+          rm -f "$svc"
+          echo "cleanupHandInstalledLgtmMonoWatches: removed legacy $svc"
+          svc_was_legacy=1
+        fi
+      fi
+
+      # 2. Timer: delete only if regular file (not symlink) and either matching .service was legacy,
+      # or matching .service is absent and timer has the legacy Description line
+      if [ ! -L "$tmr" ] && [ -f "$tmr" ]; then
+        if [ "$svc_was_legacy" -eq 1 ]; then
+          rm -f "$tmr"
+          echo "cleanupHandInstalledLgtmMonoWatches: removed legacy $tmr"
+        elif [ ! -e "$svc" ] && ${pkgs.gnugrep}/bin/grep -q "$timer_desc" "$tmr" 2>/dev/null; then
+          rm -f "$tmr"
+          echo "cleanupHandInstalledLgtmMonoWatches: removed legacy $tmr"
+        fi
+      fi
+
+      # 3. Enabled symlink in timers.target.wants:
+      # remove dangling/legacy symlink if it points into ~/.config/systemd/user/ rather than the HM store
+      if [ -L "$want" ]; then
+        local target
+        target="$(readlink "$want" 2>/dev/null || true)"
+        case "$target" in
+          /nix/store/*) ;;
+          "$user_systemd"/*|*"/.config/systemd/user/"*|../*)
+            rm -f "$want"
+            echo "cleanupHandInstalledLgtmMonoWatches: removed legacy wants symlink $want -> $target"
+            ;;
+        esac
+      fi
+    }
+
+    clean_watch_pair "lgtm-mono-egress-watch" "src/monoEgressWatch.ts" "Probe lgtm-mono's GitHub egress every 5 minutes"
+    clean_watch_pair "lgtm-mono-feed-watch" "src/monoFeedWatch.ts" "Check package-feed PATs every 6 hours"
+  '';
+
   systemd.user.services.lgtm-mono-egress-watch = {
     Unit = {
       Description = "Page when the lgtm-mono container cannot reach GitHub (lgtm-oqw2.87)";

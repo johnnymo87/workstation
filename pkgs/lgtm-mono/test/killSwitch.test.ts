@@ -151,6 +151,33 @@ describe("kill-switch.sh stop / resume", () => {
     expect(r.out).toMatch(/not on/);
   });
 
+  it("resume dies with a clear message when kill-switch.json is unreadable", () => {
+    writeFileSync(killFile(), "{not json");
+    const r = ks("resume");
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/kill-switch\.json is unreadable/);
+  });
+
+  it("old kill-switch.json with legacy: true and createdMonoFlag: true with legacy by:'kill-switch.sh' resumes and removes mono flag", () => {
+    writeFileSync(monoFlag(), JSON.stringify({ reason: "kill switch: legacy stop", by: "kill-switch.sh" }));
+    writeFileSync(
+      killFile(),
+      JSON.stringify({
+        at: "2026-12-04T10:00:00Z",
+        reason: "old stop",
+        by: "kill-switch.sh",
+        legacy: true,
+        createdMonoFlag: true,
+      }),
+    );
+    const r = ks("resume");
+    expect(r.status).toBe(0);
+    expect(r.out).toMatch(/kill-switch\.json had legacy: true, but lgtm-run no longer exists/);
+    expect(r.out).toMatch(/removed .*goose-review-disabled\.json/);
+    expect(existsSync(killFile())).toBe(false);
+    expect(existsSync(monoFlag())).toBe(false);
+  });
+
   it("old kill-switch.json with legacy: true still resumes with a note", () => {
     writeFileSync(
       killFile(),

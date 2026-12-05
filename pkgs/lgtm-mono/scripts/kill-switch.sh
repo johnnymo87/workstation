@@ -131,6 +131,11 @@ cmd_stop() {
          '{reason:$r, at:$at, by:$by}' >"$MONO_FLAG" ) 2>/dev/null; then
     created_mono=true
   fi
+  local mono_by
+  mono_by="$(jq -r '.by // empty' "$MONO_FLAG" 2>/dev/null || true)"
+  if [[ "$mono_by" == "kill-switch.sh" || "$mono_by" == "$MARK" ]]; then
+    created_mono=true
+  fi
   [[ "$(jq -r '.createdMonoFlag // false' <<<"$prev" 2>/dev/null)" == true ]] && created_mono=true
   jq -n --arg at "$(now_iso)" --arg r "$reason" --arg by "$MARK" --argjson cm "$created_mono" \
     --arg vu "${expiry:+$(date -u -d "@$expiry" +%Y-%m-%dT%H:%M:%SZ)}" --arg vue "$expiry" \
@@ -148,12 +153,16 @@ cmd_stop() {
 cmd_resume() {
   [[ -e "$KILL_FILE" ]] || die "the kill switch is not on ($KILL_FILE absent)"
   local legacy created_mono
-  legacy="$(jq -r '.legacy // false' "$KILL_FILE" 2>/dev/null || echo false)"
+  legacy="$(jq -r '.legacy // false' "$KILL_FILE" 2>/dev/null || echo unknown)"
   created_mono="$(jq -r '.createdMonoFlag // false' "$KILL_FILE" 2>/dev/null || echo false)"
+  [[ "$legacy" == unknown ]] && die "$KILL_FILE is unreadable; read it, then remove it and start the units by hand"
+  [[ -s "$KILL_FILE" ]] || say "WARNING: the record is empty"
   if [[ "$legacy" == true ]]; then
     say "note: kill-switch.json had legacy: true, but lgtm-run no longer exists"
   fi
-  if [[ "$created_mono" == true && "$(jq -r '.by // empty' "$MONO_FLAG" 2>/dev/null)" == "$MARK" ]]; then
+  local mono_by
+  mono_by="$(jq -r '.by // empty' "$MONO_FLAG" 2>/dev/null || true)"
+  if [[ "$created_mono" == true && ( "$mono_by" == "kill-switch.sh" || "$mono_by" == "$MARK" ) ]]; then
     rm -f "$MONO_FLAG"; say "removed $MONO_FLAG"
   elif [[ -e "$MONO_FLAG" ]]; then
     say "leaving $MONO_FLAG (stop did not write it, or it was rewritten since; read it before deleting it by hand)"

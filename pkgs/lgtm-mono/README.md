@@ -10,8 +10,8 @@ Host tooling and daemon scripts for the `lgtm-mono` container review service on 
   - Target sha must be merged into mono's `main` (`status` is `identical` or `ahead` via GitHub compare API).
   - Builds and tests `wonder/ai/lgtm` in the offline port-test container (`lgtm-port-test:26.12.1-git`).
   - Requires `container/Dockerfile` in the exported tree (food-truck/mono#6375). Pre-#6375 commits cannot be built by `deploy`.
-  - Builds `lgtm-mono:<sha12>` image, pins it via `lgtm-pin-mono-<sha12>`, records to `deployed.json` and `history.jsonl`, copies ceiling to `deployed-ceiling.json`, and prunes old images (retains current and previous).
-  - Restarts `lgtm-mono.service` (unless `--no-restart`) and verifies container health within 120s.
+  - Builds `lgtm-mono:<sha12>` image, pins it via `lgtm-pin-mono-<sha12>`, records to `deployed.json` and `history.jsonl`, saves ceiling to `<serviceDir>/ceilings/<sha12>.json`, copies ceiling to `deployed-ceiling.json` on real deploy (not `--stage-only`), and prunes old images and ceilings (retains current and previous).
+  - Restarts `lgtm-mono.service` (unless `--no-restart`) and verifies container health within 120s (container must be running with new image and unchanged StartedAt for 30s).
 
 - `lgtm-mono owned [--write] [--restart] --request-orgs <csv|none> [--only <owner/repo,...>]`
   Derives owned repos from `<serviceDir>/deployed-ceiling.json`.
@@ -24,7 +24,8 @@ Host tooling and daemon scripts for the `lgtm-mono` container review service on 
   Rolls back to the retained previous deployment from `deployed.json`.
   - Requires target image `lgtm-mono:<prev12>` to exist locally.
   - Reconstructs capabilities from `history.jsonl`.
-  - If target lacks `requestOrgs` capability and `owned-repos.json` has `requestOrgs`, refuses unless `--allow-drop-request-orgs`.
+  - Restores `<serviceDir>/deployed-ceiling.json` from `<serviceDir>/ceilings/<prev12>.json` if present.
+  - If target lacks `requestOrgs` capability and `owned-repos.json` has `requestOrgs`, refuses unless `--allow-drop-request-orgs`. If dropped, prints the exact `lgtm-mono owned --write --request-orgs ...` command to re-arm after rolling forward.
   - Swaps `previous` in `deployed.json`, appends history with `rollback: true`, and restarts the service. Does not prune images.
   - **Limits**: Pre-#6375 mono commits cannot be built by `deploy`; rollback to a pre-#6375 commit is possible only while its image remains retained locally.
 

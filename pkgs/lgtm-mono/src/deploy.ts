@@ -4,12 +4,14 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { resolveMonoServiceDir } from "./paths.js";
@@ -73,6 +75,7 @@ export interface MonoServiceEnv {
   tooling?: string;
   healthCheckTimeoutSec?: number;
   healthCheckPollIntervalMs?: number;
+  healthCheckStableWindowSec?: number;
 }
 
 export async function runCmd(
@@ -143,8 +146,7 @@ async function runGit(
   args: string[],
 ): Promise<ExecResult> {
   const gitArgs = [
-    "-C",
-    bareRepo,
+    `--git-dir=${bareRepo}`,
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -163,26 +165,50 @@ export async function waitForContainerHealthy(
 ): Promise<void> {
   const start = Date.now();
   const pollMs = env?.healthCheckPollIntervalMs ?? 1000;
+  const stableWindowSec = env?.healthCheckStableWindowSec ?? 30;
   const deadline = start + timeoutSec * 1000;
+
+  let stableSince: number | null = null;
+  let lastStartedAt: string | null = null;
+
   while (Date.now() <= deadline) {
     const res = await runCmd(env, "docker", [
       "inspect",
       "-f",
-      "{{.State.Status}} {{.Config.Image}}",
+      "{{.State.Status}} {{.Config.Image}} {{.State.StartedAt}}",
       "lgtm-mono",
     ]);
     if (res.exitCode === 0) {
       const parts = res.stdout.trim().split(/\s+/);
       const status = parts[0];
       const runningImage = parts[1];
-      if (status === "running" && runningImage === image) {
-        return;
+      const startedAt = parts[2];
+
+      if (status === "running" && runningImage === image && startedAt) {
+        const now = Date.now();
+        if (lastStartedAt === startedAt && stableSince !== null) {
+          if (now - stableSince >= stableWindowSec * 1000) {
+            return;
+          }
+        } else {
+          stableSince = now;
+          lastStartedAt = startedAt;
+          if (stableWindowSec <= 0) {
+            return;
+          }
+        }
+      } else {
+        stableSince = null;
+        lastStartedAt = null;
       }
+    } else {
+      stableSince = null;
+      lastStartedAt = null;
     }
     await new Promise((r) => setTimeout(r, pollMs));
   }
   throw new Error(
-    `Post-restart health check failed: container lgtm-mono did not reach status 'running' with image ${image} within ${timeoutSec}s`,
+    `Post-restart health check failed: container lgtm-mono did not remain stably running with image ${image} for ${stableWindowSec}s within ${timeoutSec}s`,
   );
 }
 
@@ -230,10 +256,39 @@ export interface DeploySubcommandOptions {
 
 async function pruneOldImages(
   env: MonoServiceEnv | undefined,
+  serviceDir: string,
   currentSha12: string,
   previousSha: string | null,
   log: (msg: string) => void,
 ): Promise<void> {
+  const keepSha12s = new Set<string>([currentSha12]);
+  if (previousSha) {
+    const prevSha12 = previousSha.slice(0, 12).toLowerCase();
+    keepSha12s.add(prevSha12);
+  }
+
+  // Prune ceilings
+  const ceilingsDir = join(serviceDir, "ceilings");
+  if (existsSync(ceilingsDir)) {
+    try {
+      const files = readdirSync(ceilingsDir);
+      for (const f of files) {
+        if (f.endsWith(".json")) {
+          const fSha12 = f.slice(0, -5).toLowerCase();
+          if (!keepSha12s.has(fSha12)) {
+            try {
+              rmSync(join(ceilingsDir, f), { force: true });
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   try {
     const imagesRes = await runCmd(env, "docker", [
       "image",
@@ -246,11 +301,9 @@ async function pruneOldImages(
 
     if (imagesRes.exitCode === 0 && imagesRes.stdout.trim()) {
       const keepTags = new Set<string>([`lgtm-mono:${currentSha12}`]);
-      const keepSha12s = new Set<string>([currentSha12]);
       if (previousSha) {
         const prevSha12 = previousSha.slice(0, 12).toLowerCase();
         keepTags.add(`lgtm-mono:${prevSha12}`);
-        keepSha12s.add(prevSha12);
       }
 
       const lines = imagesRes.stdout.trim().split("\n");
@@ -300,9 +353,17 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   }
   ensureDir0700(bareRepo);
 
-  await runGit(env, bareRepo, ["config", "remote.origin.url", "https://github.com/food-truck/mono.git"]);
-  await runGit(env, bareRepo, ["config", "remote.origin.promisor", "true"]);
-  await runGit(env, bareRepo, ["config", "remote.origin.partialclonefilter", "blob:none"]);
+  const configs: [string, string][] = [
+    ["remote.origin.url", "https://github.com/food-truck/mono.git"],
+    ["remote.origin.promisor", "true"],
+    ["remote.origin.partialclonefilter", "blob:none"],
+  ];
+  for (const [key, val] of configs) {
+    const res = await runGit(env, bareRepo, ["config", key, val]);
+    if (res.exitCode !== 0) {
+      throw new Error(`Failed to configure git ${key} in ${bareRepo}: ${res.stderr.trim()}`);
+    }
+  }
 
   // 2. Resolve target sha
   let sha: string;
@@ -351,7 +412,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   try {
     const exportRes = await runCmd(env, "bash", [
       "-c",
-      'set -o pipefail; GIT_NO_REPLACE_OBJECTS=1 git -C "$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive "$2" wonder/ai/lgtm | tar -x -C "$3"',
+      'set -o pipefail; GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive "$2" wonder/ai/lgtm | tar -x -C "$3"',
       "_",
       bareRepo,
       sha,
@@ -508,10 +569,13 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
       throw new Error(`Failed to pin image: ${pinRes.stderr.trim()}`);
     }
 
-    // Copy ceiling
+    // Save ceiling per sha
+    const ceilingsDir = join(serviceDir, "ceilings");
+    ensureDir0700(ceilingsDir);
     const ceilingSrc = join(treeDir, "ceiling", "lgtm.json");
+    const shaCeilingPath = join(ceilingsDir, `${sha12}.json`);
     if (existsSync(ceilingSrc)) {
-      writeAtomic0600(join(serviceDir, "deployed-ceiling.json"), readFileSync(ceilingSrc, "utf-8"));
+      writeAtomic0600(shaCeilingPath, readFileSync(ceilingSrc, "utf-8"));
     }
 
     // Read previous from deployed.json (same-sha guard)
@@ -548,6 +612,11 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
       return record;
     }
 
+    // Write deployed-ceiling.json on real deploy
+    if (existsSync(shaCeilingPath)) {
+      writeAtomic0600(join(serviceDir, "deployed-ceiling.json"), readFileSync(shaCeilingPath, "utf-8"));
+    }
+
     writeAtomic0600(deployedPath, JSON.stringify(record, null, 2) + "\n");
 
     ensureDir0700(serviceDir);
@@ -560,7 +629,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
     }
 
     // 9. Prune
-    await pruneOldImages(env, sha12, previous, log);
+    await pruneOldImages(env, serviceDir, sha12, previous, log);
 
     // 10. Restart & post-restart health check
     if (!options.noRestart) {
@@ -788,6 +857,14 @@ export async function rollbackSubcommand(options: RollbackSubcommandOptions): Pr
   const tooling =
     targetRecord?.tooling ?? (targetRecord as unknown as { lgtmCommit?: string })?.lgtmCommit ?? "unknown";
 
+  // Restore ceiling for rollback target sha
+  const targetCeilingPath = join(serviceDir, "ceilings", `${prev12}.json`);
+  if (existsSync(targetCeilingPath)) {
+    writeAtomic0600(join(serviceDir, "deployed-ceiling.json"), readFileSync(targetCeilingPath, "utf-8"));
+  } else {
+    log(`WARNING: ceiling file for rollback target ${prev12} not found at ${targetCeilingPath}; deployed-ceiling.json not updated`);
+  }
+
   // Check requestOrgs
   const ownedPath = join(serviceDir, "config", "owned-repos.json");
   let ownedFile: OwnedReposFile | null = null;
@@ -806,9 +883,11 @@ export async function rollbackSubcommand(options: RollbackSubcommandOptions): Pr
           `Refusing rollback: owned-repos.json has requestOrgs, but target image ${targetImage} lacks the 'requestOrgs' capability. Pass --allow-drop-request-orgs to drop requestOrgs and proceed.`,
         );
       }
+      const droppedOrgs = [...ownedFile.requestOrgs].join(",");
       delete ownedFile.requestOrgs;
       writeAtomic0600(ownedPath, JSON.stringify(ownedFile, null, 2) + "\n");
       log(`Dropped requestOrgs from ${ownedPath} because rollback target lacks the capability`);
+      log(`To re-arm requestOrgs after rolling forward, run:\n  lgtm-mono owned --write --request-orgs ${droppedOrgs}`);
     }
   }
 
@@ -919,9 +998,25 @@ export async function portTestImageSubcommand(options: PortTestImageSubcommandOp
   const env = options.env;
   const log = env?.log ?? defaultLog;
 
-  const dockerfilePath =
-    options.dockerfilePath ??
-    join(homedir(), "projects", "workstation", "pkgs", "lgtm-mono", "scripts", "port-test.Dockerfile");
+  let dockerfilePath = options.dockerfilePath;
+  if (!dockerfilePath) {
+    if (process.env.LGTM_MONO_PORT_TEST_DOCKERFILE) {
+      dockerfilePath = process.env.LGTM_MONO_PORT_TEST_DOCKERFILE;
+    } else if (process.env.LGTM_MONO_TOOLING) {
+      dockerfilePath = join(process.env.LGTM_MONO_TOOLING, "share", "lgtm-mono", "port-test.Dockerfile");
+    } else {
+      const thisFile = fileURLToPath(import.meta.url);
+      const sharePath = resolve(thisFile, "../../share/lgtm-mono/port-test.Dockerfile");
+      const scriptsPath = resolve(thisFile, "../../scripts/port-test.Dockerfile");
+      if (existsSync(sharePath)) {
+        dockerfilePath = sharePath;
+      } else if (existsSync(scriptsPath)) {
+        dockerfilePath = scriptsPath;
+      } else {
+        dockerfilePath = sharePath;
+      }
+    }
+  }
 
   log("Building lgtm-port-test:26.12.1-git from " + dockerfilePath);
   const buildRes = await runCmd(env, "docker", [

@@ -81,7 +81,7 @@ describe("rollbackSubcommand", () => {
           return { exitCode: 0, stdout: "{}", stderr: "" };
         }
         if (args[0] === "inspect") {
-          return { exitCode: 0, stdout: `running lgtm-mono:${targetSha12}\n`, stderr: "" };
+          return { exitCode: 0, stdout: `running lgtm-mono:${targetSha12} 2026-12-05T10:00:00Z\n`, stderr: "" };
         }
       }
       if (cmd === "systemctl") {
@@ -126,7 +126,7 @@ describe("rollbackSubcommand", () => {
     ).rejects.toThrow(/Rollback image lgtm-mono:222222222222 not found locally/);
   });
 
-  it("happy path: reconstructs history, swaps previous, appends history with rollback=true, does not prune", async () => {
+  it("happy path: reconstructs history, swaps previous, appends history with rollback=true, does not prune, restores ceiling", async () => {
     setupDeployed(targetSha);
     setupHistory(["requestOrgs"]);
     writeFileSync(
@@ -134,11 +134,18 @@ describe("rollbackSubcommand", () => {
       JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck"] }),
     );
 
+    // Write ceiling for target
+    mkdirSync(join(serviceDir, "ceilings"), { recursive: true });
+    writeFileSync(
+      join(serviceDir, "ceilings", `${targetSha12}.json`),
+      JSON.stringify({ repos: { "target/repo": {} } }),
+    );
+
     const { exec, calls } = makeMockExec();
 
     const record = await rollbackSubcommand({
       serviceDir,
-      env: { serviceDir, exec, healthCheckPollIntervalMs: 10 },
+      env: { serviceDir, exec, healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
     });
 
     expect(record.sha).toBe(targetSha);
@@ -146,6 +153,10 @@ describe("rollbackSubcommand", () => {
     expect(record.previous).toBe(currentSha);
     expect(record.capabilities).toEqual(["requestOrgs"]);
     expect(record.tooling).toBe("pkg-target");
+
+    // deployed-ceiling.json restored
+    const ceiling = JSON.parse(readFileSync(join(serviceDir, "deployed-ceiling.json"), "utf-8"));
+    expect(ceiling).toEqual({ repos: { "target/repo": {} } });
 
     // deployed.json updated
     const deployed = JSON.parse(readFileSync(join(serviceDir, "deployed.json"), "utf-8"));
@@ -165,13 +176,27 @@ describe("rollbackSubcommand", () => {
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "image" && c.args[1] === "rm")).toBe(false);
   });
 
-  it("refuses if owned-repos.json has requestOrgs and target lacks capability, unless --allow-drop-request-orgs", async () => {
+  it("warns if ceiling file is absent on rollback", async () => {
+    setupDeployed(targetSha);
+    setupHistory(["requestOrgs"]);
+    const { exec } = makeMockExec();
+    const logs: string[] = [];
+
+    await rollbackSubcommand({
+      serviceDir,
+      env: { serviceDir, exec, log: (m) => logs.push(m), healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
+    });
+
+    expect(logs.some((l) => l.includes("WARNING: ceiling file for rollback target") && l.includes("not found"))).toBe(true);
+  });
+
+  it("refuses if owned-repos.json has requestOrgs and target lacks capability, unless --allow-drop-request-orgs; logs re-arm command", async () => {
     setupDeployed(targetSha);
     setupHistory([]); // target lacks requestOrgs capability
     const ownedFile = join(serviceDir, "config", "owned-repos.json");
     writeFileSync(
       ownedFile,
-      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck"] }),
+      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck", "blueapron"] }),
     );
 
     const { exec } = makeMockExec();
@@ -184,16 +209,18 @@ describe("rollbackSubcommand", () => {
       }),
     ).rejects.toThrow(/Pass --allow-drop-request-orgs to drop requestOrgs and proceed/);
 
-    // Success with flag, dropping requestOrgs
+    // Success with flag, dropping requestOrgs and printing re-arm command
+    const logs: string[] = [];
     const record = await rollbackSubcommand({
       allowDropRequestOrgs: true,
       serviceDir,
-      env: { serviceDir, exec, healthCheckPollIntervalMs: 10 },
+      env: { serviceDir, exec, log: (m) => logs.push(m), healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
     });
 
     expect(record.sha).toBe(targetSha);
     const updatedOwned = JSON.parse(readFileSync(ownedFile, "utf-8"));
     expect(updatedOwned.requestOrgs).toBeUndefined();
     expect(updatedOwned.repos).toEqual(["food-truck/mono"]);
+    expect(logs.some((l) => l.includes("lgtm-mono owned --write --request-orgs food-truck,blueapron"))).toBe(true);
   });
 });
