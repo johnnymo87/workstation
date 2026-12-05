@@ -77,6 +77,40 @@ let
   # work PRs, so each must be switchable without the other.
   enableLgtmShepherd = true;
 
+  # Where lgtm-shepherd's code lives: the shepherd/ package in the
+  # eng-agent-platform ROOT checkout, which is how stall-watch and agent-wait
+  # deploy too (no auto-pull; shepherd/src/deployMain.ts is the deploy). Moved
+  # from the deprecated lgtm repo in lgtm-0q1b.68 (plan: eng-agent-platform
+  # docs/plans/2026-12-05-shepherd-move-plan.md). Its config is still the lgtm
+  # repo's lgtm.yml (lgtmShepherdConfig): do not archive ~/projects/lgtm until
+  # the shepherd has its own (bead lgtm-0q1b.70).
+  shepherdDir = "/home/dev/projects/eng-agent-platform/shepherd";
+  lgtmShepherdConfig = "/home/dev/projects/lgtm/lgtm.yml";
+
+  # The units' start-up guard, shared by lgtm-shepherd and lgtm-rollout-validate.
+  # Installs dependencies only on a fresh checkout: a changed lockfile is
+  # deployMain's job, never a sweep's (npm ci deletes node_modules first, so a
+  # sweep doing it would race the other unit and stall-watch's reads). Warns,
+  # without failing, when the install is older than the lockfile or the root
+  # checkout is off main, since either means what runs is not what merged.
+  shepherdPreflight = ''
+    if [ ! -f ${shepherdDir}/src/shepherdMain.ts ]; then
+      echo "shepherd code missing at ${shepherdDir}; see hosts/cloudbox/configuration.nix (shepherdDir)" >&2
+      exit 1
+    fi
+    if [ ! -d ${shepherdDir}/node_modules ]; then
+      cd ${shepherdDir}
+      ${pkgs.nodejs}/bin/npm ci --no-audit --no-fund
+    fi
+    if [ ${shepherdDir}/node_modules/.package-lock.json -ot ${shepherdDir}/package-lock.json ]; then
+      echo "WARNING: ${shepherdDir}/node_modules is older than package-lock.json; deploy with shepherd/src/deployMain.ts" >&2
+    fi
+    branch="$(git -C ${shepherdDir} symbolic-ref --short -q HEAD || echo detached)"
+    if [ "$branch" != main ]; then
+      echo "WARNING: ${shepherdDir} is on $branch, not main" >&2
+    fi
+  '';
+
   # oc-auto-attach is a self-packaged shell tool (pkgs/oc-auto-attach) that the
   # pigeon daemon shells out to after a `/launch` chat command, to open the
   # new session in the right tmux+nvim window. We pin its absolute path here
@@ -1581,17 +1615,27 @@ in
   #
   # Deliberately a SEPARATE unit from lgtm-run rather than another phase inside
   # it: a bug in the author-side lane must not stop work PRs being reviewed.
-  # It shares the lgtm checkout only as a library.
+  # Its code is eng-agent-platform's shepherd/ (shepherdDir above); it shares
+  # only the state directory (~/.local/state/lgtm) and lgtm.yml with lgtm-run.
   #
   # Merges nothing. Each kind of session wake has its own switch in
   # Environment below. Agent routing off sends those signals to the human
   # instead; rollout or merge notice off turns that feature off outright. See
-  # lgtm's docs/plans/2026-08-21-author-side-shepherd-design.md.
+  # lgtm's docs/plans/2026-08-21-author-side-shepherd-design.md and
+  # eng-agent-platform shepherd/README.md.
   systemd.services.lgtm-shepherd = lib.mkIf enableLgtmShepherd {
     description = "LGTM author-side PR shepherd sweep";
     onFailure = [ "lgtm-shepherd-failure.service" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    # A switch that lands mid-sweep must not stop it and start it again: a
+    # sweep killed after sending a wake but before saving the state recording
+    # it can send that wake twice, and the restart is an off-slot sweep that
+    # can hit lgtm-run's search window (see the timer). With this, a running
+    # sweep finishes on the old code and the next tick runs the new one. So a
+    # flipped switch below takes effect at the next tick; to stop a running
+    # sweep at once, `systemctl stop lgtm-shepherd` as well.
+    restartIfChanged = false;
     # kubectl/kubelogin/azure-cli/python3 are for the rollout watcher (below).
     # They are ALSO on ~/.nix-profile/bin, which the ExecStart wrapper prepends
     # -- so in practice the profile copies win. These are a declarative
@@ -1632,10 +1676,13 @@ in
       TimeoutStartSec = 1500;
       User = "dev";
       Group = "dev";
-      WorkingDirectory = "/home/dev/projects/lgtm";
+      WorkingDirectory = shepherdDir;
       Environment = [
         "HOME=/home/dev"
         "LGTM_PROJECTS_DIR=/home/dev/projects"
+        # Explicit, because the shepherd otherwise reads lgtm.yml from its cwd,
+        # which is no longer the lgtm checkout.
+        "LGTM_CONFIG=${lgtmShepherdConfig}"
         # Which box this is, for lgtm's multi-box ownership (lgtm-5ksr; design
         # in lgtm docs/plans/2026-10-02-multi-box-ownership-design.md). Inert
         # until lgtm.yml carries an `ownership:` block; once it does, every
@@ -1676,10 +1723,10 @@ in
         # state files it wrote are inert. Note the shepherd's own kill switch
         # above does NOT need touching to disable just this.
         #
-        # Unsetting it keeps merge notices working: with rollout off, lgtm
-        # writes the notice's pending markers itself (lgtm-5ksr.3.1; devbox
-        # runs this way). See the comment on the notice loop in
-        # src/shepherdRun.ts.
+        # Unsetting it keeps merge notices working: with rollout off, the
+        # shepherd writes the notice's pending markers itself (lgtm-5ksr.3.1;
+        # devbox runs this way). See the comment on the notice loop in
+        # shepherd/src/shepherdRun.ts.
         "LGTM_ENABLE_ROLLOUT=1"
         # Tell the AUTHORING session that its PR merged, for every repo in
         # scope -- not only the ones with a rollout to watch.
@@ -1706,7 +1753,7 @@ in
         "LGTM_ENABLE_MERGE_NOTICE=1"
         # The watched targets: cluster contexts, namespaces and deployment
         # names. Deliberately a path to a file OUTSIDE this repository, which
-        # is public -- that list is exactly the topology the Confluence-fetched
+        # was public -- that list is exactly the topology the Confluence-fetched
         # INTERNAL.md exists to keep out of source control.
         #
         # Provisioned by hand on cloudbox, alongside the reviewer tokens in the
@@ -1716,11 +1763,10 @@ in
         # silently watching nothing.
         "LGTM_ROLLOUT_CONFIG=/home/dev/.config/lgtm/rollout.yml"
         # The watcher script, deployed by users/dev/opencode-skills.nix. Stated
-        # explicitly because lgtm's built-in default (src/rollout.ts
-        # ROLLOUT_SCRIPT) is the pre-2026-10 ~/.config/opencode/skills/ path,
-        # which no longer exists once skills moved to ~/.agents/skills/. The
-        # path is also quoted into wake payloads, so a stale default would both
-        # fail the sweep (exit 2 -> BLIND) and tell agents to run a dead path.
+        # explicitly so a change to the built-in default (shepherd/src/rollout.ts
+        # ROLLOUT_SCRIPT) cannot silently move it. The path is also quoted into
+        # wake payloads, so a stale value would both fail the sweep (exit 2 ->
+        # BLIND) and tell agents to run a dead path.
         "LGTM_ROLLOUT_SCRIPT=/home/dev/.agents/skills/monitoring-deployments/monitor-rollout.py"
         # kubectl resolves this from HOME by default; stated explicitly so the
         # dependency is visible. The file itself is IMPERATIVE state, created
@@ -1740,13 +1786,10 @@ in
         # `gh pr list --author @me` resolves @me from this token, so the PRs
         # swept are exactly the ones this identity authored.
         export GH_TOKEN="$(cat /run/secrets/github_api_token)"
-        if [ ! -d /home/dev/projects/lgtm/node_modules ]; then
-          cd /home/dev/projects/lgtm
-          ${pkgs.nodejs}/bin/npm install
-        fi
+        ${shepherdPreflight}
         exec ${pkgs.nodejs}/bin/node \
-          /home/dev/projects/lgtm/node_modules/tsx/dist/cli.mjs \
-          /home/dev/projects/lgtm/src/shepherdMain.ts
+          ${shepherdDir}/node_modules/tsx/dist/cli.mjs \
+          ${shepherdDir}/src/shepherdMain.ts
       ''}";
     };
   };
@@ -1829,7 +1872,8 @@ in
   # `--validate-rollout-config` detects that drift; this runs it once a day
   # against a freshly fetched origin/main.
   #
-  # lgtm owns the logic (src/rolloutValidateMain.ts), including the page. It
+  # The shepherd owns the logic (eng-agent-platform
+  # shepherd/src/rolloutValidateMain.ts), including the page. It
   # pages Jonathan on drift, a missing rollout.yml, a failed fetch, or a
   # validator crash, and exits 0 once the page is delivered. Exit 1 means the
   # page could NOT be delivered (or it crashed), which is what OnFailure= below
@@ -1845,6 +1889,8 @@ in
   systemd.services.lgtm-rollout-validate = lib.mkIf enableLgtmShepherd {
     description = "LGTM rollout config drift guard (rollout.yml vs mono origin/main)";
     onFailure = [ "lgtm-rollout-validate-failure.service" ];
+    # As lgtm-shepherd: a switch never kills a running check.
+    restartIfChanged = false;
     wants = [ "network-online.target" ];
     # pigeon: a Persistent=true catch-up fires early in boot, and its page goes
     # through pigeon's /alert.
@@ -1858,7 +1904,7 @@ in
       TimeoutStartSec = 900;
       User = "dev";
       Group = "dev";
-      WorkingDirectory = "/home/dev/projects/lgtm";
+      WorkingDirectory = shepherdDir;
       # Below the shepherd, which this must never slow down.
       Nice = 10;
       Environment = [
@@ -1873,15 +1919,12 @@ in
         # mono's origin is https; git's credential helper is `gh auth
         # git-credential`, which reads this.
         export GH_TOKEN="$(cat /run/secrets/github_api_token)"
-        if [ ! -d /home/dev/projects/lgtm/node_modules ]; then
-          cd /home/dev/projects/lgtm
-          ${pkgs.nodejs}/bin/npm install
-        fi
+        ${shepherdPreflight}
         # The three pipeline-file spellings mono uses; build.yaml covers the
         # build->release chains (see rollout.yml's header and lgtm-3woq).
         exec ${pkgs.nodejs}/bin/node \
-          /home/dev/projects/lgtm/node_modules/tsx/dist/cli.mjs \
-          /home/dev/projects/lgtm/src/rolloutValidateMain.ts \
+          ${shepherdDir}/node_modules/tsx/dist/cli.mjs \
+          ${shepherdDir}/src/rolloutValidateMain.ts \
           /home/dev/projects/mono --ref origin/main \
           --pipeline-file .azure/deploy.yml \
           --pipeline-file .azure/deploy.yaml \
