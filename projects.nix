@@ -27,7 +27,9 @@
   };
   eng-agent-platform = {
     url = "git@github.com:johnnymo87/eng-agent-platform.git";
-    platforms = [ "devbox" ];
+    # cloudbox too: lgtm-shepherd, stall-watch and agent-wait run from its root
+    # checkout there.
+    platforms = [ "devbox" "cloudbox" ];
   };
   my-podcasts = {
     url = "git@github.com:johnnymo87/my-podcasts.git";

@@ -39,7 +39,17 @@ let
   # systemd.services.lgtm-shepherd below. Flip to false to stop it; nothing
   # else reads its state.
   enableLgtmShepherd = true;
-  # The dedicated clone the shepherd runs from (see the unit's comment).
+  # The shepherd's code: eng-agent-platform's shepherd/ package, in that repo's
+  # root checkout (as agent-wait runs here). Moved from the deprecated lgtm repo
+  # in lgtm-0q1b.68 (plan: eng-agent-platform
+  # docs/plans/2026-12-05-shepherd-move-plan.md).
+  shepherdDir = "/home/dev/projects/eng-agent-platform/shepherd";
+  # Its config is still lgtm.yml from the dedicated lgtm clone the shepherd used
+  # to run from. Created by hand:
+  #   git clone git@github.com:johnnymo87/lgtm.git ~/projects/lgtm-deploy
+  # `git pull` in it changes which repos devbox shepherds; pull cloudbox's
+  # ~/projects/lgtm at the same time when ownership changes. Do not delete it
+  # until the shepherd has its own config (bead lgtm-0q1b.70).
   lgtmDeployDir = "/home/dev/projects/lgtm-deploy";
   # Shared alert helper (pkgs/opencode-drift-alert), as cloudbox uses it.
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
@@ -904,19 +914,20 @@ in
   # from /run/secrets/pigeon_daemon_auth_token). Alerts go to this box's own
   # pigeon /alert, i.e. devbox's Slack #alerts.
   #
-  # Runs from a DEDICATED clone, /home/dev/projects/lgtm-deploy, not from
-  # ~/projects/lgtm, where sessions do lgtm development: a branch checked out
-  # there would otherwise be what the timer runs. A clone rather than a
-  # worktree because disk-cleanup removes old worktrees. Created by hand:
-  #   git clone git@github.com:johnnymo87/lgtm.git ~/projects/lgtm-deploy
-  # `git pull` in it IS a deploy (lgtm.yml included); do it deliberately, and
-  # pull cloudbox's ~/projects/lgtm at the same time when ownership changes.
+  # Runs eng-agent-platform's shepherd/ from that repo's root checkout
+  # (shepherdDir); deploy it with shepherd/src/deployMain.ts. Reads lgtm.yml
+  # from the dedicated lgtm clone ~/projects/lgtm-deploy (lgtmDeployDir).
   # ---------------------------------------------------------------------------
   systemd.services.lgtm-shepherd = lib.mkIf enableLgtmShepherd {
     description = "LGTM author-side PR shepherd sweep (devbox-owned repos)";
     onFailure = [ "lgtm-shepherd-failure.service" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    # A switch never kills a running sweep (a sweep killed between sending a
+    # wake and saving the state that records it can send it twice); the next
+    # tick runs the new code. See cloudbox's unit. To stop a running sweep at
+    # once, `systemctl stop lgtm-shepherd`.
+    restartIfChanged = false;
     # No kubectl/azure-cli: rollout watching is off on devbox (no clusters).
     path = [ pkgs.nodejs pkgs.git pkgs.gh pkgs.jq pkgs.curl pkgs.coreutils pkgs.bash ];
     serviceConfig = {
@@ -936,12 +947,12 @@ in
       MemorySwapMax = 0;
       User = "dev";
       Group = "dev";
-      WorkingDirectory = lgtmDeployDir;
+      WorkingDirectory = shepherdDir;
       Environment = [
         "HOME=/home/dev"
         "LGTM_PROJECTS_DIR=/home/dev/projects"
-        # The deploy clone's own config, explicitly, so the cwd default can
-        # never silently pick up another checkout's lgtm.yml.
+        # The lgtm clone's config, explicitly: the shepherd otherwise reads
+        # lgtm.yml from its cwd.
         "LGTM_CONFIG=${lgtmDeployDir}/lgtm.yml"
         # Which box this is. lgtm.yml has an `ownership:` block, so the shepherd
         # refuses to start without it.
@@ -951,10 +962,10 @@ in
         "LGTM_ENABLE_SHEPHERD=1"
         # Wake the authoring session about review threads waiting on it, red
         # CI, merge conflicts and a moved base, instead of texting the human.
-        # Bounded in lgtm src/agentRouting.ts.
+        # Bounded in shepherd/src/agentRouting.ts.
         "LGTM_ENABLE_AGENT_ROUTING=1"
-        # Tell the authoring session its PR merged. With rollout off, lgtm
-        # writes the pending markers itself (lgtm-5ksr.3.1), so this works
+        # Tell the authoring session its PR merged. With rollout off, the
+        # shepherd writes the pending markers itself (lgtm-5ksr.3.1), so this works
         # without LGTM_ENABLE_ROLLOUT.
         "LGTM_ENABLE_MERGE_NOTICE=1"
         # LGTM_ENABLE_ROLLOUT deliberately unset: no Kubernetes on devbox.
@@ -962,20 +973,34 @@ in
       ExecStart = "${pkgs.writeShellScript "lgtm-shepherd" ''
         set -euo pipefail
         export PATH="/home/dev/.nix-profile/bin:/home/dev/.local/bin:$PATH"
-        if [ ! -f ${lgtmDeployDir}/src/shepherdMain.ts ]; then
-          echo "lgtm deploy clone missing at ${lgtmDeployDir}; see hosts/devbox/configuration.nix" >&2
+        if [ ! -f ${shepherdDir}/src/shepherdMain.ts ]; then
+          echo "shepherd code missing at ${shepherdDir}; see hosts/devbox/configuration.nix" >&2
+          exit 1
+        fi
+        if [ ! -f ${lgtmDeployDir}/lgtm.yml ]; then
+          echo "lgtm.yml missing at ${lgtmDeployDir}; see hosts/devbox/configuration.nix" >&2
           exit 1
         fi
         # `gh search prs --author @me` resolves @me from this token, so the PRs
         # swept are exactly the ones this identity authored.
         export GH_TOKEN="$(cat ${config.sops.secrets.github_api_token.path})"
-        if [ ! -d ${lgtmDeployDir}/node_modules ]; then
-          cd ${lgtmDeployDir}
+        # Install only on a fresh checkout; a changed lockfile is deployMain's
+        # job (npm ci deletes node_modules first). Warn when what runs is not
+        # what merged.
+        if [ ! -d ${shepherdDir}/node_modules ]; then
+          cd ${shepherdDir}
           ${pkgs.nodejs}/bin/npm ci --no-audit --no-fund
         fi
+        if [ ${shepherdDir}/node_modules/.package-lock.json -ot ${shepherdDir}/package-lock.json ]; then
+          echo "WARNING: ${shepherdDir}/node_modules is older than package-lock.json; deploy with shepherd/src/deployMain.ts" >&2
+        fi
+        branch="$(git -C ${shepherdDir} symbolic-ref --short -q HEAD || echo detached)"
+        if [ "$branch" != main ]; then
+          echo "WARNING: ${shepherdDir} is on $branch, not main" >&2
+        fi
         exec ${pkgs.nodejs}/bin/node \
-          ${lgtmDeployDir}/node_modules/tsx/dist/cli.mjs \
-          ${lgtmDeployDir}/src/shepherdMain.ts
+          ${shepherdDir}/node_modules/tsx/dist/cli.mjs \
+          ${shepherdDir}/src/shepherdMain.ts
       ''}";
     };
   };
@@ -1028,7 +1053,8 @@ merge notices. Cloudbox does not cover these repos.
 
 Result=timeout means the sweep hit TimeoutStartSec=1500 (likely the opencode.db
 attribution scan). Result=oom-kill means it hit MemoryMax=2G. Result=exit-code
-means it crashed, or the deploy clone at ${lgtmDeployDir} is missing.
+means it crashed, or the code at ${shepherdDir} or lgtm.yml at ${lgtmDeployDir}
+is missing.
 
 Check:
   systemctl show lgtm-shepherd -p Result --value
