@@ -98,6 +98,13 @@ let
     # Preserve 1.54 behaviour (0.8 x 1M = 800k on Opus 1M) for long sessions.
     # Inert on 1.54 (which read GOOSE_AUTO_COMPACT_THRESHOLD instead).
     GOOSE_AUTO_COMPACT_TOKEN_LIMIT = "800000";
+    # Conversation trash (fork patch 27): messages removed by honk /undo,
+    # truncate or /clear stay restorable this many days, then are purged.
+    # Jonathan, 2026-12-04: 7, not the fork's 30. Here rather than in
+    # goose-serve's env so every goose (serve, CLI, honk sandboxes) agrees and
+    # no serve restart is needed: goose re-reads config.yaml on each lookup.
+    # Expiry is stamped when a batch is trashed. Bead workstation-6w7i.35.
+    GOOSE_TRASH_RETENTION_DAYS = "7";
   } // lib.optionalAttrs isCloudbox {
     # Every goose here that is NOT goose-serve (the interactive CLI, honk's
     # sandbox serve) reads these from config.yaml. Without the Gemini host the
