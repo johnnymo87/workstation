@@ -81,11 +81,11 @@ let
   # eng-agent-platform ROOT checkout, which is how stall-watch and agent-wait
   # deploy too (no auto-pull; shepherd/src/deployMain.ts is the deploy). Moved
   # from the deprecated lgtm repo in lgtm-0q1b.68 (plan: eng-agent-platform
-  # docs/plans/2026-12-05-shepherd-move-plan.md). Its config is still the lgtm
-  # repo's lgtm.yml (lgtmShepherdConfig): do not archive ~/projects/lgtm until
-  # the shepherd has its own (bead lgtm-0q1b.70).
+  # docs/plans/2026-12-05-shepherd-move-plan.md). Its config is that package's
+  # own lgtm.yml (shepherdConfig; lgtm-0q1b.70), so it no longer needs the
+  # ~/projects/lgtm checkout.
   shepherdDir = "/home/dev/projects/eng-agent-platform/shepherd";
-  lgtmShepherdConfig = "/home/dev/projects/lgtm/lgtm.yml";
+  shepherdConfig = "${shepherdDir}/lgtm.yml";
 
   # The units' start-up guard, shared by lgtm-shepherd and lgtm-rollout-validate.
   # Installs dependencies only on a fresh checkout: a changed lockfile is
@@ -1680,9 +1680,9 @@ in
       Environment = [
         "HOME=/home/dev"
         "LGTM_PROJECTS_DIR=/home/dev/projects"
-        # Explicit, because the shepherd otherwise reads lgtm.yml from its cwd,
-        # which is no longer the lgtm checkout.
-        "LGTM_CONFIG=${lgtmShepherdConfig}"
+        # The shepherd package's own config. Explicit, although it is also the
+        # loader's default (lgtm.yml in the cwd).
+        "LGTM_CONFIG=${shepherdConfig}"
         # Which box this is, for lgtm's multi-box ownership (lgtm-5ksr; design
         # in lgtm docs/plans/2026-10-02-multi-box-ownership-design.md). Inert
         # until lgtm.yml carries an `ownership:` block; once it does, every
@@ -1787,6 +1787,10 @@ in
         # swept are exactly the ones this identity authored.
         export GH_TOKEN="$(cat /run/secrets/github_api_token)"
         ${shepherdPreflight}
+        if [ ! -f ${shepherdConfig} ]; then
+          echo "lgtm.yml missing at ${shepherdConfig}; see hosts/cloudbox/configuration.nix (shepherdConfig)" >&2
+          exit 1
+        fi
         exec ${pkgs.nodejs}/bin/node \
           ${shepherdDir}/node_modules/tsx/dist/cli.mjs \
           ${shepherdDir}/src/shepherdMain.ts
