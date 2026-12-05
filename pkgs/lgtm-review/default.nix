@@ -12,9 +12,9 @@
 # realpath) on the checkout's own node_modules/tsx/dist/cli.mjs, and lgtm's code
 # calls systemctl/systemd-run by absolute /run/current-system/sw/bin paths.
 #
-# It is installed only on cloudbox (home.cloudbox.nix), where lgtm-run runs, and
-# refuses if the checkout lacks the script (e.g. this lands before the lgtm
-# change that added it is pulled).
+# Historically installed on cloudbox (home.cloudbox.nix) where legacy lgtm-run
+# ran; retired 2026-12-05 (lgtm-oqw2.94). Refuses if the checkout lacks the
+# script.
 #
 # Behaviour is locked by test.sh (flake check lgtm-review-launcher-tests); the
 # script's underlying CLI runs under `npm test` in the lgtm repo.

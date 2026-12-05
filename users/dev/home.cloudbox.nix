@@ -394,9 +394,6 @@ lib.mkIf isCloudbox {
     # Serve-pool operator tooling
     opencode-pool-auth # provider-credential rotation across the whole pool
 
-    # Operator CLI for lgtm goose review units (status, stop, stop-all, logs)
-    localPkgs.lgtm-review
-
     # Downstream gate for a goose binary before cutover (bead workstation-6w7i.27.1):
     # isolated serve + honkd on a sessions.db copy; read-only to production.
     localPkgs.goose-upgrade-probe

@@ -1,10 +1,9 @@
 # Builder for an lgtm container network on cloudbox: a Docker bridge network
 # with a fixed bridge name, IPv6 off, and the host firewall rules that make it
-# safe to run untrusted PR-head code on it. Used by lgtm-sample-network.nix
-# (the replay shadow's live bazel sample) and lgtm-mono-network.nix (the mono
-# version of lgtm-run, the P2c-lgtm cutover container). The full reasoning for
-# each rule, and the rule set's known limits, are in the header comment of
-# lgtm-sample-network.nix; every network built here gets the same rules.
+# safe to run untrusted PR-head code on it. Used by lgtm-mono-network.nix (the
+# containerized mono review service; lgtm-sample-network.nix was retired on
+# 2026-12-05 along with the replay shadow). Every network built here gets the
+# same rules.
 #
 # mkNetworkService { network, bridge, description, after ? [ ], icc ? true }
 # returns a systemd service definition for systemd.services."<network>-network".

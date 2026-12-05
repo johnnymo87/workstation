@@ -14,7 +14,10 @@
 { config, pkgs, lib, ... }:
 
 let
-  enableLgtm = true;  # AI-powered PR review daemon (flip to true to activate)
+  # Retired 2026-12-05 (lgtm-oqw2.94): legacy reviews nothing, mono lgtm
+  # (lgtm-mono.service) owns all review. Rollback = flip back to true + switch
+  # (and ~/projects/lgtm must still exist).
+  enableLgtm = false;
 
   # Persistent operator intent for aigateway.service. The unit gates on this
   # path (ConditionPathExists), the aigateway-canary decides whether a down
@@ -1613,10 +1616,11 @@ in
   # changed. Doing the same watching in a program costs nothing, so the model
   # is only involved when there is something to say.
   #
-  # Deliberately a SEPARATE unit from lgtm-run rather than another phase inside
-  # it: a bug in the author-side lane must not stop work PRs being reviewed.
-  # Its code is eng-agent-platform's shepherd/ (shepherdDir above); it shares
-  # only the state directory (~/.local/state/lgtm) and lgtm.yml with lgtm-run.
+  # Deliberately a SEPARATE unit from legacy lgtm-run (retired 2026-12-05) rather
+  # than another phase inside it: a bug in the author-side lane must not stop
+  # work PRs being reviewed. Its code is eng-agent-platform's shepherd/
+  # (shepherdDir above); it shares only the state directory
+  # (~/.local/state/lgtm) and lgtm.yml with legacy lgtm-run.
   #
   # Merges nothing. Each kind of session wake has its own switch in
   # Environment below. Agent routing off sends those signals to the human
@@ -1836,8 +1840,8 @@ in
   # budget, or a slow attribution scan -- 1352s on 2026-11-19) makes systemd
   # skip the next tick; it never overlaps.
   #
-  # FIXED SLOTS, NO JITTER, CLEAR OF lgtm-run'S SEARCHES. THE OFFSET IS
-  # LOAD-BEARING (lgtm-0re).
+  # FIXED SLOTS, NO JITTER, CLEAR OF LEGACY lgtm-run'S SEARCHES (lgtm-0re;
+  # lgtm-run retired 2026-12-05, slot offset retained).
   #
   # lgtm-run fires at :00/:10 as the SAME GitHub user and issues 8 `gh search`
   # calls per cycle: 6 a few seconds in, then 2 ("Tier 1") at 1:30-3:00 into
@@ -6786,8 +6790,8 @@ EOF
   # above exists to outrank). A raw socket sees frames before netfilter, so a
   # container that ANSWERED could hand the host a lease (routes such as
   # 0.0.0.0/1 via itself, DNS servers via resolvconf), and no firewall rule
-  # can stop it. That defeats the isolation of the lgtm-sample network
-  # (lgtm-sample-network.nix), which runs untrusted PR-head code. Docker
+  # can stop it. That defeats the isolation of container networks
+  # (lgtm-mono-network.nix), which run untrusted PR-head code. Docker
   # configures these interfaces itself; dhcpcd has no business on them.
   # Keep the /32 pin anyway: it is what DNS depends on. Note that the first
   # switch to this config deletes it: the old dhcpcd removes eth0's address on
@@ -6801,7 +6805,7 @@ EOF
   # restart leaves eth0 configured. The switch that FIRST adds it still
   # stops the old, non-persistent process, so it blips once: applied at a
   # quiet hour (03:15 ET, after the nightly restart; Jonathan, 2026-11-18).
-  networking.dhcpcd.denyInterfaces = [ "veth*" "docker*" "br-*" "lgtm-sample*" ];
+  networking.dhcpcd.denyInterfaces = [ "veth*" "docker*" "br-*" ];
   networking.dhcpcd.persistent = true;
 
   # Turn off gve's hardware receive GRO on eth0. With it on, the 26.11 kernel

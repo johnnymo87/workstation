@@ -1,6 +1,6 @@
 # lgtm-mono: the mono version of lgtm's review service (food-truck/mono wonder/ai/lgtm), run in a
-# container on the lgtm-mono network, repo by repo in place of lgtm-run (P2c-lgtm, bead
-# lgtm-oqw2.20 in johnnymo87/lgtm; its docs/plans/2026-12-02-p2c-lgtm-cutover.md).
+# container on the lgtm-mono network, owning all review (P2c-lgtm, bead lgtm-oqw2.20 in
+# johnnymo87/lgtm; legacy lgtm-run retired 2026-12-05, lgtm-oqw2.94; its docs/plans/2026-12-02-p2c-lgtm-cutover.md).
 #
 # This file holds only what must be NixOS: the unit's place in the boot order and its lifecycle.
 # What the container gets (image, mounts, owned repos, env) is decided by
@@ -31,7 +31,7 @@ let
   alert = name: text: pkgs.writeShellScript "${name}-failure" ''
     set -u
     # Under lgtm's kill switch (kill-switch.sh stop) a stopped or refusing unit is intended, and
-    # this page's rollback advice (hand repos back to legacy) would be wrong.
+    # this page's rollback advice would be wrong.
     [ -e ${serviceDir}/kill-switch.json ] && exit 0
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
     curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
@@ -96,7 +96,7 @@ in
       Group = "dev";
       TimeoutStartSec = 60;
       ExecStart = alert "lgtm-mono"
-        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews in the repos it owns have stopped. journalctl -u lgtm-mono. Rollback, in this order: sudo systemctl stop lgtm-mono; drop the repos' cloudbox-mono keys in ~/projects/lgtm lgtm.yml and deploy legacy (npx tsx src/deployMain.ts); then npx tsx src/monoServiceMain.ts owned --write.";
+        "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: redeploy an older mono sha (npx tsx src/monoServiceMain.ts deploy --sha <older merged sha> in ~/projects/lgtm) or the kill switch (scripts/mono-service/kill-switch.sh stop --reason <text>).";
     };
   };
 
