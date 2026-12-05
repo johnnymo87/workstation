@@ -1632,6 +1632,10 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
       # Truecolor support
       set -ag terminal-overrides ",xterm-256color:RGB"
 
+      # tmux 3.8 changed window-status-current-style default from 'default' to
+      # 'underscore', which draws an underline beneath the active Catppuccin tab
+      set -gw window-status-current-style default
+
       # Load extra config if it exists (safe during partial migration)
       if-shell -b '[ -f ~/.config/tmux/extra.conf ]' 'source-file ~/.config/tmux/extra.conf'
     '';
