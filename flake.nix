@@ -879,57 +879,84 @@
           echo "cloudbox-pigeon-slack-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval + 4 script checks passed" > $out
         '';
 
-      # cloudbox's self-hosted runners for private repos (lgtm-0q1b.55,
-      # hosts/cloudbox/private-ci.nix). Pins the properties whose loss would be
-      # silent: no PUBLIC repo ever gets a runner here (a fork PR would run its
-      # code on cloudbox) and a repo turned public stops its runner, every
-      # container is capped and sits in the capped machine-pci.slice (CI must
-      # not starve the agents), the registration token is root-only, jobs
+      # The self-hosted runners of modules/private-ci-runners.nix: cloudbox's
+      # for private repos (lgtm-0q1b.55, hosts/cloudbox/private-ci.nix) and
+      # devbox's for my-podcasts, a deliberately allowed public repo
+      # (lgtm-0q1b.67, hosts/devbox/private-ci.nix). Pins the properties whose
+      # loss would be silent: each host runs exactly the repos it should; no
+      # public repo gets a runner except by name in publicRepos, and such a
+      # runner's guard requires GitHub to hold fork PR workflows for approval
+      # while a private repo's guard stops its runner if the repo goes public;
+      # every container is capped and sits in the capped machine-pci.slice (CI
+      # must not starve the host); the registration token is root-only; jobs
       # cannot reach the host nix-daemon (it carries GITHUB_TOKEN and builds
-      # outside the caps), and no container starts without the egress fence
-      # (it keeps jobs off cloudbox's loopback services and GCP's metadata).
-      cloudbox-ci-runners-wiring = let
-        cfg = self.nixosConfigurations.cloudbox.config;
+      # outside the caps); and no container starts without the egress fence
+      # (it keeps jobs off the host's loopback services, private ranges and
+      # GCP's metadata).
+      ci-runners-wiring = let
         lib = devboxPkgs.lib;
-        pci = cfg.services.private-ci-runners or { enable = false; runners = { }; };
-        names = builtins.attrNames pci.runners;
-        repos = map (n: pci.runners.${n}.repo) names;
-        unit = n: cfg.systemd.services."container@${n}";
-        svc = n: (unit n).serviceConfig;
-        runner = n: cfg.containers.${n}.config.services.github-runners.pci;
-        secret = cfg.sops.secrets.${pci.tokenSecret or "pci_runner_token"} or null;
-        slice = cfg.systemd.slices.machine-pci.sliceConfig or { };
-        publicRepos = [ "johnnymo87/honk" "johnnymo87/my-podcasts" "johnnymo87/pigeon" "johnnymo87/workstation" ];
-        checks = {
+        knownPublic = [ "johnnymo87/honk" "johnnymo87/my-podcasts" "johnnymo87/pigeon" "johnnymo87/workstation" ];
+        hostChecks = host: { repos, publicRepos, label }: let
+          cfg = self.nixosConfigurations.${host}.config;
+          pci = cfg.services.private-ci-runners or { enable = false; runners = { }; };
+          names = builtins.attrNames pci.runners;
+          repoOf = n: pci.runners.${n}.repo;
+          unit = n: cfg.systemd.services."container@${n}";
+          svc = n: (unit n).serviceConfig;
+          runner = n: cfg.containers.${n}.config.services.github-runners.pci;
+          secret = cfg.sops.secrets.${pci.tokenSecret or "pci_runner_token"} or null;
+          slice = cfg.systemd.slices.machine-pci.sliceConfig or { };
+          pre = n: cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre;
+          wantGuard = n: if builtins.elem (repoOf n) publicRepos then "pci-fork-approval-guard" else "pci-visibility-guard";
+        in lib.mapAttrs' (k: v: lib.nameValuePair "${host}: ${k}" v) {
           "enabled" = pci.enable;
-          "runs exactly the three private repos" = lib.unique (lib.sort lib.lessThan repos) == [
-            "johnnymo87/claude-failover-proxy" "johnnymo87/eng-agent-platform" "johnnymo87/lgtm" ];
-          "no public repo in allowedRepos" = !(builtins.any (r: builtins.elem r publicRepos) (pci.allowedRepos or [ ]));
-          "runner url matches repo" = builtins.all (n: (runner n).url == "https://github.com/${pci.runners.${n}.repo}") names;
-          "runners carry cloudbox-ci" = builtins.all (n: builtins.elem "cloudbox-ci" (runner n).extraLabels) names;
-          "runner is ephemeral (no state between jobs; outside collaborators push here)" = builtins.all (n: (runner n).ephemeral) names;
+          "runs exactly ${lib.concatStringsSep ", " repos}" = lib.unique (lib.sort lib.lessThan (map repoOf names)) == repos;
+          "publicRepos is exactly [${lib.concatStringsSep ", " publicRepos}]" = (pci.publicRepos or [ ]) == publicRepos;
+          "no public repo in allowedRepos" = !(builtins.any (r: builtins.elem r knownPublic) (pci.allowedRepos or [ ]));
+          "runner url matches repo" = builtins.all (n: (runner n).url == "https://github.com/${repoOf n}") names;
+          "runners carry ${label}" = builtins.all (n: builtins.elem label (runner n).extraLabels) names;
+          "runner is ephemeral (no state between jobs)" = builtins.all (n: (runner n).ephemeral) names;
           "runner user is not dev or root" = builtins.all (n: !(builtins.elem (runner n).user [ "dev" "root" null ])) names;
           "every container in machine-pci.slice" = builtins.all (n: (svc n).Slice or null == "machine-pci.slice") names;
           "every container CPU-capped" = builtins.all (n: (svc n) ? CPUQuota) names;
           "every container memory-capped" = builtins.all (n: (svc n) ? MemoryMax) names;
           "every container cpuset-pinned" = builtins.all (n: (svc n) ? AllowedCPUs) names;
           "slice cpuset-pinned" = slice ? AllowedCPUs;
+          "slice CPU-capped" = slice ? CPUQuota;
+          "slice memory-capped" = slice ? MemoryMax;
           "runner cannot reach the host nix-daemon (GITHUB_TOKEN, uncapped builds)" = builtins.all (n:
             builtins.elem "/nix/var/nix/daemon-socket"
               cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.InaccessiblePaths) names;
-          "logs-dir wipe and public-repo guard run before the runner" = builtins.all (n: let pre = cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre; in
-              lib.hasInfix "pci-prestart" (builtins.elemAt pre 0) && lib.hasInfix "pci-visibility-guard" (builtins.elemAt pre 1)) names;
-          "slice CPU-capped" = slice ? CPUQuota;
-          "slice memory-capped" = slice ? MemoryMax;
+          "logs-dir wipe, then the repo's guard (privacy, or fork approval for publicRepos), run before the runner" = builtins.all (n:
+              lib.hasInfix "pci-prestart" (builtins.elemAt (pre n) 0) && lib.hasInfix (wantGuard n) (builtins.elemAt (pre n) 1)) names;
+          # The guard's meaning, not just its name (reads the built scripts).
+          "guards fail closed; the fork guard demands approval for all external contributors and no other collaborator" = builtins.all (n: let
+              g = builtins.readFile (lib.removePrefix "+" (builtins.elemAt (pre n) 1));
+            in lib.hasInfix "set -euo pipefail" g && lib.hasInfix "curl -fsS" g
+              && (if builtins.elem (repoOf n) publicRepos
+                  then lib.hasInfix "!= all_external_contributors" g && lib.hasInfix "/collaborators?affiliation=all" g
+                  else lib.hasInfix ''"$priv" != true'' g)) names;
+          "the daily check runs the same guard" = builtins.all (n: lib.hasInfix (wantGuard n)
+              cfg.containers.${n}.config.systemd.services.pci-visibility-check.script) names;
           "every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;
-          "egress fence drops link-local (GCP metadata)" = lib.hasInfix "169.254.0.0/16" (cfg.systemd.services.pci-egress-fence.script or "");
+          "egress fence drops private and link-local ranges" = lib.hasInfix "169.254.0.0/16" (cfg.systemd.services.pci-egress-fence.script or "")
+            && lib.hasInfix "10.0.0.0/8" (cfg.systemd.services.pci-egress-fence.script or "");
           "token secret root-only" = secret != null && secret.owner == "root" && secret.mode == "0400";
+        };
+        checks = hostChecks "cloudbox" {
+          repos = [ "johnnymo87/claude-failover-proxy" "johnnymo87/eng-agent-platform" ];
+          publicRepos = [ ];
+          label = "cloudbox-ci";
+        } // hostChecks "devbox" {
+          repos = [ "johnnymo87/my-podcasts" ];
+          publicRepos = [ "johnnymo87/my-podcasts" ];
+          label = "devbox-ci";
         };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
-        assert lib.assertMsg (failed == [ ]) "cloudbox-ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";
-        devboxPkgs.runCommand "cloudbox-ci-runners-wiring" { } ''
-          echo "cloudbox-ci-runners-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        assert lib.assertMsg (failed == [ ]) "ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "ci-runners-wiring" { } ''
+          echo "ci-runners-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
         '';
 
       # pigeon-daemon survives a Node change from a system switch (pigeon-odrg).
@@ -4264,6 +4291,7 @@
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
         ./hosts/devbox/em-ci.nix
+        ./hosts/devbox/private-ci.nix
         ./hosts/devbox/em-alerts.nix
         ./hosts/devbox/em-ci-monitor.nix
         ./hosts/devbox/em-ci-failover.nix
