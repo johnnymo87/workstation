@@ -241,6 +241,12 @@ in
         group = "dev";
         mode = "0400";
       };
+      # 1Password guest credentials for the standalone Chrome-Agent vault
+      onepassword_agent_guest = {
+        owner = "dev";
+        group = "dev";
+        mode = "0400";
+      };
       github_ssh_key = {
         owner = "dev";
         group = "dev";
