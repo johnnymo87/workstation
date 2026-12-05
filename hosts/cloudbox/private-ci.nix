@@ -7,11 +7,14 @@
 # caps all of them together at 6 CPUs (10-15) / 10 GiB, so CI can never take
 # more than 3/8 of the CPUs or ~1/6 of the RAM whatever runs at once (CPUs
 # 0-9 never run CI). Disk IO is not capped (see the module).
-# Measured before choosing: lgtm's full vitest suite (6136 tests) and
-# eng-agent-platform's suites ran in a few minutes on the host.
+# Measured before choosing: eng-agent-platform's suites ran in a few minutes
+# on the host.
+#
+# johnnymo87/lgtm had a runner (pci-lgtm, 10.233.72.1/.2) until lgtm-0q1b.67:
+# that repo is deprecated for the version in mono and has no CI.
 #
 # Adding a repo: it must be PRIVATE. Add it to allowedRepos and a runner with
-# the next /30 (10.233.72.17/.18); name pci-*, <= 11 chars.
+# the next /30 (10.233.72.17/.18, or the free 10.233.72.1/.2); name pci-*, <= 11 chars.
 { ... }:
 {
   imports = [ ../../modules/private-ci-runners.nix ];
@@ -25,12 +28,10 @@
     enable = true;
     namePrefix = "cloudbox";
     allowedRepos = [
-      "johnnymo87/lgtm"
       "johnnymo87/eng-agent-platform"
       "johnnymo87/claude-failover-proxy"
     ];
     runners = {
-      pci-lgtm = { repo = "johnnymo87/lgtm"; hostAddress = "10.233.72.1"; localAddress = "10.233.72.2"; allowedCPUs = "12-15"; };
       pci-eap = { repo = "johnnymo87/eng-agent-platform"; hostAddress = "10.233.72.5"; localAddress = "10.233.72.6"; allowedCPUs = "10-13"; };
       # A second eap runner: its suites take ~20 min and the repo merges up to
       # ~20 PRs a day, so one runner would queue auto-merges for hours.

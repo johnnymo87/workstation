@@ -2,6 +2,8 @@
 # cloudbox (bead lgtm-0q1b.55). GitHub Actions minutes are not free on private
 # repos; Jonathan, 2026-12-04: "I suppose we could do self-hosted runners on
 # cloudbox, we did that for johnnymo87/eternal-machinery on gamebox and devbox."
+# devbox uses it too, for one deliberately allowed PUBLIC repo (my-podcasts;
+# see "PUBLIC REPOS" below and hosts/devbox/private-ci.nix).
 #
 # Modelled on modules/em-ci-runners.nix (read its header for the reasoning
 # behind containers, the egress fence and the restart policy); this is the
@@ -9,14 +11,16 @@
 #
 # ONE CONTAINER PER REPO. A personal account has no account-level runners, so
 # a runner registers against exactly one repo (`repo` below), and each
-# container runs one EPHEMERAL runner (see "ONE JOB, THEN CLEAN"). Labels: the defaults (self-hosted,
-# Linux, ARM64) plus `cloudbox-ci`, so a workflow asks for
+# container runs one EPHEMERAL runner (see "ONE JOB, THEN CLEAN"). Labels: the
+# defaults (self-hosted, Linux, ARM64) plus `labels` (cloudbox-ci on cloudbox,
+# devbox-ci on devbox), so a workflow asks for e.g.
 #   runs-on: [self-hosted, cloudbox-ci]
 #
-# PRIVATE REPOS ONLY. Never register a runner here for a public repo (honk,
-# my-podcasts, pigeon, ...): a fork PR's workflow would run its own code on
-# cloudbox. `allowedRepos` is the allowlist the assertion below enforces, and
-# flake check `cloudbox-ci-runners-wiring` pins it.
+# PRIVATE REPOS BY DEFAULT. A public repo's fork PR can edit the workflow to
+# ask for this runner, so a runner's repo must be in `allowedRepos` (private;
+# the guard below re-checks) or, as an explicit decision, in `publicRepos`.
+# The assertions enforce that and flake check `ci-runners-wiring` pins both
+# lists per host.
 #
 # WHY CONTAINERS. Same as em-ci: a private network namespace, so a test that
 # talks to 127.0.0.1 reaches the container's loopback, not cloudbox's live
@@ -26,7 +30,7 @@
 # (169.254.169.254, i.e. the VM's service-account tokens) and the VPC/VPN
 # ranges. The job never runs as `dev`.
 #
-# ONE JOB, THEN CLEAN. lgtm and claude-failover-proxy have outside
+# ONE JOB, THEN CLEAN. claude-failover-proxy has outside
 # collaborators with write access, who can push a branch whose workflow runs
 # here. So nothing a job writes may reach the next job: the runner is
 # ephemeral (it takes one job, exits, and the restart re-registers it), every
@@ -52,9 +56,21 @@
 # runner service therefore has the socket in InaccessiblePaths; jobs inherit
 # that mount namespace. Do not use nix in these workflows.
 #
-# PUBLIC REPOS. Before every runner start, and daily, a guard asks GitHub
+# THE GUARD. Before every runner start, and daily, a guard asks GitHub
 # whether the repo is still private, and refuses to start (or stops) the
 # runner if it is not. A repo made public later stops getting jobs here.
+#
+# PUBLIC REPOS (publicRepos). Allowed only with two locks, because a fork PR's
+# workflow file is the fork's own: (1) the repo holds every fork PR's workflow
+# for the owner's approval (approval_policy all_external_contributors), which
+# the guard checks instead of privacy, so no fork code runs here unless a
+# human approves that run; and (2) the repo's workflow sends fork PRs to a
+# GitHub-hosted runner, so approving a fork run that did not touch the
+# workflow still keeps it off this host. Before approving a fork run, read
+# its .github/ diff: an approved run may ask for this runner. The job has no
+# secrets beyond a read-only GITHUB_TOKEN and is fenced and ephemeral as for
+# a private repo. A public repo with outside collaborators who hold write
+# access must not be added: their pushes are not fork PRs.
 #
 # RUNNER VERSION. GitHub stops queueing jobs to a runner more than 30 days
 # behind the latest release, and these checks are REQUIRED with no hosted
@@ -63,7 +79,7 @@
 # flake.lock update. If a release outruns it by weeks, take
 # nixpkgs-unstable's, as em-ci-runners.nix does. Check:
 #   gh api repos/actions/runner/releases --jq '.[0].tag_name'
-#   nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-lgtm.config.services.github-runners.pci.package.version
+#   nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-cfp.config.services.github-runners.pci.package.version
 #
 # CREDENTIAL. tokenFile is a PAT the runner's root-only ExecStartPre passes to
 # config.sh (--pat), which mints a registration token. The file is bind-mounted
@@ -73,11 +89,11 @@
 # container restarts (restartUnits below does that on the next switch).
 #
 # VERIFY after a deploy:
-#   for r in lgtm eng-agent-platform claude-failover-proxy; do
+#   for r in eng-agent-platform claude-failover-proxy my-podcasts; do
 #     gh api repos/johnnymo87/$r/actions/runners --jq '.runners[]|.name+" "+.status'; done
-#   sudo nixos-container run pci-lgtm -- curl -sm3 http://169.254.169.254; echo $?  # non-zero (dropped)
-#   sudo nixos-container run pci-lgtm -- curl -sIm5 https://api.github.com | head -1  # HTTP/2 200
-#   sudo nixos-container run pci-lgtm -- runuser -u pci -- cat /run/pci/token        # denied
+#   sudo nixos-container run pci-cfp -- curl -sm3 http://169.254.169.254; echo $?   # non-zero (dropped)
+#   sudo nixos-container run pci-cfp -- curl -sIm5 https://api.github.com | head -1 # HTTP/2 200
+#   sudo nixos-container run pci-cfp -- runuser -u pci -- cat /run/pci/token       # denied
 { config, lib, pkgs, ... }:
 
 let
@@ -91,8 +107,30 @@ let
 
   tokenInContainer = "/run/pci/token";
 
+  isPublic = r: builtins.elem r.repo cfg.publicRepos;
+
+  # A deliberately allowed PUBLIC repo (publicRepos): refuses unless GitHub
+  # holds every fork PR's workflow for approval (approval_policy
+  # all_external_contributors). Without that, a returning fork contributor's
+  # PR could edit the workflow to ask for this runner and run here unasked.
+  # Fails closed, like the visibility guard.
+  forkApprovalGuard = r: pkgs.writeShellScript "pci-fork-approval-guard" ''
+    set -euo pipefail
+    tok=$(cat ${tokenInContainer})
+    pol=$(${pkgs.curl}/bin/curl -fsS --max-time 20 \
+      -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+      https://api.github.com/repos/${r.repo}/actions/permissions/fork-pr-contributor-approval \
+      | ${pkgs.jq}/bin/jq -r .approval_policy)
+    if [ "$pol" != all_external_contributors ]; then
+      echo "pci: ${r.repo} does not require approval for every fork PR workflow (approval_policy=$pol); refusing to run its CI here" >&2
+      exit 1
+    fi
+  '';
+
   # Refuses unless GitHub says the repo is private. Runs as root in the
   # container (it reads the token). Fails closed: no answer is a refusal.
+  # A repo in publicRepos gets forkApprovalGuard instead.
+  guardOf = r: if isPublic r then forkApprovalGuard r else visibilityGuard r;
   visibilityGuard = r: pkgs.writeShellScript "pci-visibility-guard" ''
     set -euo pipefail
     tok=$(cat ${tokenInContainer})
@@ -223,19 +261,20 @@ let
     # misses (upstream links it into HOME as _diag); (3) the public-repo guard.
     # The failure mark lives in /run, which the job cannot write.
     systemd.services.github-runner-pci.serviceConfig.ExecStartPre =
-      lib.mkBefore [ "+${preStart}" "+${visibilityGuard r}" ];
+      lib.mkBefore [ "+${preStart}" "+${guardOf r}" ];
     systemd.services.github-runner-pci.serviceConfig.ExecStopPost =
       [ "+${pkgs.writeShellScript "pci-mark-failure" ''
         if [ "''${SERVICE_RESULT:-}" != success ]; then
           ${pkgs.coreutils}/bin/touch /run/pci-runner-failed
         fi
       ''}" ];
-    # ... and daily, stopping the runner if the repo has gone public.
+    # ... and daily, stopping the runner if the repo has gone public (or, for
+    # a publicRepos entry, stopped holding fork PRs for approval).
     systemd.services.pci-visibility-check = {
       serviceConfig.Type = "oneshot";
       path = [ pkgs.systemd ];
       script = ''
-        if ! ${visibilityGuard r}; then
+        if ! ${guardOf r}; then
           systemctl stop github-runner-pci.service
           exit 1
         fi
@@ -266,7 +305,19 @@ in
     };
     allowedRepos = mkOption {
       type = types.listOf types.str;
+      default = [ ];
       description = "The PRIVATE repos a runner may register to. Never a public repo: fork PRs would run their code here.";
+    };
+    publicRepos = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = ''
+        PUBLIC repos deliberately given a runner, each one a decision of the
+        owner's. Their guard requires GitHub to hold every fork PR's workflow
+        for approval (see forkApprovalGuard), and their workflow must route
+        fork PRs to GitHub-hosted runners. Never a repo with outside
+        collaborators who have write access.
+      '';
     };
     namePrefix = mkOption { type = types.str; description = "GitHub runner name prefix."; };
     labels = mkOption {
@@ -307,9 +358,13 @@ in
         message = "services.private-ci-runners.runners must be non-empty when enabled.";
       }
     ] ++ lib.mapAttrsToList (name: r: {
-      assertion = builtins.elem r.repo cfg.allowedRepos;
-      message = "services.private-ci-runners.runners.${name}: ${r.repo} is not in allowedRepos (private repos only).";
+      assertion = builtins.elem r.repo (cfg.allowedRepos ++ cfg.publicRepos);
+      message = "services.private-ci-runners.runners.${name}: ${r.repo} is in neither allowedRepos (private) nor publicRepos.";
     }) cfg.runners
+      ++ map (repo: {
+      assertion = !(builtins.elem repo cfg.allowedRepos);
+      message = "services.private-ci-runners: ${repo} is in both allowedRepos and publicRepos.";
+    }) cfg.publicRepos
       ++ lib.mapAttrsToList (name: _: {
       assertion = lib.hasPrefix "pci-" name && builtins.stringLength name <= 11;
       message = "services.private-ci-runners.runners.${name}: name must start with pci- (egress fence) and be <= 11 chars.";
@@ -410,7 +465,8 @@ in
 
       # Root-disk guard: stop every runner container when root runs low. They
       # stay stopped until started by hand:
-      #   sudo systemctl start container@pci-{lgtm,eap,eap2,cfp}
+      #   sudo systemctl start container@pci-{eap,eap2,cfp}   # cloudbox
+      #   sudo systemctl start container@pci-mp               # devbox
       pci-disk-watchdog = {
         description = "Stop private-ci runner containers when root disk is low";
         serviceConfig.Type = "oneshot";
