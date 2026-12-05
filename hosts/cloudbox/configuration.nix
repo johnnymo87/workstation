@@ -15,8 +15,9 @@
 
 let
   # Retired 2026-12-05 (lgtm-oqw2.94): legacy reviews nothing, mono lgtm
-  # (lgtm-mono.service) owns all review. Rollback = flip back to true + switch
-  # (and ~/projects/lgtm must still exist).
+  # (lgtm-mono.service) owns all review. Rollback = revert the retiring commit
+  # + switch (it also restores the host lgtm-gh/lgtm-review packages), not just
+  # this flag; ~/projects/lgtm must still exist.
   enableLgtm = false;
 
   # Persistent operator intent for aigateway.service. The unit gates on this
