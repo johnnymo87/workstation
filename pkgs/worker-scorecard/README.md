@@ -99,7 +99,8 @@ of it.
 
 PR discovery is lgtm's: its attribution cache
 (`~/.local/state/lgtm/shepherd/attribution-cache.json`, written by
-`src/prAttribution.ts` and `src/gooseAttribution.ts` from both stores). For each
+eng-agent-platform's `shepherd/src/prAttribution.ts` and
+`shepherd/src/gooseAttribution.ts` from both stores). For each
 PR any worker has evidence for (a branch-only candidate whose create named no
 `--repo` is found by searching GitHub for my PRs from that head), the scorecard
 applies a port of lgtm's

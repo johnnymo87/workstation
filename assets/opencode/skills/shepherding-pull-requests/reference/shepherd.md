@@ -10,7 +10,9 @@
 
 ## What it is and what it covers
 
-`lgtm-shepherd` is a systemd timer in the lgtm repo (`src/shepherd.ts`). Each
+`lgtm-shepherd` is a systemd timer whose code is eng-agent-platform's `shepherd/`
+(`shepherd/src/shepherd.ts`; it moved there from the lgtm repo on 2026-12-05,
+see `shepherd/README.md`). Each
 tick reads every open PR authored by our GitHub identity, decides one signal
 per PR, and sends at most a few wakes. No LLM runs unless there is something to
 say.
@@ -20,7 +22,8 @@ say.
 | cloudbox | every 4-6 min |
 | devbox | every 10 min |
 
-Which box watches which repo is the `ownership:` map in `lgtm.yml`:
+Which box watches which repo is the `ownership:` map in `lgtm.yml`, which is
+still the lgtm repo's file:
 
 ```bash
 sed -n '/^ownership:/,/^$/p' ~/projects/lgtm/lgtm.yml
