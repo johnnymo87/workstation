@@ -12,7 +12,7 @@
 #   - coreutils, gh, jq and nodejs_22 first on PATH. Dispatched sessions can
 #     run under a restricted systemd PATH, and the wrapper's approval check
 #     runs node under `env -i` with only node's directory on PATH, so node must
-#     come from here (the same major lgtm-run uses). writeShellApplication
+#     come from here (the same major legacy lgtm-run used). writeShellApplication
 #     prepends these; the inherited PATH is kept after them.
 #   - runtimeShell (the bash writeShellApplication itself uses) to run it.
 #

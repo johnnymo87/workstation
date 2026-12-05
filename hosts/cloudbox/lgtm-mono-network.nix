@@ -1,5 +1,5 @@
-# lgtm-mono: the Docker network for the mono version of lgtm-run, the P2c-lgtm
-# cutover container (bead lgtm-oqw2.39 in johnnymo87/lgtm; plan
+# lgtm-mono: the Docker network for the containerized mono review service (food-truck/mono wonder/ai/lgtm)
+# (bead lgtm-oqw2.39 in johnnymo87/lgtm; plan
 # wonder/ai/lgtm/docs/plans/2026-11-18-lgtm-on-kubernetes.md §4 phase 2c and
 # §5.7 in food-truck/mono; network gate accepted by Jonathan 2026-11-18).
 #
@@ -7,28 +7,16 @@
 # PATs and a Vertex access token. It needs general egress (GitHub, Vertex,
 # Slack, BuildBuddy), but must not reach the host's own services (sshd, pigeon,
 # the opencode serves, cfp, ...), the GCE metadata server's token endpoint, or
-# anything over IPv6. The rules are lgtm-sample's (see the header of
-# lgtm-sample-network.nix for why each exists), built by the same code
-# (lgtm-container-network.nix):
+# anything over IPv6. The rules are built by lgtm-container-network.nix:
 #
 #   - INPUT drop (IPv4 and IPv6) for everything arriving on br-lgtm-mono;
 #   - metadata REJECT in DOCKER-USER, for all forwarded container traffic
-#     (shared with lgtm-sample: the rule is idempotent and already present);
+#     (reject port 80, keep 53 for DNS);
 #   - REJECT to 10/8, 172.16/12, 192.168/16 and 100.64/10 for traffic entering
-#     from this network (it does not apply to traffic from lgtm-sample, the
-#     default bridge or the VPC);
+#     from this network;
 #   - the network created with IPv6 off;
 #   - re-applied on every docker start and restart.
-#
-# One rule lgtm-sample does not have: icc is off, so containers on lgtm-mono
-# cannot reach each other either. It costs nothing with one container, and it
-# keeps the credentials apart if review turns are ever split into sibling
-# containers. It is set at network creation, so it is decided here, once.
-#
-# Why a network of its own, not lgtm-sample: containers on one bridge can
-# reach each other, and lgtm-sample runs untrusted PR-head code with no
-# credentials at all. Keeping the credentialed container off that bridge means
-# a sample container cannot reach it, and the two can be changed apart.
+#   - icc is off, so containers on lgtm-mono cannot reach each other either.
 #
 # The bridge is named br-lgtm-mono so that the existing `br-*` entry in
 # networking.dhcpcd.denyInterfaces covers it (configuration.nix): adding a new
@@ -69,8 +57,9 @@ in
     network = "lgtm-mono";
     bridge = "br-lgtm-mono";
     description = "lgtm-mono docker network and its host firewall rules";
-    # Both units ensure the shared metadata rule in DOCKER-USER; ordering them
-    # keeps the check-then-insert from racing into a duplicate rule.
+    # Kept although lgtm-sample-network is retired: ordering after a unit that
+    # no longer exists is a no-op, and changing this unit would make a switch
+    # restart it, which (Requires=) restarts lgtm-mono and cuts review turns short.
     after = [ "lgtm-sample-network.service" ];
     icc = false;
   };

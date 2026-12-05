@@ -557,15 +557,6 @@ in
     # profile path rather than a store path goose would persist per session.
     localPkgs.mcp-remote
 
-    # Identity-resolving `gh` wrapper for lgtm's multi-reviewer feature.
-    # Dispatched review sessions invoke `lgtm-gh` (not `gh`) so the review
-    # posts under the reviewer identity lgtm wrote into .lgtm-reviewer; it
-    # resolves that login's PAT from ~/.config/lgtm/tokens/<login>.pat.
-    # This is only a launcher for the wrapper in ~/projects/lgtm. It is live
-    # on cloudbox (where lgtm runs and the reviewer tokens are); where there
-    # is no checkout it refuses to run.
-    localPkgs.lgtm-gh
-
     # nvim wrapper with deterministic --listen socket (used by oc-auto-attach)
     localPkgs.nvims
 
@@ -1261,7 +1252,7 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
       diff.algorithm = "patience";  # Better diffs for code with repeated patterns
       rerere.enabled = true;        # Remember conflict resolutions for rebase
       # Use the gh CLI as the git credential helper for GitHub HTTPS remotes.
-      # Lets headless services (e.g. cloudbox lgtm-run) clone/fetch via HTTPS
+      # Lets headless services (e.g. cloudbox shepherd/runners) clone/fetch via HTTPS
       # without SSH keys; interactive workflows over SSH (git@github.com:) are
       # unaffected. Reads GH_TOKEN if set, falls back to gh's auth.json.
       credential."https://github.com".helper = "!${pkgs.gh}/bin/gh auth git-credential";

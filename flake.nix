@@ -3191,12 +3191,14 @@
           "${name} HM: pinned goose not in home.packages" = !(builtins.elem pinned pkgPaths);
           "${name} HM: one goose wrapper in home.packages" = builtins.length gooseBins == 1;
         };
-        checks = hostChecks "devbox" "dev" // hostChecks "cloudbox" "cloudbox" // {
-          # lgtm's goose reviews: realpath of the link, not of the PATH wrapper.
-          "cloudbox: lgtm-run runs the linked goose" = builtins.elem
-            "LGTM_GOOSE_BIN=/var/lib/goose/current/bin/goose"
-            self.nixosConfigurations.cloudbox.config.systemd.services.lgtm-run.serviceConfig.Environment;
-        };
+        checks = hostChecks "devbox" "dev" // hostChecks "cloudbox" "cloudbox" // (
+          lib.optionalAttrs (self.nixosConfigurations.cloudbox.config.systemd.services ? lgtm-run) {
+            # lgtm's goose reviews (legacy, retired 2026-12-05): realpath of the link, not of the PATH wrapper.
+            "cloudbox: lgtm-run runs the linked goose" = builtins.elem
+              "LGTM_GOOSE_BIN=/var/lib/goose/current/bin/goose"
+              self.nixosConfigurations.cloudbox.config.systemd.services.lgtm-run.serviceConfig.Environment;
+          }
+        );
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
         script = h: self.nixosConfigurations.${h}.config.systemd.services.goose-serve.serviceConfig.ExecStart;
         wrapper = h: let
@@ -4327,7 +4329,6 @@
         ./modules/goose-current.nix
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
-        ./hosts/cloudbox/lgtm-sample-network.nix
         ./hosts/cloudbox/lgtm-mono-network.nix
         ./hosts/cloudbox/lgtm-mono.nix
         ./hosts/cloudbox/private-ci.nix
