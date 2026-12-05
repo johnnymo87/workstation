@@ -1753,7 +1753,7 @@ in
         "LGTM_ENABLE_MERGE_NOTICE=1"
         # The watched targets: cluster contexts, namespaces and deployment
         # names. Deliberately a path to a file OUTSIDE this repository, which
-        # was public -- that list is exactly the topology the Confluence-fetched
+        # is public -- that list is exactly the topology the Confluence-fetched
         # INTERNAL.md exists to keep out of source control.
         #
         # Provisioned by hand on cloudbox, alongside the reviewer tokens in the
