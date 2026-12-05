@@ -33,7 +33,7 @@ let
   alert = { name, text, dedupHours ? 0 }: pkgs.writeShellScript "${name}-failure" ''
     set -u
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq ]}
-    echo "LGTM-ALERT: ${text}" >&2
+    echo "LGTM-ALERT: "${lib.escapeShellArg text} >&2
 
     # Under lgtm's kill switch (lgtm-mono-kill-switch stop) a stopped or refusing unit is intended, and
     # this page's rollback advice would be wrong.
@@ -53,9 +53,7 @@ let
     if curl -s -m 15 -o /dev/null -X POST -H 'content-type: application/json' \
       --data "$(jq -n --arg t ${lib.escapeShellArg text} '{text:$t, severity:"error"}')" \
       http://127.0.0.1:4731/alert; then
-      ${lib.optionalString (dedupHours > 0) ''
-        touch "$stamp" 2>/dev/null || true
-      ''}
+      ${if dedupHours > 0 then "touch \"$stamp\" 2>/dev/null || true" else ":"}
     fi
   '';
 in
