@@ -1703,7 +1703,7 @@ in
         # and those four signals fall back to the human, which is simply
         # the behaviour of the previous release.
         #
-        # Bounded by design (lgtm src/agentRouting.ts; read the numbers there,
+        # Bounded by design (shepherd/src/agentRouting.ts; read the numbers there,
         # they move): per PR, 12 wakes per signal and 18 in total for its
         # lifetime, with a few slots earned back by wakes that shrink the
         # conversation and a hard ceiling of 23; 2 per sweep; one per session
@@ -1797,7 +1797,7 @@ in
   # Every 4-6 minutes (:04, :08, :14, :18, ...), around the clock. Evaluation
   # is free and must keep running overnight so a state change is observed when
   # it happens. There is no quiet window: lgtm removed its 21:00-09:00
-  # America/New_York delivery gate (src/shepherdRun.ts), so quiet hours are
+  # America/New_York delivery gate (shepherd/src/shepherdRun.ts), so quiet hours are
   # the phone's job.
   #
   # Persistent=false on purpose, unlike lgtm-run: a sweep missed while the host

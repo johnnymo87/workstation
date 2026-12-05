@@ -563,7 +563,7 @@ def fetch_gemini_ledger(session_ids: Iterable[str], psql: str, run=subprocess.ru
 # --------------------------------------------------------------------------
 # PR attribution: lgtm's cache + a port of its selection rules
 # --------------------------------------------------------------------------
-# Source: ~/projects/lgtm/src/prAttribution.ts (selectAttribution,
+# Source: ~/projects/eng-agent-platform/shepherd/src/prAttribution.ts (selectAttribution,
 # resolveAttribution, attributionMatchesPr). Keep in step with it.
 
 CREATED_AT_SKEW_MS = 5_000

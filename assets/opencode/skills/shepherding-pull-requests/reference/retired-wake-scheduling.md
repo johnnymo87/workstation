@@ -29,8 +29,8 @@ on green CI, where nobody needs waking.
 
 ## What replaced both
 
-`lgtm-shepherd` (lgtm repo, design
-`docs/plans/2026-08-21-author-side-shepherd-design.md`): a timer that sweeps open
+`lgtm-shepherd` (eng-agent-platform `shepherd/`, formerly the lgtm repo; design
+lgtm's `docs/plans/2026-08-21-author-side-shepherd-design.md`): a timer that sweeps open
 PRs and wakes the authoring session on `ci_red`, `needs_reply`, `conflicted` and
 `base_merged`, tells the human on `landable` and `idle`, and sends a merge
 notice. See `shepherd.md`.
