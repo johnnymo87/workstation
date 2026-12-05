@@ -705,7 +705,7 @@ try {
       headers: {
         connection: "Upgrade",
         upgrade: "websocket",
-        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-key": btoa("the sample nonce"),
         "sec-websocket-version": "13",
         origin: "https://evil.example",
       },
