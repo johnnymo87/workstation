@@ -325,6 +325,19 @@ if [ -d "$FRONTDOOR_TEST_DIR" ]; then
   fi
 fi
 
+LGTM_MONO_TEST_DIR="pkgs/lgtm-mono/test"
+if [ -d "$LGTM_MONO_TEST_DIR" ]; then
+  if grep -qE '^[[:space:]]*lgtm-mono-vitest[[:space:]]*=' flake.nix; then
+    for f in "$LGTM_MONO_TEST_DIR"/*.test.ts; do
+      [ -f "$f" ] && reached["$f"]=1
+    done
+  else
+    bad "the lgtm-mono-vitest check that makes $LGTM_MONO_TEST_DIR/ reachable is"
+    printf '      gone from flake.nix. Either restore it or stop treating that\n' >&2
+    printf '      directory as glob-covered here.\n' >&2
+  fi
+fi
+
 # ---------------------------------------------------------------------------
 # 5. Adjudicate every candidate, in both directions.
 # ---------------------------------------------------------------------------
