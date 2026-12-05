@@ -14,7 +14,7 @@
 # SIZING. devbox (16 CPUs) already runs the em-ci containers (em-ci.nix,
 # unpinned, up to 10 CPUs / 14 GiB). This one container is pinned to CPUs
 # 14-15 and capped at 3 GiB; the slice caps are the same, as it is alone.
-{ ... }:
+{ pkgs, ... }:
 {
   imports = [ ../../modules/private-ci-runners.nix ];
 
@@ -27,6 +27,8 @@
     enable = true;
     namePrefix = "devbox";
     labels = [ "devbox-ci" ];
+    # my-podcasts' audio tests skip without ffmpeg; GitHub's images have it.
+    extraTools = [ pkgs.ffmpeg-headless ];
     publicRepos = [ "johnnymo87/my-podcasts" ];
     runners = {
       # 10.233.73.0/30: em-ci holds 10.233.71.x on this host.

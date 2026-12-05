@@ -153,7 +153,7 @@ let
     util-linux which file less getent
     git gnutar gzip zstd xz unzip curl jq sqlite openssh
     nodejs python3 uv gh shellcheck
-  ];
+  ] ++ cfg.extraTools;
 
   preStart = pkgs.writeShellScript "pci-prestart" ''
     if [ -e /run/pci-runner-failed ]; then
@@ -320,6 +320,11 @@ in
       '';
     };
     namePrefix = mkOption { type = types.str; description = "GitHub runner name prefix."; };
+    extraTools = mkOption {
+      type = types.listOf types.package;
+      default = [ ];
+      description = "Packages added to the jobs' tools on this host (e.g. ffmpeg for my-podcasts).";
+    };
     labels = mkOption {
       type = types.listOf types.str;
       default = [ "cloudbox-ci" ];
