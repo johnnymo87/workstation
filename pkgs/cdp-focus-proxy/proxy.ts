@@ -13,7 +13,9 @@
 import type { Server, ServerWebSocket } from "bun";
 import {
   filterCdpMessage,
+  isAllowedLoopbackHost,
   parseJsonNewUrl,
+  parseJsonRoute,
   resolveProxyHost,
   rewriteJsonPayload,
   sanitizeCloseCode,
@@ -248,32 +250,35 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
     );
   }
 
-  async function handleRaise(req: Request, url: URL): Promise<Response> {
-    let body: Record<string, unknown> = {};
+  async function handleRaise(req: Request): Promise<Response> {
+    // Require application/json and ignore query params so cross-site HTML forms
+    // cannot trigger the escape hatch (browsers require CORS preflight for
+    // application/json POSTs).
     const contentType = req.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      try {
-        const parsed = await req.json();
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          body = parsed as Record<string, unknown>;
-        }
-      } catch {
-        return jsonResponse({ ok: false, error: "invalid JSON body" }, 400);
-      }
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return jsonResponse(
+        { ok: false, error: "Content-Type must be application/json" },
+        415,
+      );
     }
 
-    const reqTargetId =
-      (typeof body.targetId === "string" ? body.targetId : null) ??
-      url.searchParams.get("targetId");
-    const reqUrl =
-      (typeof body.url === "string" ? body.url : null) ??
-      url.searchParams.get("url");
-    const reqOpen =
-      body.open === true || url.searchParams.get("open") === "true";
+    let body: Record<string, unknown> = {};
+    try {
+      const parsed = await req.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      } else {
+        return jsonResponse({ ok: false, error: "JSON body must be an object" }, 400);
+      }
+    } catch {
+      return jsonResponse({ ok: false, error: "invalid JSON body" }, 400);
+    }
+
+    const reqTargetId = typeof body.targetId === "string" ? body.targetId : null;
+    const reqUrl = typeof body.url === "string" ? body.url : null;
+    const reqOpen = body.open === true;
     const reqReason =
-      (typeof body.reason === "string" ? body.reason : null) ??
-      url.searchParams.get("reason") ??
-      "unspecified";
+      typeof body.reason === "string" ? body.reason : "unspecified";
 
     const version = await fetchUpstreamJson<{ webSocketDebuggerUrl?: string }>(
       "/json/version",
@@ -394,6 +399,29 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
     });
   }
 
+  function sendToClientOrClose(
+    ws: ServerWebSocket<WsSessionData>,
+    payload: string | Uint8Array,
+  ): void {
+    if (ws.data.closed) return;
+    const status = ws.send(payload);
+    if (status === 0) {
+      log(
+        `[cdp-focus-proxy] ${nowIso()} ERROR dropped WS frame (backpressure limit exceeded) on ${ws.data.path}; closing`,
+      );
+      ws.data.closed = true;
+      ws.close(1011, "backpressure limit exceeded");
+      const upstream = ws.data.upstream;
+      if (
+        upstream &&
+        (upstream.readyState === WebSocket.OPEN ||
+          upstream.readyState === WebSocket.CONNECTING)
+      ) {
+        upstream.close(1011, "client backpressure");
+      }
+    }
+  }
+
   const server = Bun.serve<WsSessionData>({
     hostname: listenHost,
     port: listenPort,
@@ -401,8 +429,32 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
     async fetch(req, srv) {
       const url = new URL(req.url);
 
+      // Preserve Chrome DevTools' DNS-rebinding defence: only loopback Host
+      // headers are accepted.
+      const reqHost = req.headers.get("host");
+      if (!isAllowedLoopbackHost(reqHost)) {
+        log(
+          `[cdp-focus-proxy] ${nowIso()} REJECTED non-loopback Host header: ${reqHost ?? "<missing>"}`,
+        );
+        return new Response("Forbidden: Host must be a loopback address", {
+          status: 403,
+        });
+      }
+
       // WebSocket upgrade for /devtools/* (or any WS path)
       if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        // Preserve Chrome 111+'s Origin defence: reject browser-initiated
+        // WebSocket upgrades carrying an Origin header.
+        const origin = req.headers.get("origin");
+        if (origin !== null) {
+          log(
+            `[cdp-focus-proxy] ${nowIso()} REJECTED WebSocket upgrade with Origin: ${origin}`,
+          );
+          return new Response("Forbidden: WebSocket Origin not allowed", {
+            status: 403,
+          });
+        }
+
         const ok = srv.upgrade(req, {
           data: {
             path: `${url.pathname}${url.search}`,
@@ -416,11 +468,7 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
       }
 
       const actualPort = srv.port ?? listenPort;
-      const proxyHost = resolveProxyHost(
-        req.headers.get("host"),
-        listenHost,
-        actualPort,
-      );
+      const proxyHost = resolveProxyHost(reqHost, listenHost, actualPort);
 
       // Proxy health endpoint
       if (url.pathname === "/_proxy/health" && req.method === "GET") {
@@ -435,9 +483,12 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
       }
 
       // Explicit escape hatch to bring a tab forward when the human must act
-      if (url.pathname === "/_proxy/raise" && req.method === "POST") {
+      if (url.pathname === "/_proxy/raise") {
+        if (req.method !== "POST") {
+          return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405);
+        }
         try {
-          return await handleRaise(req, url);
+          return await handleRaise(req);
         } catch (err) {
           return jsonResponse(
             {
@@ -449,11 +500,12 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
         }
       }
 
-      // Swallow /json/activate and /json/activate/<id>
-      if (
-        url.pathname === "/json/activate" ||
-        url.pathname.startsWith("/json/activate/")
-      ) {
+      // Parse /json* routes the same way Chrome does (first segment after /json/)
+      // so trailing slashes (/json/version/, /json/list/, /json/new/) never slip
+      // through to raw pass-through.
+      const jsonRoute = parseJsonRoute(url.pathname);
+
+      if (jsonRoute.kind === "activate") {
         stats.swallowedCount += 1;
         log(
           `[cdp-focus-proxy] ${nowIso()} SWALLOWED HTTP ${req.method} ${url.pathname}`,
@@ -464,8 +516,14 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
         });
       }
 
-      // Rewrite /json/new to background Target.createTarget
-      if (url.pathname === "/json/new") {
+      if (jsonRoute.kind === "new") {
+        // Preserve Chrome's CSRF defence: /json/new requires PUT.
+        if (req.method !== "PUT") {
+          return new Response("Using unsafe HTTP verb to invoke /json/new. This action supports only PUT verb.", {
+            status: 405,
+            headers: { allow: "PUT", "content-type": "text/plain; charset=utf-8" },
+          });
+        }
         try {
           return await handleJsonNew(req, url, proxyHost);
         } catch (err) {
@@ -478,13 +536,7 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
         }
       }
 
-      // Rewrite webSocketDebuggerUrl / devtoolsFrontendUrl in /json, /json/list, /json/version
-      if (
-        url.pathname === "/json" ||
-        url.pathname === "/json/" ||
-        url.pathname === "/json/list" ||
-        url.pathname === "/json/version"
-      ) {
+      if (jsonRoute.kind === "list" || jsonRoute.kind === "version") {
         try {
           const up = await fetch(`${upstreamBase}${url.pathname}${url.search}`, {
             method: req.method,
@@ -532,7 +584,11 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
 
     websocket: {
       // CDP screenshots / DOM dumps can exceed Bun's 16 MB default.
+      // Match backpressureLimit to maxPayloadLength and close loudly on overflow
+      // instead of silently dropping frames when a remote client reads slowly.
       maxPayloadLength: 256 * 1024 * 1024,
+      backpressureLimit: 256 * 1024 * 1024,
+      closeOnBackpressureLimit: true,
 
       open(ws: ServerWebSocket<WsSessionData>) {
         const upstreamUrl = `ws://${upstreamHost}:${upstreamPort}${ws.data.path}`;
@@ -553,11 +609,12 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
         upstream.addEventListener("message", (ev) => {
           if (ws.data.closed) return;
           if (typeof ev.data === "string") {
-            ws.send(ev.data);
+            sendToClientOrClose(ws, ev.data);
           } else if (ev.data instanceof ArrayBuffer) {
-            ws.send(new Uint8Array(ev.data));
+            sendToClientOrClose(ws, new Uint8Array(ev.data));
           } else if (ArrayBuffer.isView(ev.data)) {
-            ws.send(
+            sendToClientOrClose(
+              ws,
               new Uint8Array(
                 ev.data.buffer,
                 ev.data.byteOffset,
@@ -597,7 +654,7 @@ export function startProxy(options: ProxyOptions = {}): RunningProxy {
               `[cdp-focus-proxy] ${nowIso()} SWALLOWED ${result.reason}`,
             );
             for (const resp of result.responses) {
-              ws.send(resp);
+              sendToClientOrClose(ws, resp);
             }
             return;
           }

@@ -298,8 +298,18 @@ export function parseJsonNewUrl(search: string): string {
 }
 
 /**
+ * Validate Host header against loopback-only addresses (DNS rebinding defence,
+ * matching Chrome DevTools' own Host check).
+ */
+export function isAllowedLoopbackHost(hostHeader: string | null): boolean {
+  if (!hostHeader) return false;
+  return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(hostHeader);
+}
+
+/**
  * Resolve the host:port to advertise in rewritten webSocketDebuggerUrl values.
- * Only trusts loopback Host headers; falls back to the proxy's listen address.
+ * Only trusts loopback Host headers with an explicit port; falls back to the
+ * proxy's listen address.
  */
 export function resolveProxyHost(
   reqHostHeader: string | null,
@@ -308,18 +318,68 @@ export function resolveProxyHost(
 ): string {
   if (
     reqHostHeader &&
-    /^(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(reqHostHeader)
+    /^(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/i.test(reqHostHeader)
   ) {
     return reqHostHeader;
   }
   return `${listenHost}:${listenPort}`;
 }
 
+export type JsonRoute =
+  | { kind: "list" }
+  | { kind: "version" }
+  | { kind: "new" }
+  | { kind: "activate"; targetId: string }
+  | { kind: "passthrough" };
+
 /**
- * WebSocket close() rejects reserved status codes (1005, 1006, 1015, etc.).
+ * Parse /json* paths the same way Chrome's DevTools HTTP handler does:
+ * strip leading "/json", take the first non-empty path segment as the command,
+ * so trailing slashes (/json/version/, /json/list/, /json/new/) route
+ * identically to Chrome instead of falling through to unfiltered pass-through.
+ */
+export function parseJsonRoute(pathname: string): JsonRoute {
+  if (pathname === "/json" || pathname === "/json/") {
+    return { kind: "list" };
+  }
+  if (!pathname.startsWith("/json/")) {
+    return { kind: "passthrough" };
+  }
+  const rest = pathname.slice("/json/".length);
+  const slashIdx = rest.indexOf("/");
+  const cmd = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+  const tail = slashIdx === -1 ? "" : rest.slice(slashIdx + 1);
+
+  switch (cmd) {
+    case "":
+    case "list":
+      return { kind: "list" };
+    case "version":
+      return { kind: "version" };
+    case "new":
+      return { kind: "new" };
+    case "activate":
+      return { kind: "activate", targetId: tail };
+    default:
+      return { kind: "passthrough" };
+  }
+}
+
+/**
+ * WebSocket close() rejects reserved status codes (1004, 1005, 1006, 1015, etc.).
+ * Preserve valid RFC 6455 close codes and drop reserved/unsendable ones.
  */
 export function sanitizeCloseCode(code: number | undefined): number | undefined {
   if (code === undefined) return undefined;
-  if (code === 1000 || (code >= 3000 && code <= 4999)) return code;
+  if (
+    code === 1000 ||
+    code === 1001 ||
+    code === 1002 ||
+    code === 1003 ||
+    (code >= 1007 && code <= 1011) ||
+    (code >= 3000 && code <= 4999)
+  ) {
+    return code;
+  }
   return undefined;
 }

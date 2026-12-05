@@ -41,8 +41,9 @@
 # 127.0.0.1:9222. The mechanics above apply to it unchanged; the env vars are
 # the only difference. The SECURITY paragraph does NOT: 9222 is reverse-
 # forwarded to devbox and cloudbox (scripts/update-ssh-config.sh), so agents
-# on those hosts can drive Chrome-Agent through the focus-filtering proxy.
-# See the agent-chrome and cdp-focus-proxy comments in home.darwin.nix.
+# on those hosts can drive it through the focus-filtering proxy. The human
+# accepted remote agent access on 2026-11-23; see the agent-chrome and
+# cdp-focus-proxy comments in home.darwin.nix.
 
 CHROME="${REAUTH_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 PROFILE="${REAUTH_CHROME_PROFILE:-$HOME/Library/Application Support/Chrome-gcloud}"

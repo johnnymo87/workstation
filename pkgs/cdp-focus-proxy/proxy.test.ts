@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import {
   filterCdpMessage,
+  isAllowedLoopbackHost,
   parseJsonNewUrl,
+  parseJsonRoute,
   resolveProxyHost,
   rewriteJsonPayload,
   sanitizeCloseCode,
@@ -261,7 +263,7 @@ await test("rewrites /json/list entries including service_worker without touchin
   assert.equal(out[1].webSocketDebuggerUrl, "ws://localhost:9222/devtools/page/SW1");
 });
 
-await test("parseJsonNewUrl, resolveProxyHost, sanitizeCloseCode helpers", () => {
+await test("parseJsonNewUrl, resolveProxyHost, isAllowedLoopbackHost, parseJsonRoute, sanitizeCloseCode helpers", () => {
   assert.equal(parseJsonNewUrl(""), "about:blank");
   assert.equal(parseJsonNewUrl("?"), "about:blank");
   assert.equal(
@@ -269,12 +271,35 @@ await test("parseJsonNewUrl, resolveProxyHost, sanitizeCloseCode helpers", () =>
     "https://example.com/a?x=1",
   );
 
+  assert.equal(isAllowedLoopbackHost("127.0.0.1:9222"), true);
+  assert.equal(isAllowedLoopbackHost("localhost:9222"), true);
+  assert.equal(isAllowedLoopbackHost("[::1]:9222"), true);
+  assert.equal(isAllowedLoopbackHost("localhost"), true);
+  assert.equal(isAllowedLoopbackHost("evil.example:9222"), false);
+  assert.equal(isAllowedLoopbackHost("127.0.0.1.evil.com:9222"), false);
+  assert.equal(isAllowedLoopbackHost(null), false);
+
   assert.equal(resolveProxyHost("localhost:9222", "127.0.0.1", 9222), "localhost:9222");
   assert.equal(resolveProxyHost("127.0.0.1:9222", "127.0.0.1", 9222), "127.0.0.1:9222");
   assert.equal(resolveProxyHost("evil.example:9222", "127.0.0.1", 9222), "127.0.0.1:9222");
   assert.equal(resolveProxyHost(null, "127.0.0.1", 9222), "127.0.0.1:9222");
 
+  assert.deepEqual(parseJsonRoute("/json"), { kind: "list" });
+  assert.deepEqual(parseJsonRoute("/json/"), { kind: "list" });
+  assert.deepEqual(parseJsonRoute("/json/list"), { kind: "list" });
+  assert.deepEqual(parseJsonRoute("/json/list/"), { kind: "list" });
+  assert.deepEqual(parseJsonRoute("/json/version"), { kind: "version" });
+  assert.deepEqual(parseJsonRoute("/json/version/"), { kind: "version" });
+  assert.deepEqual(parseJsonRoute("/json/new"), { kind: "new" });
+  assert.deepEqual(parseJsonRoute("/json/new/"), { kind: "new" });
+  assert.deepEqual(parseJsonRoute("/json/activate/T1"), { kind: "activate", targetId: "T1" });
+  assert.deepEqual(parseJsonRoute("/json/protocol"), { kind: "passthrough" });
+
   assert.equal(sanitizeCloseCode(1000), 1000);
+  assert.equal(sanitizeCloseCode(1001), 1001);
+  assert.equal(sanitizeCloseCode(1008), 1008);
+  assert.equal(sanitizeCloseCode(1011), 1011);
+  assert.equal(sanitizeCloseCode(1004), undefined);
   assert.equal(sanitizeCloseCode(1005), undefined);
   assert.equal(sanitizeCloseCode(1006), undefined);
   assert.equal(sanitizeCloseCode(1015), undefined);
@@ -323,7 +348,7 @@ function startMockUpstream() {
       record.httpPaths.push(`${req.method} ${url.pathname}${url.search}`);
       const port = s.port!;
 
-      if (url.pathname === "/json/version") {
+      if (url.pathname === "/json/version" || url.pathname === "/json/version/") {
         return Response.json({
           Browser: "Chrome/158.0.0.0",
           "Protocol-Version": "1.3",
@@ -333,7 +358,8 @@ function startMockUpstream() {
       if (
         url.pathname === "/json" ||
         url.pathname === "/json/" ||
-        url.pathname === "/json/list"
+        url.pathname === "/json/list" ||
+        url.pathname === "/json/list/"
       ) {
         return Response.json(
           targets.map((t) => ({
@@ -629,6 +655,74 @@ try {
     assert.equal(health.swallowedCount, 4); // 1 /json/activate + 3 WS swallows
     assert.equal(health.rewrittenCount, 2); // 1 /json/new + 1 WS createTarget
     assert.equal(health.raiseCount, 1);
+  });
+
+  await test("HTTP trailing-slash /json/version/, /json/list/, /json/new/ (Playwright connectOverCDP)", async () => {
+    const ver = (await (await fetch(`${base}/json/version/`)).json()) as Record<
+      string,
+      string
+    >;
+    assert.equal(
+      ver.webSocketDebuggerUrl,
+      `ws://127.0.0.1:${proxy.port}/devtools/browser/mock-browser`,
+    );
+
+    const list = (await (await fetch(`${base}/json/list/`)).json()) as Array<
+      Record<string, string>
+    >;
+    assert.ok(list.length >= 2);
+    assert.equal(
+      list[0].webSocketDebuggerUrl,
+      `ws://127.0.0.1:${proxy.port}/devtools/page/PAGE-EXISTING`,
+    );
+
+    const res = await fetch(`${base}/json/new/?https://example.org/slash`, {
+      method: "PUT",
+    });
+    assert.equal(res.status, 200);
+    const created = (await res.json()) as Record<string, string>;
+    assert.equal(created.url, "https://example.org/slash");
+    assert.equal(
+      created.webSocketDebuggerUrl,
+      `ws://127.0.0.1:${proxy.port}/devtools/page/${created.id}`,
+    );
+  });
+
+  await test("HTTP GET /json/new is rejected with 405 (CSRF defence)", async () => {
+    const res = await fetch(`${base}/json/new?https://example.org/csrf`);
+    assert.equal(res.status, 405);
+  });
+
+  await test("HTTP rejects non-loopback Host header with 403 (DNS rebinding defence)", async () => {
+    const res = await fetch(`${base}/json/version`, {
+      headers: { host: "evil.example:9222" },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  await test("WebSocket upgrade carrying Origin header is rejected with 403", async () => {
+    const res = await fetch(`${base}/devtools/browser/mock-browser`, {
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-version": "13",
+        origin: "https://evil.example",
+      },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  await test("POST /_proxy/raise rejects non-JSON form POST with 415 (CSRF defence)", async () => {
+    const res = await fetch(
+      `${base}/_proxy/raise?url=https://evil.example&open=true`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "url=https://evil.example",
+      },
+    );
+    assert.equal(res.status, 415);
   });
 
   await test("HTTP returns 502 cleanly when upstream is unreachable", async () => {

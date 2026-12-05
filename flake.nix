@@ -4244,8 +4244,8 @@
       } ''
         cd ${self}
         bun pkgs/cdp-focus-proxy/proxy.test.ts 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^24/24 PASS$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: cdp-focus-proxy suite did not report 24/24 PASS." >&2
+        grep -q '^29/29 PASS$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cdp-focus-proxy suite did not report 29/29 PASS." >&2
           exit 1
         }
         touch $out
