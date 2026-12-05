@@ -1787,6 +1787,10 @@ in
         # swept are exactly the ones this identity authored.
         export GH_TOKEN="$(cat /run/secrets/github_api_token)"
         ${shepherdPreflight}
+        if [ ! -f ${shepherdConfig} ]; then
+          echo "lgtm.yml missing at ${shepherdConfig}; see hosts/cloudbox/configuration.nix (shepherdConfig)" >&2
+          exit 1
+        fi
         exec ${pkgs.nodejs}/bin/node \
           ${shepherdDir}/node_modules/tsx/dist/cli.mjs \
           ${shepherdDir}/src/shepherdMain.ts

@@ -45,8 +45,10 @@ let
   # docs/plans/2026-12-05-shepherd-move-plan.md).
   shepherdDir = "/home/dev/projects/eng-agent-platform/shepherd";
   # Its config is that package's own lgtm.yml (lgtm-0q1b.70), the same file
-  # cloudbox reads, so ownership changes are one edit there. The shepherd no
-  # longer needs the ~/projects/lgtm-deploy clone it used to run from.
+  # cloudbox reads. Each box reads its own root checkout, so an ownership change
+  # takes effect on a box only once that box is deployed: deploy both together.
+  # The shepherd no longer needs the ~/projects/lgtm-deploy clone it used to
+  # run from.
   shepherdConfig = "${shepherdDir}/lgtm.yml";
   # Shared alert helper (pkgs/opencode-drift-alert), as cloudbox uses it.
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
