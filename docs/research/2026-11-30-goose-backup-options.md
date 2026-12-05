@@ -1,7 +1,7 @@
 # Low-Maintenance Backup Strategy Behind Goose
 
-**Date:** 2026-11-30
-**Status:** Research & recommendation (reviewed by `oracle-fable`, ChatGPT deep research, and `adversarial-reviewer`)
+**Date:** 2026-11-30 (updated 2026-12-04, bead `workstation-i0hi.19`)
+**Status:** Implemented (Option F); on 2026-12-04 work machines (`cloudbox`, Mac) moved the M4 leg from `claude-breakglass` to `agy-breakglass` (`pkgs.antigravity-cli`, default `gemini-4-neon-medium`, Gemini Enterprise seat login with `AGY_ADC_AUTH=true` emergency ADC fallback) and switched `goose-breakglass`'s work-machine default to `gemini-4-neon` (direct Vertex via ADC). `devbox` (personal) remains on `goose-breakglass` (`claude-opus-5-5`) + `claude-breakglass` (Max mode).
 **Question:** Keeping our full OpenCode stack as a backup to Goose carries heavy maintenance bloat (e.g., our stale v1.18.18 fork's compaction prompt triggering Anthropic classifiers, per Jonathan's 2026-11-30 ask). What is a much cheaper-to-maintain backup that still covers the real failure modes?
 
 ---
