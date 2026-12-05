@@ -929,6 +929,15 @@
               cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.InaccessiblePaths) names;
           "logs-dir wipe, then the repo's guard (privacy, or fork approval for publicRepos), run before the runner" = builtins.all (n:
               lib.hasInfix "pci-prestart" (builtins.elemAt (pre n) 0) && lib.hasInfix (wantGuard n) (builtins.elemAt (pre n) 1)) names;
+          # The guard's meaning, not just its name (reads the built scripts).
+          "guards fail closed; the fork guard demands approval for all external contributors and no other collaborator" = builtins.all (n: let
+              g = builtins.readFile (lib.removePrefix "+" (builtins.elemAt (pre n) 1));
+            in lib.hasInfix "set -euo pipefail" g && lib.hasInfix "curl -fsS" g
+              && (if builtins.elem (repoOf n) publicRepos
+                  then lib.hasInfix "!= all_external_contributors" g && lib.hasInfix "/collaborators?affiliation=all" g
+                  else lib.hasInfix ''"$priv" != true'' g)) names;
+          "the daily check runs the same guard" = builtins.all (n: lib.hasInfix (wantGuard n)
+              cfg.containers.${n}.config.systemd.services.pci-visibility-check.script) names;
           "every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;
           "egress fence drops private and link-local ranges" = lib.hasInfix "169.254.0.0/16" (cfg.systemd.services.pci-egress-fence.script or "")
             && lib.hasInfix "10.0.0.0/8" (cfg.systemd.services.pci-egress-fence.script or "");

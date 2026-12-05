@@ -111,9 +111,10 @@ let
 
   # A deliberately allowed PUBLIC repo (publicRepos): refuses unless GitHub
   # holds every fork PR's workflow for approval (approval_policy
-  # all_external_contributors). Without that, a returning fork contributor's
-  # PR could edit the workflow to ask for this runner and run here unasked.
-  # Fails closed, like the visibility guard.
+  # all_external_contributors) and the owner is the repo's only collaborator.
+  # Without that, a returning fork contributor's PR (or a collaborator's
+  # branch) could edit the workflow to ask for this runner and run here
+  # unasked. Fails closed, like the visibility guard.
   forkApprovalGuard = r: pkgs.writeShellScript "pci-fork-approval-guard" ''
     set -euo pipefail
     tok=$(cat ${tokenInContainer})
@@ -123,6 +124,17 @@ let
       | ${pkgs.jq}/bin/jq -r .approval_policy)
     if [ "$pol" != all_external_contributors ]; then
       echo "pci: ${r.repo} does not require approval for every fork PR workflow (approval_policy=$pol); refusing to run its CI here" >&2
+      exit 1
+    fi
+    # A collaborator's branch push is not a fork PR and needs no approval, so
+    # the lock above holds only while the owner is the sole collaborator.
+    others=$(${pkgs.curl}/bin/curl -fsS --max-time 20 \
+      -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/${r.repo}/collaborators?affiliation=all&per_page=100" \
+      | ${pkgs.jq}/bin/jq -r --arg owner ${lib.escapeShellArg (lib.head (lib.splitString "/" r.repo))} \
+          '[.[].login | select(. != $owner)] | join(",")')
+    if [ -n "$others" ]; then
+      echo "pci: ${r.repo} has collaborators besides its owner ($others); their pushes would run here unapproved; refusing" >&2
       exit 1
     fi
   '';

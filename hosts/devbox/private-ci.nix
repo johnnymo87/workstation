@@ -18,9 +18,13 @@
 {
   imports = [ ../../modules/private-ci-runners.nix ];
 
-  # Reuses the github_api_token value as a separate root-only file, as on
-  # cloudbox. Registration needs Administration write on my-podcasts and the
-  # guard reads its Actions fork-approval setting; that token has both.
+  # Reuses the github_api_token value (the owner's gh token on this host) as a
+  # separate root-only file, as on cloudbox. Registration needs Administration
+  # write on my-podcasts; the guard reads its fork-approval setting and its
+  # collaborators. If the token lacks either, the runner never comes up and
+  # my-podcasts' required `build` check queues: check
+  #   gh api repos/johnnymo87/my-podcasts/actions/runners --jq '.runners[]|.name+" "+.status'
+  # A fine-grained token scoped to my-podcasts alone would be tighter.
   sops.secrets.pci_runner_token.key = "github_api_token";
 
   services.private-ci-runners = {
