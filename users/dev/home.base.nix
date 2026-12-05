@@ -659,6 +659,10 @@ in
   # pkgs/ask-question + the using-chatgpt-relay skill.
   ++ lib.optionals (isDevbox || isCloudbox || isDarwin) [
     localPkgs.ask-question
+    # Focus-filtering CDP proxy (launchd daemon on macOS, :9222 -> :9224) and
+    # its `raise-agent-tab` escape-hatch CLI (usable on macOS, cloudbox, and
+    # devbox over the existing :9222 reverse forward).
+    localPkgs.cdp-focus-proxy
   ]
   # Terraform CLI required by infra repositories on work hosts.
   ++ lib.optionals (isDarwin || isCloudbox) [

@@ -203,6 +203,7 @@
       # check on demand.
       opencode-launch = p.callPackage ./pkgs/opencode-launch { };
       opencode-serve-auth-sh = p.callPackage ./pkgs/opencode-serve-auth-sh { };
+      cdp-focus-proxy = p.callPackage ./pkgs/cdp-focus-proxy { };
       reset-workspace = p.callPackage ./pkgs/reset-workspace { };
       turn-cut-notice = p.callPackage ./pkgs/turn-cut-notice { };
       inherit ro-shell;
@@ -4258,6 +4259,20 @@
         }
         grep -q '^PASS  lua module unit test via nvim -l' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: the nvim -l lua unit test did not run." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # Hermetic unit + loopback HTTP/WebSocket integration tests for
+      # pkgs/cdp-focus-proxy (CDP focus-filtering proxy for Chrome-Agent).
+      cdp-focus-proxy-tests = devboxPkgs.runCommand "cdp-focus-proxy-tests" {
+        nativeBuildInputs = [ devboxPkgs.bun devboxPkgs.gnugrep ];
+      } ''
+        cd ${self}
+        bun pkgs/cdp-focus-proxy/proxy.test.ts 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^29/29 PASS$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cdp-focus-proxy suite did not report 29/29 PASS." >&2
           exit 1
         }
         touch $out
