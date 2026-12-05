@@ -22,11 +22,11 @@ say.
 | cloudbox | every 4-6 min |
 | devbox | every 10 min |
 
-Which box watches which repo is the `ownership:` map in `lgtm.yml`, which is
-still the lgtm repo's file:
+Which box watches which repo is the `ownership:` map in the shepherd's own
+`lgtm.yml` (eng-agent-platform `shepherd/lgtm.yml`, read by both boxes):
 
 ```bash
-sed -n '/^ownership:/,/^$/p' ~/projects/lgtm/lgtm.yml
+sed -n '/^ownership:/,/^$/p' ~/projects/eng-agent-platform/shepherd/lgtm.yml
 ```
 
 A repo it does not name (a new personal repo, an upstream OSS repo) is watched

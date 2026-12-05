@@ -44,13 +44,10 @@ let
   # in lgtm-0q1b.68 (plan: eng-agent-platform
   # docs/plans/2026-12-05-shepherd-move-plan.md).
   shepherdDir = "/home/dev/projects/eng-agent-platform/shepherd";
-  # Its config is still lgtm.yml from the dedicated lgtm clone the shepherd used
-  # to run from. Created by hand:
-  #   git clone git@github.com:johnnymo87/lgtm.git ~/projects/lgtm-deploy
-  # `git pull` in it changes which repos devbox shepherds; pull cloudbox's
-  # ~/projects/lgtm at the same time when ownership changes. Do not delete it
-  # until the shepherd has its own config (bead lgtm-0q1b.70).
-  lgtmDeployDir = "/home/dev/projects/lgtm-deploy";
+  # Its config is that package's own lgtm.yml (lgtm-0q1b.70), the same file
+  # cloudbox reads, so ownership changes are one edit there. The shepherd no
+  # longer needs the ~/projects/lgtm-deploy clone it used to run from.
+  shepherdConfig = "${shepherdDir}/lgtm.yml";
   # Shared alert helper (pkgs/opencode-drift-alert), as cloudbox uses it.
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
 in
@@ -915,8 +912,8 @@ in
   # pigeon /alert, i.e. devbox's Slack #alerts.
   #
   # Runs eng-agent-platform's shepherd/ from that repo's root checkout
-  # (shepherdDir); deploy it with shepherd/src/deployMain.ts. Reads lgtm.yml
-  # from the dedicated lgtm clone ~/projects/lgtm-deploy (lgtmDeployDir).
+  # (shepherdDir); deploy it with shepherd/src/deployMain.ts. Reads that
+  # package's lgtm.yml (shepherdConfig).
   # ---------------------------------------------------------------------------
   systemd.services.lgtm-shepherd = lib.mkIf enableLgtmShepherd {
     description = "LGTM author-side PR shepherd sweep (devbox-owned repos)";
@@ -951,9 +948,9 @@ in
       Environment = [
         "HOME=/home/dev"
         "LGTM_PROJECTS_DIR=/home/dev/projects"
-        # The lgtm clone's config, explicitly: the shepherd otherwise reads
-        # lgtm.yml from its cwd.
-        "LGTM_CONFIG=${lgtmDeployDir}/lgtm.yml"
+        # The shepherd package's own config. Explicit, although it is also the
+        # loader's default (lgtm.yml in the cwd).
+        "LGTM_CONFIG=${shepherdConfig}"
         # Which box this is. lgtm.yml has an `ownership:` block, so the shepherd
         # refuses to start without it.
         "LGTM_BOX=devbox"
@@ -977,8 +974,8 @@ in
           echo "shepherd code missing at ${shepherdDir}; see hosts/devbox/configuration.nix" >&2
           exit 1
         fi
-        if [ ! -f ${lgtmDeployDir}/lgtm.yml ]; then
-          echo "lgtm.yml missing at ${lgtmDeployDir}; see hosts/devbox/configuration.nix" >&2
+        if [ ! -f ${shepherdConfig} ]; then
+          echo "lgtm.yml missing at ${shepherdConfig}; see hosts/devbox/configuration.nix" >&2
           exit 1
         fi
         # `gh search prs --author @me` resolves @me from this token, so the PRs
@@ -1053,7 +1050,7 @@ merge notices. Cloudbox does not cover these repos.
 
 Result=timeout means the sweep hit TimeoutStartSec=1500 (likely the opencode.db
 attribution scan). Result=oom-kill means it hit MemoryMax=2G. Result=exit-code
-means it crashed, or the code at ${shepherdDir} or lgtm.yml at ${lgtmDeployDir}
+means it crashed, or the code at ${shepherdDir} or its config ${shepherdConfig}
 is missing.
 
 Check:
