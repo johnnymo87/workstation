@@ -70,8 +70,9 @@
 #      a hint returns with the first call into its directory (R20, commit ab13c5fff).
 #  21. session/prompt accepts _meta.goose.messageId and stores the user message
 #      under it; _goose/unstable/session/conversation/truncate_from_message
-#      deletes that message and later history, refused while run active; clears
-#      stale context usage (R21, commits 99841a02c, b85106c4d). Used for /undo.
+#      removes that message and later history (into the trash since patch 27),
+#      refused while run active; clears stale context usage (R21, commits
+#      99841a02c, b85106c4d).
 #  22. Cache-miss breaker for Gemini delegates on the state machine: 10
 #      consecutive model calls at >=50K prompt tokens with zero cache reads stop
 #      the delegate with guidance to re-dispatch (R22, commits 573cf9377, d21fa7b08);
@@ -92,6 +93,16 @@
 #      finish reason if retries exhaust (positive abnormal list; normal provider finishes
 #      such as completed/stop_sequence/pause_turn stay untouched). Thinking-only turns
 #      are recovered by upstream #12499 ThinkingRecoveryOperation (workstation-6w7i.34).
+#  27. Conversation trash: truncate, truncate_from_message, replace and /clear move
+#      removed messages rows into message_trash (batched, restorable, purged after
+#      GOOSE_TRASH_RETENTION_DAYS, default 30, by a background task) instead of
+#      DELETE. ACP _goose/unstable/session/conversation/{trash_turn,restore_trash,
+#      list_trash,get_trash} trash one user turn (kickoff to the next kickoff) and
+#      restore it all-or-nothing; refusals carry data.kind (active_run, not_found,
+#      not_turn_start, compaction, tool_pair, already_restored, conflict); advertised
+#      as _meta.goose.conversationTrash = 1. Used by honk /undo and /redo. Trash tables
+#      are created IF NOT EXISTS outside the schema ladder (stays v18); never turn
+#      them into a numbered migration (R27, commit 114fd0750, workstation-6w7i.35).
 #
 # DROPPED FROM 1.54 STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
