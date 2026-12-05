@@ -9,6 +9,14 @@
 
   boot.loader.systemd-boot.enable = true;
   boot.loader.systemd-boot.configurationLimit = 10;
+  # Memtest86+ in the boot menu, for validating RAM after an XMP change or a
+  # platform swap. One-shot boot into it with
+  #   sudo systemctl reboot --boot-loader-entry=memtest86.conf
+  # ONLY with a person and a monitor at the box: Memtest86+ loops until reset,
+  # so gamebox (the primary CI pool) stays offline until someone reboots it,
+  # and results show only on a real monitor (the box runs on an HDMI dummy plug).
+  # See docs/plans/2026-11-30-gamebox-cpu-upgrade.md.
+  boot.loader.systemd-boot.memtest86.enable = true;
   # Physical UEFI machine: let NixOS register its own boot entry.
   boot.loader.efi.canTouchEfiVariables = true;
 
