@@ -1,0 +1,411 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deploySubcommand, type MonoServiceEnv, type ExecFn } from "../src/deploy.js";
+
+describe("deploySubcommand", () => {
+  let tempDir: string;
+  let serviceDir: string;
+
+  const fullSha = "0123456789abcdef0123456789abcdef01234567";
+  const sha12 = "0123456789ab";
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "lgtm-mono-deploy-test-"));
+    serviceDir = join(tempDir, "service");
+    mkdirSync(serviceDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function makeMockExec(
+    overrides: Record<string, { exitCode: number; stdout?: string; stderr?: string }> = {},
+    hooks: { onTar?: (treeDir: string) => void } = {},
+  ): { exec: ExecFn; calls: { cmd: string; args: string[]; options?: any }[] } {
+    const calls: { cmd: string; args: string[]; options?: any }[] = [];
+    let stagedTreeDir: string | null = null;
+
+    const exec: ExecFn = vi.fn(async (cmd: string, args: string[], options?: any) => {
+      calls.push({ cmd, args, options });
+      const fullCmd = `${cmd} ${args.join(" ")}`;
+
+      for (const [pattern, res] of Object.entries(overrides)) {
+        if (fullCmd.includes(pattern)) {
+          return { exitCode: res.exitCode, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+        }
+      }
+
+      if (cmd === "gh" && args[1] === "repos/food-truck/mono/commits/main") {
+        return { exitCode: 0, stdout: `${fullSha}\n`, stderr: "" };
+      }
+      if (cmd === "gh" && args[1]?.includes("compare")) {
+        return { exitCode: 0, stdout: "identical\n", stderr: "" };
+      }
+
+      if (cmd === "git") {
+        if (args.includes("init")) return { exitCode: 0, stdout: "", stderr: "" };
+        if (args.includes("config")) return { exitCode: 0, stdout: "", stderr: "" };
+        if (args.includes("fetch")) return { exitCode: 0, stdout: "", stderr: "" };
+        if (args.includes("rev-parse") && args.some((a) => a.includes("^{commit}"))) {
+          return { exitCode: 0, stdout: `${fullSha}\n`, stderr: "" };
+        }
+      }
+
+      if (cmd === "bash") {
+        if (args.some((a) => a.includes('git -C "$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive'))) {
+          const buildDir = args[args.length - 1];
+          stagedTreeDir = join(buildDir, "wonder", "ai", "lgtm");
+          mkdirSync(stagedTreeDir, { recursive: true });
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (args.some((a) => a.includes("port-test-container.sh"))) {
+          return { exitCode: 0, stdout: "H4sIC...", stderr: "" };
+        }
+      }
+
+      if (cmd === "tar") {
+        if (stagedTreeDir) {
+          mkdirSync(join(stagedTreeDir, "dist"), { recursive: true });
+          writeFileSync(join(stagedTreeDir, "dist", "service.js"), "const s = process.env.LGTM_GOOSE_CREDENTIALS_FILE;");
+          writeFileSync(join(stagedTreeDir, "dist", "queryCli.js"), "console.log('query');");
+          writeFileSync(join(stagedTreeDir, "dist", "ownedRepos.js"), "export function requestOrgs() {}");
+          mkdirSync(join(stagedTreeDir, "container"), { recursive: true });
+          writeFileSync(join(stagedTreeDir, "container", "Dockerfile"), "FROM node:26.12.1-slim\n");
+          mkdirSync(join(stagedTreeDir, "ceiling"), { recursive: true });
+          writeFileSync(
+            join(stagedTreeDir, "ceiling", "lgtm.json"),
+            JSON.stringify({ repos: { "food-truck/mono": {} } }),
+          );
+          hooks.onTar?.(stagedTreeDir);
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+
+      if (cmd === "docker") {
+        if (args[0] === "image" && args[1] === "inspect") {
+          return { exitCode: 0, stdout: "{}", stderr: "" };
+        }
+        if (args[0] === "build") {
+          return { exitCode: 0, stdout: `Built lgtm-mono:${sha12}\n`, stderr: "" };
+        }
+        if (args[0] === "run") {
+          return { exitCode: 0, stdout: "OK\n", stderr: "" };
+        }
+        if (args[0] === "create") {
+          return { exitCode: 0, stdout: `lgtm-pin-mono-${sha12}\n`, stderr: "" };
+        }
+        if (args[0] === "rm") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (args[0] === "image" && args[1] === "ls") {
+          return { exitCode: 0, stdout: `img1\tlgtm-mono:${sha12}\n`, stderr: "" };
+        }
+        if (args[0] === "inspect") {
+          return { exitCode: 0, stdout: `running lgtm-mono:${sha12}\n`, stderr: "" };
+        }
+      }
+
+      if (cmd === "systemctl") {
+        if (args[0] === "cat") return { exitCode: 0, stdout: "# installed\n", stderr: "" };
+        if (args[0] === "is-active") return { exitCode: 0, stdout: "active\n", stderr: "" };
+      }
+
+      if (cmd === "sudo") {
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+
+    return { exec, calls };
+  }
+
+  it("deploy never invokes git against ~/projects/mono, uses dedicated bare repo with GIT_NO_REPLACE_OBJECTS=1", async () => {
+    const { exec, calls } = makeMockExec();
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    await deploySubcommand({
+      sha: fullSha,
+      serviceDir,
+      env: { serviceDir, exec, healthCheckPollIntervalMs: 10 },
+    });
+
+    const monoGit = join(serviceDir, "mono.git");
+    const gitCalls = calls.filter((c) => c.cmd === "git");
+    expect(gitCalls.length).toBeGreaterThan(0);
+    for (const c of gitCalls) {
+      expect(c.args.join(" ")).not.toContain("projects/mono");
+      if (c.args[0] === "-C") {
+        expect(c.args[1]).toBe(monoGit);
+        expect(c.args[2]).toBe("-c");
+        expect(c.args[3]).toBe("core.hooksPath=/dev/null");
+        expect(c.args[4]).toBe("-c");
+        expect(c.args[5]).toBe("protocol.file.allow=never");
+        expect(c.options?.env?.GIT_NO_REPLACE_OBJECTS).toBe("1");
+      }
+    }
+  });
+
+  it("refuses a sha whose compare status is behind/diverged/error", async () => {
+    const { exec } = makeMockExec({
+      "compare": { exitCode: 0, stdout: "behind\n" },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/only merged mono commits run/);
+
+    const { exec: execDiverged } = makeMockExec({
+      "compare": { exitCode: 0, stdout: "diverged\n" },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec: execDiverged },
+      }),
+    ).rejects.toThrow(/only merged mono commits run/);
+
+    const { exec: execErr } = makeMockExec({
+      "compare": { exitCode: 1, stderr: "API rate limit exceeded" },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec: execErr },
+      }),
+    ).rejects.toThrow(/Failed to check compare status/);
+  });
+
+  it("refuses bad sha string", async () => {
+    const { exec } = makeMockExec();
+    await expect(
+      deploySubcommand({
+        sha: "bad-sha",
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/40-character hex/);
+  });
+
+  it("refuses when port-test image is missing", async () => {
+    const { exec } = makeMockExec({
+      "docker image inspect lgtm-port-test:26.12.1-git": {
+        exitCode: 1,
+        stderr: "No such image",
+      },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/Port-test image lgtm-port-test:26.12.1-git missing; run 'lgtm-mono port-test-image'/);
+  });
+
+  it("refuses when port-test container fails", async () => {
+    const { exec } = makeMockExec({
+      "port-test-container.sh": {
+        exitCode: 9,
+        stderr: "== /tmp/t.log\n1 test failed",
+      },
+    });
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/Build and test in port-test container failed/);
+  });
+
+  it("refuses when dist/service.js lacks LGTM_GOOSE_CREDENTIALS_FILE", async () => {
+    const { exec } = makeMockExec({}, {
+      onTar: (treeDir) => {
+        writeFileSync(join(treeDir, "dist", "service.js"), "const noCreds = true;");
+      },
+    });
+
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/predates LGTM_GOOSE_CREDENTIALS_FILE/);
+  });
+
+  it("refuses when container/Dockerfile is missing", async () => {
+    const { exec } = makeMockExec({}, {
+      onTar: (treeDir) => {
+        rmSync(join(treeDir, "container", "Dockerfile"), { force: true });
+      },
+    });
+
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: { serviceDir, exec },
+      }),
+    ).rejects.toThrow(/predates container\/ \(food-truck\/mono#6375\); to go back to the retained previous image use 'lgtm-mono rollback'/);
+  });
+
+  it("builds with -f container/Dockerfile and context = tree, writes deployed-ceiling.json", async () => {
+    const { exec, calls } = makeMockExec();
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    const record = await deploySubcommand({
+      sha: fullSha,
+      serviceDir,
+      env: { serviceDir, exec, tooling: "test-tooling", healthCheckPollIntervalMs: 10 },
+    });
+
+    expect(record.sha).toBe(fullSha);
+    expect(record.sha12).toBe(sha12);
+    expect(record.tooling).toBe("test-tooling");
+    expect(record.capabilities).toEqual(["requestOrgs"]);
+
+    const buildCall = calls.find((c) => c.cmd === "docker" && c.args[0] === "build");
+    expect(buildCall).toBeDefined();
+    expect(buildCall!.args).toContain("-f");
+    expect(buildCall!.args).toContain("container/Dockerfile");
+    expect(buildCall!.args).toContain(`lgtm-mono:${sha12}`);
+    expect(buildCall!.args).toContain("--label");
+    expect(buildCall!.args).toContain(`lgtm-mono.tooling=test-tooling`);
+    expect(buildCall!.args).toContain(".");
+
+    const ceilingFile = join(serviceDir, "deployed-ceiling.json");
+    expect(existsSync(ceilingFile)).toBe(true);
+    expect(JSON.parse(readFileSync(ceilingFile, "utf-8"))).toEqual({
+      repos: { "food-truck/mono": {} },
+    });
+
+    const deployedFile = join(serviceDir, "deployed.json");
+    expect(existsSync(deployedFile)).toBe(true);
+    expect(JSON.parse(readFileSync(deployedFile, "utf-8")).sha).toBe(fullSha);
+
+    const historyFile = join(serviceDir, "history.jsonl");
+    expect(existsSync(historyFile)).toBe(true);
+    expect(JSON.parse(readFileSync(historyFile, "utf-8").trim()).sha).toBe(fullSha);
+  });
+
+  it("--stage-only writes no deployed.json, does not restart, and prints record", async () => {
+    const { exec, calls } = makeMockExec();
+    const logs: string[] = [];
+
+    const record = await deploySubcommand({
+      sha: fullSha,
+      stageOnly: true,
+      serviceDir,
+      env: { serviceDir, exec, log: (m) => logs.push(m) },
+    });
+
+    expect(record.sha).toBe(fullSha);
+    expect(existsSync(join(serviceDir, "deployed.json"))).toBe(false);
+    expect(existsSync(join(serviceDir, "history.jsonl"))).toBe(false);
+    expect(calls.some((c) => c.cmd === "sudo" && c.args.includes("restart"))).toBe(false);
+    expect(logs.some((l) => l.includes(`lgtm-mono:${sha12}`))).toBe(true);
+  });
+
+  it("same-sha guard: redeploy of deployed sha keeps existing previous", async () => {
+    const prevSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    writeFileSync(
+      join(serviceDir, "deployed.json"),
+      JSON.stringify({
+        sha: fullSha,
+        sha12,
+        image: `lgtm-mono:${sha12}`,
+        deployedAt: new Date().toISOString(),
+        previous: prevSha,
+        capabilities: ["requestOrgs"],
+      }),
+    );
+
+    const { exec } = makeMockExec();
+    const record = await deploySubcommand({
+      sha: fullSha,
+      serviceDir,
+      noRestart: true,
+      env: { serviceDir, exec },
+    });
+
+    expect(record.previous).toBe(prevSha);
+    const updated = JSON.parse(readFileSync(join(serviceDir, "deployed.json"), "utf-8"));
+    expect(updated.previous).toBe(prevSha);
+  });
+
+  it("prune keeps current and previous images", async () => {
+    const prevSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const prev12 = "bbbbbbbbbbbb";
+    writeFileSync(
+      join(serviceDir, "deployed.json"),
+      JSON.stringify({
+        sha: prevSha,
+        sha12: prev12,
+        image: `lgtm-mono:${prev12}`,
+        deployedAt: new Date().toISOString(),
+        previous: null,
+        capabilities: ["requestOrgs"],
+      }),
+    );
+
+    const { exec, calls } = makeMockExec({
+      "docker image ls": {
+        exitCode: 0,
+        stdout: [
+          `id1\tlgtm-mono:${sha12}`,
+          `id2\tlgtm-mono:${prev12}`,
+          `id3\tlgtm-mono:cccccccccccc`,
+        ].join("\n"),
+      },
+    });
+
+    await deploySubcommand({
+      sha: fullSha,
+      serviceDir,
+      noRestart: true,
+      env: { serviceDir, exec },
+    });
+
+    const rmCalls = calls.filter((c) => c.cmd === "docker" && c.args[0] === "image" && c.args[1] === "rm");
+    expect(rmCalls.some((c) => c.args.includes("lgtm-mono:cccccccccccc"))).toBe(true);
+    expect(rmCalls.some((c) => c.args.includes(`lgtm-mono:${sha12}`))).toBe(false);
+    expect(rmCalls.some((c) => c.args.includes(`lgtm-mono:${prev12}`))).toBe(false);
+  });
+
+  it("health-check failure exits non-zero if container fails to reach running status", async () => {
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    const { exec } = makeMockExec({
+      "docker inspect -f {{.State.Status}} {{.Config.Image}} lgtm-mono": {
+        exitCode: 0,
+        stdout: "created lgtm-mono:old\n",
+      },
+    });
+
+    await expect(
+      deploySubcommand({
+        sha: fullSha,
+        serviceDir,
+        env: {
+          serviceDir,
+          exec,
+          healthCheckTimeoutSec: 0,
+          healthCheckPollIntervalMs: 10,
+        },
+      }),
+    ).rejects.toThrow(/Post-restart health check failed/);
+  });
+});

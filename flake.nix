@@ -191,6 +191,7 @@
       goose-upgrade-probe = p.callPackage ./pkgs/goose-upgrade-probe { honkRev = honk.rev; };
       oc-throwaway-serve = p.callPackage ./pkgs/oc-throwaway-serve { };
       opencode-frontdoor = p.callPackage ./pkgs/opencode-frontdoor { };
+      lgtm-mono = p.callPackage ./pkgs/lgtm-mono { };
       # NOTE: `opencode-frontdoor-route-gate` is deliberately NOT exposed here.
       # It needs the PINNED opencode, and that pin lives in
       # `users/dev/home.base.nix` (edited in place by
@@ -267,6 +268,18 @@
       nodejs = devboxPkgs.nodejs_22;
       derivationArgs = {
         pname = "opencode-frontdoor-node-modules-dev";
+        version = "1.0.0";
+      };
+    };
+
+    lgtmMonoSrc = ./pkgs/lgtm-mono;
+
+    lgtmMonoTestNodeModules = devboxPkgs.importNpmLock.buildNodeModules {
+      package = devboxPkgs.lib.importJSON (lgtmMonoSrc + "/package.json");
+      packageLock = devboxPkgs.lib.importJSON (lgtmMonoSrc + "/package-lock.json");
+      nodejs = devboxPkgs.nodejs_22;
+      derivationArgs = {
+        pname = "lgtm-mono-node-modules-dev";
         version = "1.0.0";
       };
     };
@@ -400,6 +413,48 @@
         # being defended against is whole-file exclusion by the include
         # pattern, which a count cannot see and which invites a reviewer to
         # "fix" it by bumping the number.
+        node -e 'const fs=require("fs"),path=require("path");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!(j.numTotalTests>0)){console.error("GATE FAILURE: vitest reported 0 tests.");process.exit(1)}if(j.numPendingTests>0||j.numTodoTests>0){console.error("GATE FAILURE: "+j.numPendingTests+" skipped and "+j.numTodoTests+" todo test(s). A skipped test is not a passing one; un-skip it or delete it.");process.exit(1)}console.log(j.testResults.map(function(r){return path.relative(process.cwd(),r.name)}).sort().join("\n"))' \
+          "$TMPDIR/vitest.json" > "$TMPDIR/ran.txt"
+
+        find test -name '*.test.ts' -type f | sort > "$TMPDIR/ondisk.txt"
+
+        if ! diff -u --label "on disk" --label "actually ran" "$TMPDIR/ondisk.txt" "$TMPDIR/ran.txt"; then
+          echo "" >&2
+          echo "GATE FAILURE: the *.test.ts files on disk are not the files vitest ran." >&2
+          echo "  A '-' line is a file that EXISTS but was NOT RUN -- silently excluded" >&2
+          echo "    by vitest's include pattern. That is the defect this check ends." >&2
+          echo "  A '+' line is a file vitest ran that this check did not expect --" >&2
+          echo "    most likely the on-disk glob above needs widening." >&2
+          exit 1
+        fi
+        touch $out
+      '';
+
+      # ---- pkgs/lgtm-mono vitest suite ----
+      lgtm-mono-vitest = devboxPkgs.runCommand "lgtm-mono-vitest-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.nodejs_22
+          devboxPkgs.diffutils
+          devboxPkgs.bash
+          devboxPkgs.jq
+          devboxPkgs.coreutils
+          devboxPkgs.git
+        ];
+      } ''
+        cp -r --no-preserve=mode,ownership ${self} ./repo
+        cd ./repo/pkgs/lgtm-mono
+
+        cp -rs ${lgtmMonoTestNodeModules}/node_modules ./node_modules
+        chmod -R u+w ./node_modules
+        export HOME="$TMPDIR/home"
+        mkdir -p "$HOME"
+
+        node_modules/.bin/tsc --noEmit
+
+        node_modules/.bin/vitest run \
+          --reporter=default \
+          --reporter=json --outputFile.json="$TMPDIR/vitest.json"
+
         node -e 'const fs=require("fs"),path=require("path");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!(j.numTotalTests>0)){console.error("GATE FAILURE: vitest reported 0 tests.");process.exit(1)}if(j.numPendingTests>0||j.numTodoTests>0){console.error("GATE FAILURE: "+j.numPendingTests+" skipped and "+j.numTodoTests+" todo test(s). A skipped test is not a passing one; un-skip it or delete it.");process.exit(1)}console.log(j.testResults.map(function(r){return path.relative(process.cwd(),r.name)}).sort().join("\n"))' \
           "$TMPDIR/vitest.json" > "$TMPDIR/ran.txt"
 

@@ -402,6 +402,9 @@ lib.mkIf isCloudbox {
     # checks johnnymo87/goose upstream-sync.yml runs and wakes the goose coordinator via pigeon.
     localPkgs.goose-sync-watch
 
+    # lgtm-mono: host tooling and container review service CLI (lgtm-oqw2.94)
+    localPkgs.lgtm-mono
+
     # LLM spend ledger CLI (bead workstation-4si2.1, quota-verdict).
     # Deployed to home.packages so dev (stall-watch, agent-wait, coordinators)
     # can run `llm-ledger quota-outlook`. It must NOT go in
@@ -1566,6 +1569,65 @@ lib.mkIf isCloudbox {
       OnCalendar = "*:0/10";
       Persistent = true;
       RandomizedDelaySec = "1min";
+    };
+    Install = {
+      WantedBy = [ "timers.target" ];
+    };
+  };
+
+  # ---- lgtm-mono egress and feed watches (lgtm-oqw2.87, lgtm-oqw2.75) --------
+  # NOTE: The hand-installed unit files in ~/.config/systemd/user (lgtm-mono-egress-watch.*
+  # and lgtm-mono-feed-watch.*) must be removed before the first home-manager switch (operator step).
+  systemd.user.services.lgtm-mono-egress-watch = {
+    Unit = {
+      Description = "Page when the lgtm-mono container cannot reach GitHub (lgtm-oqw2.87)";
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${localPkgs.lgtm-mono}/bin/lgtm-mono-egress-watch";
+      TimeoutStartSec = "3min";
+      Environment = [
+        "PATH=/run/current-system/sw/bin:/etc/profiles/per-user/dev/bin:%h/.nix-profile/bin"
+      ];
+    };
+  };
+
+  systemd.user.timers.lgtm-mono-egress-watch = {
+    Unit = {
+      Description = "Probe lgtm-mono's GitHub egress every 5 minutes";
+    };
+    Timer = {
+      OnCalendar = "*:0/5";
+      RandomizedDelaySec = "30s";
+      Persistent = false;
+    };
+    Install = {
+      WantedBy = [ "timers.target" ];
+    };
+  };
+
+  systemd.user.services.lgtm-mono-feed-watch = {
+    Unit = {
+      Description = "Watch lgtm-mono and lgtm-substrate package-feed PATs for auth failure or upcoming expiry (lgtm-oqw2.75)";
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${localPkgs.lgtm-mono}/bin/lgtm-mono-feed-watch";
+      TimeoutStartSec = "3min";
+      Environment = [
+        "PATH=/run/current-system/sw/bin:/etc/profiles/per-user/dev/bin:%h/.nix-profile/bin"
+      ];
+    };
+  };
+
+  systemd.user.timers.lgtm-mono-feed-watch = {
+    Unit = {
+      Description = "Check package-feed PATs every 6 hours (auth + expiry reminders)";
+    };
+    Timer = {
+      OnCalendar = "*-*-* 02,08,14,20:15:00";
+      RandomizedDelaySec = "300s";
+      Persistent = true;
     };
     Install = {
       WantedBy = [ "timers.target" ];

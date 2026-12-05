@@ -289,5 +289,23 @@ grep -q 'stray.spec.ts is a test file' "$r/out.txt" \
   || oops "the stray .spec.ts case failed for the wrong reason"
 ok "a *.spec.ts in the frontdoor test dir is NOT covered by the .test.ts glob"
 
+# ---------------------------------------------------------------------------
+# 16. The lgtm-mono glob channel is honoured while its check is defined.
+# ---------------------------------------------------------------------------
+r="$(mkrepo '      lgtm-mono-vitest = runCommand "f" {} "vitest run";' \
+      'pkgs/lgtm-mono/test/a.test.ts:::// nothing')"
+[ "$(run_guard "$r")" = "0" ] || { cat "$r/out.txt"; oops "a glob-covered lgtm-mono test was flagged unwired"; }
+ok "the lgtm-mono test dir is covered while checks.lgtm-mono-vitest is defined"
+
+# ---------------------------------------------------------------------------
+# 17. ...and its tripwire fires when that check is renamed away.
+# ---------------------------------------------------------------------------
+r="$(mkrepo '      lgtmMonoVitestRenamed = runCommand "f" {} "vitest run";' \
+      'pkgs/lgtm-mono/test/a.test.ts:::// nothing')"
+[ "$(run_guard "$r")" = "1" ] || oops "the lgtm-mono glob tripwire did not fire when its check vanished"
+grep -q 'lgtm-mono-vitest check that makes' "$r/out.txt" \
+  || oops "lgtm-mono glob tripwire failed for the wrong reason"
+ok "the lgtm-mono glob tripwire fires when checks.lgtm-mono-vitest is renamed away"
+
 echo ""
 echo "ALL PASS (test-unwired-tests guard meta-test, $pass_n cases)"
