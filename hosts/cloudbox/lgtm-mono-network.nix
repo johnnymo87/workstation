@@ -57,6 +57,10 @@ in
     network = "lgtm-mono";
     bridge = "br-lgtm-mono";
     description = "lgtm-mono docker network and its host firewall rules";
+    # Kept although lgtm-sample-network is retired: ordering after a unit that
+    # no longer exists is a no-op, and changing this unit would make a switch
+    # restart it, which (Requires=) restarts lgtm-mono and cuts review turns short.
+    after = [ "lgtm-sample-network.service" ];
     icc = false;
   };
 }

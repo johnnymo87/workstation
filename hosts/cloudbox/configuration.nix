@@ -6805,7 +6805,7 @@ EOF
   # restart leaves eth0 configured. The switch that FIRST adds it still
   # stops the old, non-persistent process, so it blips once: applied at a
   # quiet hour (03:15 ET, after the nightly restart; Jonathan, 2026-11-18).
-  networking.dhcpcd.denyInterfaces = [ "veth*" "docker*" "br-*" ];
+  networking.dhcpcd.denyInterfaces = [ "veth*" "docker*" "br-*" "lgtm-sample*" ];  # lgtm-sample* kept: changing this restarts dhcpcd for no gain
   networking.dhcpcd.persistent = true;
 
   # Turn off gve's hardware receive GRO on eth0. With it on, the 26.11 kernel
