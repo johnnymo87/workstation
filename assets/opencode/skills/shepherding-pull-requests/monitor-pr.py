@@ -417,6 +417,7 @@ def _validate_effective_scope(doc, label):
         "generated_at": doc["generatedAt"],
         "stale_after": doc["staleAfter"],
         "stale_after_dt": stale_after_dt,
+        "ceiling_sha256": doc.get("ceilingSha256") if isinstance(doc.get("ceilingSha256"), str) else None,
         "team_config_source_ok": doc["teamConfigSourceOk"],
         "team_config_source_error": doc.get("teamConfigSourceError"),
         "reviewers": set(reviewers),
@@ -431,6 +432,13 @@ def _resolve_scope_path():
     if env_override:
         return Path(env_override), True
     return LGTM_EFFECTIVE_SCOPE_PATH, False
+
+
+def _resolve_service_dir():
+    env_override = os.environ.get("LGTM_MONO_SERVICE_DIR", "").strip()
+    if env_override:
+        return Path(env_override)
+    return LGTM_MONO_SERVICE_DIR
 
 
 def _lgtm_mono_expected(scope_path, env_override):
@@ -449,20 +457,41 @@ def _lgtm_mono_expected(scope_path, env_override):
         env_override
         or scope_path.exists()
         or scope_path.parent.is_dir()
-        or LGTM_MONO_SERVICE_DIR.is_dir()
+        or _resolve_service_dir().is_dir()
     )
 
 
 def _read_scope_file(path):
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise LgtmScopeError(f"could not read effective review scope at {path}: {e}") from e
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError as e:
         raise LgtmScopeError(f"malformed JSON in effective review scope {path}: {e}") from e
     return _validate_effective_scope(doc, str(path))
+
+
+def _read_effective_last_good_cache(path):
+    """Read shepherd's EffectiveLastGoodCache wrapper
+    (`{version: 1, savedAt, deployedSha12, artifact}` from reviewSource.ts)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise LgtmScopeError(f"could not read last-good scope cache at {path}: {e}") from e
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise LgtmScopeError(f"malformed JSON in last-good scope cache {path}: {e}") from e
+    if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc.get("version") != 1:
+        raise LgtmScopeError(
+            f"{path}: unsupported last-good cache version {doc.get('version') if isinstance(doc, dict) else type(doc).__name__!r}"
+        )
+    artifact = doc.get("artifact")
+    if not isinstance(artifact, dict):
+        raise LgtmScopeError(f"{path}: missing 'artifact' object in last-good cache")
+    return _validate_effective_scope(artifact, f"{path}#artifact")
 
 
 def _load_effective_scope(now=None):
@@ -494,16 +523,31 @@ def _load_effective_scope(now=None):
         err_detail = scope["team_config_source_error"] or "unknown error"
         if LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH.is_file():
             try:
-                last_good = _read_scope_file(LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH)
-                if last_good["team_config_source_ok"]:
+                last_good = _read_effective_last_good_cache(LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH)
+                cur_sha = scope.get("ceiling_sha256")
+                cached_sha = last_good.get("ceiling_sha256")
+                if not last_good["team_config_source_ok"]:
+                    warnings.append(
+                        f"shepherd last-good cache at {LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH} "
+                        "has teamConfigSourceOk=false; ignoring cache"
+                    )
+                elif cur_sha and cached_sha and cur_sha.lower() != cached_sha.lower():
+                    warnings.append(
+                        f"shepherd last-good cache at {LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH} "
+                        f"ceilingSha256 ({cached_sha[:12]}) != current ({cur_sha[:12]}); "
+                        "ignoring stale-deploy cache"
+                    )
+                else:
                     warnings.append(
                         f"effective-review-scope.json reports teamConfigSourceOk=false "
                         f"({err_detail}); using shepherd last-good cache at "
                         f"{LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH}"
                     )
                     return last_good, warnings
-            except LgtmScopeError:
-                pass
+            except LgtmScopeError as e:
+                warnings.append(
+                    f"shepherd last-good cache unusable ({e}); falling back to degraded artifact"
+                )
         warnings.append(
             f"effective-review-scope.json reports teamConfigSourceOk=false "
             f"({err_detail}); failing closed on in-ceiling repos"
@@ -611,10 +655,13 @@ def pool_reviewer_engaged(pr, reviewer_pool, daemon_login=None):
     """Whether lgtm's request-only lane can fire on this PR -- the trigger that
     admits an `onRequestAuthors` login or an `onRequestOnly` repo.
 
-    Requested side: keyed on `daemon_login` when known (degrades to pool-wide
-    if `gh api user` failed). Reviewed side: pool-wide, always, because lgtm
-    dispatches under a rotating pool identity. Team review requests (no
-    `login`) are ignored. Logins are compared case-insensitively.
+    Requested side: keyed on `daemon_login` when known, EXCEPT when the PR
+    author IS `daemon_login` (GitHub forbids requesting review from the PR's
+    own author, so lgtm-mono's `requestCountsForFirstReview` counts a request
+    to any pool member in that case). Degrades to pool-wide if `gh api user`
+    failed. Reviewed side: pool-wide, always, because lgtm dispatches under a
+    rotating pool identity. Team review requests (no `login`) are ignored.
+    Logins are compared case-insensitively.
     """
     pool_lower = {r.lower() for r in reviewer_pool if r}
     if not pool_lower:
@@ -629,8 +676,12 @@ def pool_reviewer_engaged(pr, reviewer_pool, daemon_login=None):
         for r in (pr.get("latestReviews") or [])
         if ((r or {}).get("author") or {}).get("login")
     }
-    request_matches = ({daemon_login.lower()} & requested) if daemon_login \
-        else (pool_lower & requested)
+    author_lower = ((pr.get("author") or {}).get("login") or "").lower()
+    daemon_lower = daemon_login.lower() if daemon_login else None
+    if daemon_lower and author_lower != daemon_lower:
+        request_matches = {daemon_lower} & requested
+    else:
+        request_matches = pool_lower & requested
     return bool(request_matches or (pool_lower & reviewed))
 
 

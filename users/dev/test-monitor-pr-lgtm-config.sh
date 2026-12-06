@@ -169,6 +169,7 @@ def make_scope(**overrides):
 
 # Isolate from host paths and env override.
 os.environ.pop("LGTM_MONO_EFFECTIVE_SCOPE_FILE", None)
+os.environ.pop("LGTM_MONO_SERVICE_DIR", None)
 mono_dir = tmp / "mono"
 mono_dir.mkdir()
 scope_file = mono_dir / "effective-review-scope.json"
@@ -259,6 +260,12 @@ check("wiring-on-request-no-request", b("allow", pr_of("author-r", [], [])), Fal
 check("wiring-on-request-daemon-requested", b("allow", pr_of("author-r", ["johnnymo87"], [])), True)
 check("wiring-on-request-other-member-requested", b("allow", pr_of("author-r", ["Krosantos"], [])), False)
 check("wiring-on-request-other-member-reviewed", b("allow", pr_of("author-r", [], ["Krosantos"])), True)
+# When PR author IS daemon_login, GitHub forbids requesting daemon_login;
+# lgtm-mono counts a request to any pool member (e.g. onRequestOnly kds).
+check("wiring-daemon-authored-onrequestonly-other-pool-requested",
+      b("kds", pr_of("johnnymo87", ["Krosantos"], [])), True)
+check("wiring-daemon-authored-onrequestonly-no-request",
+      b("kds", pr_of("johnnymo87", [], [])), False)
 calls.clear()
 check("wiring-ordinary-author-bound", b("allow", pr_of("author-p", [], [])), True)
 check("wiring-ordinary-author-skips-daemon-lookup", calls, [])
@@ -316,11 +323,19 @@ with contextlib.redirect_stderr(err_buf):
 check("source-unavail-no-cache-fail-closed", unavail_no_cache, True)
 check("source-unavail-no-cache-warns", "teamConfigSourceOk=false" in err_buf.getvalue(), True)
 
-# With valid last-good cache: uses cached policy (stranger -> False, author-p -> True) and warns
+# With valid last-good cache (in shepherd's EffectiveLastGoodCache wrapper):
+# uses cached policy (stranger -> False, author-p -> True) and warns.
 last_good_dir = tmp / "shepherd"
 last_good_dir.mkdir(exist_ok=True)
 last_good_file = last_good_dir / "effective-review-scope-last-good.json"
-last_good_file.write_text(json.dumps(make_scope()), encoding="utf-8")
+def wrap_last_good(art):
+    return {
+        "version": 1,
+        "savedAt": "2026-12-06T01:35:00.000Z",
+        "deployedSha12": "0123456789ab",
+        "artifact": art,
+    }
+last_good_file.write_text(json.dumps(wrap_last_good(make_scope())), encoding="utf-8")
 mod.LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH = last_good_file
 err_buf = io.StringIO()
 with contextlib.redirect_stderr(err_buf):
@@ -329,6 +344,25 @@ with contextlib.redirect_stderr(err_buf):
 check("source-unavail-uses-last-good-stranger", lg_stranger, False)
 check("source-unavail-uses-last-good-admitted", lg_admitted, True)
 check("source-unavail-uses-last-good-warns", "last-good cache" in err_buf.getvalue(), True)
+
+# Last-good cache with mismatched ceilingSha256 is ignored with a warning
+# (falls back to degraded artifact -> fail-closed True).
+last_good_file.write_text(
+    json.dumps(wrap_last_good(make_scope(ceilingSha256="c" * 64))), encoding="utf-8"
+)
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    lg_mismatch = d("acme", "allow", "stranger")
+check("source-unavail-mismatched-ceiling-ignores-cache", lg_mismatch, True)
+check("source-unavail-mismatched-ceiling-warns", "ceilingSha256" in err_buf.getvalue(), True)
+
+# Corrupt last-good cache warns loudly instead of failing silently.
+last_good_file.write_text("{corrupt", encoding="utf-8")
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    lg_corrupt = d("acme", "allow", "stranger")
+check("source-unavail-corrupt-cache-fail-closed", lg_corrupt, True)
+check("source-unavail-corrupt-cache-warns", "unusable" in err_buf.getvalue(), True)
 
 # --- Fail-loud when lgtm-mono IS expected but artifact is missing/broken --
 missing_mono_dir = tmp / "expected-mono"
@@ -341,6 +375,19 @@ except mod.LgtmScopeError:
     raised_missing = True
 check("fail-loud-when-expected-but-missing", raised_missing, True)
 
+# Expected solely because LGTM_MONO_SERVICE_DIR exists (parent of scope absent)
+svc_dir = tmp / "svc-only"
+svc_dir.mkdir()
+mod.LGTM_EFFECTIVE_SCOPE_PATH = tmp / "no-mono-dir" / "effective-review-scope.json"
+mod.LGTM_MONO_SERVICE_DIR = svc_dir
+raised_svc_only = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_svc_only = True
+check("fail-loud-when-service-dir-only", raised_svc_only, True)
+mod.LGTM_MONO_SERVICE_DIR = tmp / "no-service-dir"
+
 bad_json = tmp / "bad.json"
 bad_json.write_text("{not valid json", encoding="utf-8")
 mod.LGTM_EFFECTIVE_SCOPE_PATH = bad_json
@@ -350,6 +397,16 @@ try:
 except mod.LgtmScopeError:
     raised_bad_json = True
 check("fail-loud-on-malformed-json", raised_bad_json, True)
+
+bad_utf8 = tmp / "bad-utf8.json"
+bad_utf8.write_bytes(b"\xff\xfe\xfd")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = bad_utf8
+raised_bad_utf8 = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_bad_utf8 = True
+check("fail-loud-on-invalid-utf8", raised_bad_utf8, True)
 
 bad_ver = tmp / "v2.json"
 bad_ver.write_text(json.dumps(make_scope(version=2)), encoding="utf-8")
@@ -413,8 +470,8 @@ done <<<"$out"
 
 # Vacuity guard: ensure the driver actually produced all assertions.
 count=$(grep -c '=' <<<"$out" || true)
-if [ "$count" -lt 70 ]; then
-  echo "FAIL: expected >=70 assertions, got $count (driver did not run?)" >&2
+if [ "$count" -lt 78 ]; then
+  echo "FAIL: expected >=78 assertions, got $count (driver did not run?)" >&2
   fail=1
 fi
 
