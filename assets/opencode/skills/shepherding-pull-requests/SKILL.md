@@ -141,7 +141,7 @@ number there. One evaluation, no sleeping (the default). Exit codes:
 | 4 | Idle, CI still running | Step 7. Do not wait for it |
 
 It also reports whether lgtm must approve the PR (`lgtm-bound`). Trust its
-`auto` value over your reading of `lgtm.yml`:
+`auto` value over your reading of the config:
 [reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
 
 ### 7. Is anyone on the hook? Then end the turn

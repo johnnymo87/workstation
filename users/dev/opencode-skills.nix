@@ -55,10 +55,11 @@ let
     "searching-reading-archive"
     "searching-sessions"
     # Cross, not work-only: PR shepherding applies to personal repos and this
-    # one too, and the skill already anticipates devbox (it tells you to treat a
-    # PR as not lgtm-bound when ~/projects/lgtm/lgtm.yml is absent). The
-    # work-only classification was stale, and it left devbox as the one host
-    # where agents invented their own PR-monitoring behavior per session.
+    # one too, and the skill already anticipates devbox/macOS (monitor-pr.py
+    # treats a PR as not lgtm-bound when lgtm-mono is not installed on the
+    # host). The work-only classification was stale, and it left devbox as the
+    # one host where agents invented their own PR-monitoring behavior per
+    # session.
     "shepherding-pull-requests"
     "swarm-messaging"
     "swarm-shaped-work"

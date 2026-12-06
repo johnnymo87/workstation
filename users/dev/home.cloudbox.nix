@@ -663,14 +663,14 @@ lib.mkIf isCloudbox {
     fi
   '';
 
-  # Materialize lgtm reviewer PATs from sops to the runtime location the
-  # `lgtm-gh` wrapper (lgtm repo, launched by pkgs/lgtm-gh) reads. The wrapper does
-  # `cat ~/.config/lgtm/tokens/<login>.pat`, so decrypt the per-login sops
-  # secrets (system-decrypted to /run/secrets) into that dir as real files
-  # owned by dev, chmod 600, with the parent dir chmod 700 — exactly the
-  # layout the multi-reviewer design specifies. Mirrors deployDoltCreds; skips
-  # gracefully (no failure) when a secret hasn't been rendered yet (e.g. a
-  # home-manager switch before nixos-rebuild). See lgtm:
+  # Materialize lgtm reviewer PATs from sops to the runtime location
+  # `~/.config/lgtm/tokens/<login>.pat` (mounted into lgtm-mono and read by
+  # lgtm-shepherd). Decrypt the per-login sops secrets (system-decrypted to
+  # /run/secrets) into that dir as real files owned by dev, chmod 600, with
+  # the parent dir chmod 700 — exactly the layout the multi-reviewer design
+  # specifies. Mirrors deployDoltCreds; skips gracefully (no failure) when a
+  # secret hasn't been rendered yet (e.g. a home-manager switch before
+  # nixos-rebuild). See lgtm:
   # docs/plans/2026-04-30-multi-reviewer-identity-design.md.
   home.activation.deployLgtmTokens = lib.hm.dag.entryAfter [ "writeBoundary" "linkGeneration" ] ''
     set -euo pipefail

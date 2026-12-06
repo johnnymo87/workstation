@@ -35,8 +35,9 @@ Exit codes:
 Do not wrap this script in a loop of your own; see SKILL.md.
 """
 import argparse
-import collections
+from datetime import datetime, timezone
 import json
+import os
 import re
 import subprocess
 import sys
@@ -75,10 +76,21 @@ MIN_INTERVAL_SEC = 10
 # explicitly via endCursor to avoid silently dropping threads on PRs with >100.
 PAGE_SIZE = 100
 
-# Path the lgtm daemon's config lives at on machines that run lgtm. Absent on
-# devbox/personal hosts; absence means "not lgtm-bound" (consistent with
-# SKILL.md "Once, before the loop: determine if this PR is lgtm-bound").
-LGTM_CONFIG_PATH = Path.home() / "projects" / "lgtm" / "lgtm.yml"
+# Path where lgtm-mono writes its per-cycle effective review scope (schema v1,
+# mono#6379, consumer contract in eng-agent-platform-0q1b.77). Overridable via
+# LGTM_MONO_EFFECTIVE_SCOPE_FILE (matching shepherd/src/reviewSource.ts).
+# Absent on devbox/macOS where lgtm-mono does not run; when lgtm-mono IS
+# installed on this host (~/.local/state/lgtm/mono or
+# ~/.local/state/lgtm-mono-service exists, or the env override is set), a
+# missing or unreadable artifact fails loud instead of silently answering
+# "not bound".
+LGTM_EFFECTIVE_SCOPE_PATH = (
+    Path.home() / ".local" / "state" / "lgtm" / "mono" / "effective-review-scope.json"
+)
+LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH = (
+    Path.home() / ".local" / "state" / "lgtm" / "shepherd" / "effective-review-scope-last-good.json"
+)
+LGTM_MONO_SERVICE_DIR = Path.home() / ".local" / "state" / "lgtm-mono-service"
 
 # Exit codes -- documented so callers (and SKILL.md) can branch on them.
 EXIT_ALL_MET = 0
@@ -285,379 +297,354 @@ def fetch_review_threads(owner, repo, pr_num):
     return threads
 
 
-AUTHOR_LIST_KEYS = ("authors", "reviewers", "onRequestAuthors")
-
-# What one read of lgtm.yml tells us about one repo. A namedtuple rather than a
-# widening tuple: `on_request_authors` and `reviewer_pool` are answers to a
-# different question than `allowed_authors` (see detect_lgtm_bound), and
-# positional unpacking of five values is how they get silently transposed.
-LgtmScope = collections.namedtuple(
-    "LgtmScope",
-    "repo_listed allowed_authors repo_all_authors on_request_authors reviewer_pool",
-)
-
-# Mirrors isBotAuthor in lgtm/src/bots.ts. Login-shaped only, exactly as there:
-# it is what `allAuthors: true` uses to admit humans and exclude bots.
+# Mirrors isBotAuthor / canonicalLogin in eng-agent-platform/shepherd/src/bots.ts.
 _BOT_LOGIN_RE = re.compile(r"(\[bot\]$)|(^(dependabot|renovate|snyk-bot)$)", re.I)
+_VALID_SWEEP_MODES = frozenset({"none", "allowlist", "allHumans", "all"})
+_VALID_STATES = frozenset({"active", "paused"})
+_VALID_APPROVE = frozenset({"allowed", "comment-only"})
+_FAIL_CLOSED_PAUSE_CAUSES = frozenset({"team-file-invalid", "source-unavailable"})
+
+
+class LgtmScopeError(Exception):
+    """Raised when lgtm-mono is expected on this host, but its effective review
+    scope artifact is missing, unreadable, malformed, or an unsupported schema
+    version. Callers must fail loud instead of silently answering "not bound"."""
+
+
+def _canonical_login(login):
+    """Canonicalize GitHub App logins (`app/<slug>` -> `<slug>[bot]`),
+    matching canonicalLogin in eng-agent-platform/shepherd/src/bots.ts."""
+    if not login:
+        return login
+    if login.startswith("app/"):
+        stem = re.sub(r"\[bot\]$", "", login[len("app/"):], flags=re.I)
+        return f"{stem}[bot]"
+    return login
 
 
 def _is_bot_login(login):
-    return bool(_BOT_LOGIN_RE.search(login or ""))
+    return bool(_BOT_LOGIN_RE.search(_canonical_login(login) or ""))
 
 
-def _split_flow(body):
-    """Split a flow collection body on top-level commas, ignoring commas nested
-    inside `[]`/`{}`."""
-    parts, depth, cur = [], 0, ""
-    for ch in body:
-        if ch in "[{":
-            depth += 1
-        elif ch in "]}":
-            depth -= 1
-        if ch == "," and depth == 0:
-            parts.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    parts.append(cur)
-    return [p.strip() for p in parts if p.strip()]
+def _parse_iso_timestamp(value, field_name, label):
+    if not isinstance(value, str) or not value:
+        raise LgtmScopeError(f"{label}: missing valid ISO timestamp '{field_name}'")
+    iso = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError as e:
+        raise LgtmScopeError(
+            f"{label}: invalid ISO timestamp '{field_name}' ({value!r}): {e}"
+        ) from e
+    if dt.tzinfo is None:
+        raise LgtmScopeError(
+            f"{label}: timestamp '{field_name}' ({value!r}) must include timezone"
+        )
+    return dt.astimezone(timezone.utc)
 
 
-def _flow_list(value):
-    """Parse a YAML flow sequence (`[a, b]`) into a list of scalars. Returns []
-    for anything that is not a complete flow sequence, including `{}`, plain
-    scalars, and a sequence continued on the next line (`[a,`) -- which this
-    line-based reader cannot see the rest of, and must not half-read.
-
-    lgtm.yml already writes flow style for `ownerReviewers`, so an author list
-    can plausibly be written that way too; reading only block style would drop
-    those logins silently."""
-    if not value or not value.startswith("[") or not value.endswith("]"):
-        return []
-    return [item.strip("'\"") for item in _split_flow(value[1:-1])]
+def _validate_str_list(value, field_name, label):
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise LgtmScopeError(f"{label}: '{field_name}' must be a list of strings")
+    return value
 
 
-def _inline_map(value):
-    """Parse a YAML flow mapping (`{allAuthors: true}`) into {key: value}.
-    Returns {} for anything else, including `{}` itself.
+def _validate_effective_scope(doc, label):
+    """Validate schema v1 of lgtm-mono's effective-review-scope.json
+    (mono#6379, consumer contract eng-agent-platform-0q1b.77)."""
+    if not isinstance(doc, dict):
+        raise LgtmScopeError(f"{label}: top-level JSON value must be an object")
+    version = doc.get("version")
+    if type(version) is not int or version != 1:
+        raise LgtmScopeError(
+            f"{label}: unsupported effective-review-scope version {version!r} (expected 1)"
+        )
+    _parse_iso_timestamp(doc.get("generatedAt"), "generatedAt", label)
+    stale_after_dt = _parse_iso_timestamp(doc.get("staleAfter"), "staleAfter", label)
+    if not isinstance(doc.get("teamConfigSourceOk"), bool):
+        raise LgtmScopeError(f"{label}: 'teamConfigSourceOk' must be a boolean")
+    reviewers = _validate_str_list(doc.get("reviewers"), "reviewers", label)
+    on_request_authors = _validate_str_list(
+        doc.get("onRequestAuthors"), "onRequestAuthors", label
+    )
+    raw_repos = doc.get("repos")
+    if not isinstance(raw_repos, dict):
+        raise LgtmScopeError(f"{label}: 'repos' must be an object")
 
-    This exists because the `{}` shape that motivated this whole fix is the
-    empty case of a form that can carry settings. A parser that reads `{}` but
-    silently drops `{allAuthors: true}` has fixed one instance of the bug and
-    left the next one armed."""
-    if not value or not value.startswith("{") or not value.endswith("}"):
-        return {}
-    out = {}
-    for part in _split_flow(value[1:-1]):
-        key, sep, val = part.partition(":")
-        if sep:
-            out[key.strip().strip("'\"")] = val.strip()
-    return out
+    repos_lower = {}
+    for repo_key, policy in raw_repos.items():
+        if not isinstance(repo_key, str) or not isinstance(policy, dict):
+            raise LgtmScopeError(f"{label}: invalid repo entry {repo_key!r}")
+        state = policy.get("state")
+        if state not in _VALID_STATES:
+            raise LgtmScopeError(
+                f"{label}: repo {repo_key!r} has invalid state {state!r}"
+            )
+        approve = policy.get("approve")
+        if approve not in _VALID_APPROVE:
+            raise LgtmScopeError(
+                f"{label}: repo {repo_key!r} has invalid approve {approve!r}"
+            )
+        if not isinstance(policy.get("onRequestOnly"), bool):
+            raise LgtmScopeError(
+                f"{label}: repo {repo_key!r} 'onRequestOnly' must be a boolean"
+            )
+        exclude_authors = _validate_str_list(
+            policy.get("excludeAuthors"), f"repos[{repo_key}].excludeAuthors", label
+        )
+        sweep = policy.get("sweep")
+        if not isinstance(sweep, dict):
+            raise LgtmScopeError(f"{label}: repo {repo_key!r} 'sweep' must be an object")
+        mode = sweep.get("mode")
+        if mode not in _VALID_SWEEP_MODES:
+            raise LgtmScopeError(
+                f"{label}: repo {repo_key!r} has invalid sweep.mode {mode!r}"
+            )
+        admits = _validate_str_list(
+            sweep.get("admits"), f"repos[{repo_key}].sweep.admits", label
+        )
+        repos_lower[repo_key.lower()] = {
+            "state": state,
+            "pauseCause": policy.get("pauseCause"),
+            "approve": approve,
+            "onRequestOnly": policy["onRequestOnly"],
+            "excludeAuthors": {a.lower() for a in exclude_authors},
+            "sweep_mode": mode,
+            "sweep_admits": {a.lower() for a in admits},
+        }
+
+    return {
+        "generated_at": doc["generatedAt"],
+        "stale_after": doc["staleAfter"],
+        "stale_after_dt": stale_after_dt,
+        "ceiling_sha256": doc.get("ceilingSha256") if isinstance(doc.get("ceilingSha256"), str) else None,
+        "team_config_source_ok": doc["teamConfigSourceOk"],
+        "team_config_source_error": doc.get("teamConfigSourceError"),
+        "reviewers": set(reviewers),
+        "reviewers_lower": {r.lower() for r in reviewers},
+        "on_request_authors_lower": {a.lower() for a in on_request_authors},
+        "repos": repos_lower,
+    }
 
 
-def _parse_lgtm_config(owner, repo):
-    """Minimal indentation-based reader for the three things lgtm-boundness
-    needs from lgtm.yml: whether owner/repo is listed under `repos:`, the set
-    of logins allowed to AUTHOR a dispatched PR for it, and whether that repo
-    sets `allAuthors: true`.
+def _resolve_scope_path():
+    env_override = os.environ.get("LGTM_MONO_EFFECTIVE_SCOPE_FILE", "").strip()
+    if env_override:
+        return Path(env_override), True
+    return LGTM_EFFECTIVE_SCOPE_PATH, False
 
-    Deliberately stdlib-only and line-based, matching the rest of this file's
-    no-yq/no-PyYAML posture -- the interpreter this script runs under has no
-    PyYAML, and home-manager deploys the file as-is rather than as a packaged
-    derivation that could carry a dependency. Structure it understands:
 
-        authors:                 # col 0  -> global author allowlist
-          - login                # col 2
-        onRequestAuthors:        # col 0  -> reviewed only when the daemon's
-          - login                #          reviewer is explicitly requested
-        repos:                   # col 0
-          owner/repo:            # col 2
-            authors:             # col 4  -> repo-scoped author allowlist
-              - login            # col 6
-            allAuthors: true     # col 4  -> admit every HUMAN author, this repo only
-          owner/repo: {}         # col 2  -> listed with no settings
+def _resolve_service_dir():
+    env_override = os.environ.get("LGTM_MONO_SERVICE_DIR", "").strip()
+    if env_override:
+        return Path(env_override)
+    return LGTM_MONO_SERVICE_DIR
 
-    THE INLINE FORMS ARE NOT DECORATION. `owner/repo: {}` is how two live repos
-    are configured,
-    and a key pattern that required the line to end after the colon classified
-    them as *not listed at all*. `detect_lgtm_bound` then returned False, the
-    loop dropped the lgtm APPROVAL from its exit conditions, and the session
-    declared a PR landable that lgtm was still going to review -- the wrong
-    verdict, arrived at silently, on the half of the config nobody had tested.
-    (On the cost model in detect_lgtm_bound's docstring this is the *cheaper*
-    of the two mistakes -- an early exit the user can correct, rather than a
-    wait for an approval that cannot arrive. Cheaper is not correct.)
 
-    That is why this reader now treats "key with an inline value" and "key with
-    children below it" as the same thing: a key that is present.
+def _lgtm_mono_expected(scope_path, env_override):
+    """Whether this host is expected to have a live lgtm-mono scope artifact.
 
-    `onRequestAuthors` is kept OUT of `allowed_authors` and returned separately:
-    lgtm admits those logins only in its two review-requested lanes, so they are
-    a conditional admission, not a member of the union (see detect_lgtm_bound).
+    On devbox and macOS, neither ~/.local/state/lgtm/mono nor
+    ~/.local/state/lgtm-mono-service exists (and LGTM_MONO_EFFECTIVE_SCOPE_FILE
+    is unset), so absence of effective-review-scope.json means "no lgtm-mono
+    on this host -> not lgtm-bound".
 
-    Returns an LgtmScope. `allowed_authors is None` means no author filtering is
-    configured at all.
+    On cloudbox (where lgtm-mono runs), those directories exist -- so a missing
+    or broken effective-review-scope.json fails loud instead of silently
+    answering "not bound".
     """
-    repo_listed = False
-    allowed = set()
-    on_request = set()
-    reviewer_pool = set()
-    global_authors = set()  # only `authors:`; needed for the back-compat rule below
-    per_repo_any = False
-    any_all_authors = False  # any repo at all, for the back-compat rule
-    repo_all_authors = False  # the repo we were asked about
-
-    section = None          # current col-0 key
-    in_repos = False
-    cur_repo = None         # current "owner/repo" under repos:
-    repo_sub = None         # current col-4 key inside a repo block
-
-    # A block sequence entry, with an optional trailing comment. YAML ends a
-    # plain scalar at ` #`, so `- login  # note` is the login `login` -- but
-    # `- foo#bar` is the whole token, because a `#` not preceded by whitespace
-    # starts no comment. Requiring the item to be the last thing on the line
-    # (the old `(\S+)\s*$`) dropped the login entirely, and a dropped login is
-    # a `lgtm-bound: False` on a PR lgtm reviews. The `authors:` block is
-    # exactly where a `- foo  # temporary` gets written.
-    #
-    # Quoted scalars are matched as a whole rather than left to `\S+`, and the
-    # plain form is forbidden from starting with a quote. Otherwise
-    # `- "word # rest"` would capture `"word`, treat ` # rest"` as a comment,
-    # and admit the login `word` -- inventing an author out of a config line
-    # that names nobody. That is the expensive direction: an invented author
-    # who matches the PR's makes the loop wait for an approval that cannot
-    # arrive, where merely dropping the line only ends the wait early.
-    item_re = re.compile(
-        r"""^(\s*)-[ \t]+(?:'([^']*)'|"([^"]*)"|([^\s'"]\S*))(?:[ \t]+\#.*)?[ \t]*$""")
-    # A mapping key, with or without an inline value. The `(?![#-])` keeps list
-    # items out: `- foo: bar` is a sequence entry, not a key at this indent.
-    key_re = re.compile(r"^(\s*)(?![#-])([^\s#][^:]*?):(?:[ \t]+(\S.*?))?[ \t]*$")
-    comment_re = re.compile(r"\s+#.*$")
-    target = f"{owner}/{repo}"
-
-    def add_global(section_key, login):
-        """File one entry from a top-level author list. `reviewers` joins the
-        allowlist because lgtm treats its reviewer pool as implicitly-trusted
-        AUTHORS -- see filterByAuthors in lgtm/src/discover.ts:
-        `new Set([...authors, ...reviewers])` -- and is ALSO remembered as the
-        pool, which is what an on-request admission is keyed on."""
-        if section_key == "onRequestAuthors":
-            on_request.add(login)
-            return
-        allowed.add(login)
-        if section_key == "authors":
-            global_authors.add(login)
-        elif section_key == "reviewers":
-            reviewer_pool.add(login)
-
-    def repo_setting(key, value, repo_name):
-        """Apply one repo-scoped setting, from either the block form
-        (`allAuthors: true` at col 4) or the inline form
-        (`owner/repo: {allAuthors: true}`). Returns nothing; updates the
-        closed-over accumulators."""
-        nonlocal per_repo_any, any_all_authors, repo_all_authors
-        if key == "authors":
-            for login in _flow_list(value):
-                per_repo_any = True
-                if repo_name == target:
-                    allowed.add(login)
-        # js-yaml's core schema accepts True/TRUE as booleans, so an exact
-        # "true" compare would silently drop a spelling lgtm honours.
-        elif key == "allAuthors" and (value or "").lower() == "true":
-            any_all_authors = True
-            if repo_name == target:
-                repo_all_authors = True
-
-    with open(LGTM_CONFIG_PATH) as f:
-        for raw in f:
-            # \r too: a CRLF file would otherwise leave "true\r" as a value and
-            # strand the trailing-whitespace anchor in key_re.
-            line = raw.rstrip("\r\n")
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-
-            m = key_re.match(line)
-            if m:
-                indent, key = len(m.group(1)), m.group(2).strip()
-                value = m.group(3)
-                if value is not None and not value.startswith(("'", '"')):
-                    value = comment_re.sub("", value).strip()
-                if indent == 0:
-                    section, in_repos, cur_repo, repo_sub = key, key == "repos", None, None
-                    if section in AUTHOR_LIST_KEYS:
-                        for login in _flow_list(value):
-                            add_global(section, login)
-                elif in_repos and indent == 2:
-                    # Present at this indent == listed, whatever the value. `{}`,
-                    # `null`, and "children on the following lines" are all the
-                    # same fact for our purposes -- and for lgtm's, which pushes
-                    # a scope entry per key of `repos` (lgtm/src/config.ts:121).
-                    cur_repo, repo_sub = key, None
-                    if key == target:
-                        repo_listed = True
-                    for sub_key, sub_value in _inline_map(value).items():
-                        repo_setting(sub_key, sub_value, key)
-                elif in_repos and indent == 4:
-                    repo_sub = key
-                    repo_setting(key, value, cur_repo)
-                continue
-
-            m = item_re.match(line)
-            if not m:
-                continue
-            # Exactly one of the three scalar alternatives matched; quotes are
-            # consumed by the pattern rather than stripped afterwards, so
-            # `- login"` stays `login"` (which is what YAML says it is, and
-            # which no GitHub login can be) instead of becoming `login`.
-            indent = len(m.group(1))
-            value = m.group(2) if m.group(2) is not None else (
-                m.group(3) if m.group(3) is not None else m.group(4))
-
-            # Global lists; add_global decides which bucket each one lands in.
-            if not in_repos and indent == 2 and section in AUTHOR_LIST_KEYS:
-                add_global(section, value)
-            # Repo-scoped authors. Track presence for the back-compat rule, but only
-            # admit the ones belonging to the repo we are asked about.
-            elif in_repos and indent == 6 and repo_sub == "authors":
-                per_repo_any = True
-                if cur_repo == target:
-                    allowed.add(value)
-
-    # Back-compat, mirroring filterByAuthors: with NO author config at all
-    # (`authors` empty AND every per-repo list empty AND no repo setting
-    # allAuthors) there is no author filtering and every PR passes.
-    if not global_authors and not per_repo_any and not any_all_authors:
-        # repo_all_authors is necessarily False here (it implies any_all_authors);
-        # returned for shape, not because it can carry information.
-        return LgtmScope(repo_listed, None, repo_all_authors, on_request, reviewer_pool)
-
-    return LgtmScope(repo_listed, allowed, repo_all_authors, on_request, reviewer_pool)
+    return bool(
+        env_override
+        or scope_path.exists()
+        or scope_path.parent.is_dir()
+        or _resolve_service_dir().is_dir()
+    )
 
 
-def detect_lgtm_bound(owner, repo, author_login=None, pool_engaged=False):
-    """Whether the lgtm daemon will actually dispatch a review for THIS PR.
+def _read_scope_file(path):
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise LgtmScopeError(f"could not read effective review scope at {path}: {e}") from e
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise LgtmScopeError(f"malformed JSON in effective review scope {path}: {e}") from e
+    return _validate_effective_scope(doc, str(path))
 
-    Two conditions, and the second one is the whole point of this function
-    having grown past a grep:
 
-      1. owner/repo is listed under `repos:` in ~/projects/lgtm/lgtm.yml, and
-      2. the PR's AUTHOR appears in the effective allowlist, which is
-         `authors: U reviewers: U repos[R].authors:`. `reviewers:` IS in that
-         union -- see `filterByAuthors` in lgtm/src/discover.ts:
-         `new Set([...authors, ...reviewers])`.
+def _read_effective_last_good_cache(path):
+    """Read shepherd's EffectiveLastGoodCache wrapper
+    (`{version: 1, savedAt, deployedSha12, artifact}` from reviewSource.ts)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise LgtmScopeError(f"could not read last-good scope cache at {path}: {e}") from e
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise LgtmScopeError(f"malformed JSON in last-good scope cache {path}: {e}") from e
+    if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc.get("version") != 1:
+        raise LgtmScopeError(
+            f"{path}: unsupported last-good cache version {doc.get('version') if isinstance(doc, dict) else type(doc).__name__!r}"
+        )
+    artifact = doc.get("artifact")
+    if not isinstance(artifact, dict):
+        raise LgtmScopeError(f"{path}: missing 'artifact' object in last-good cache")
+    return _validate_effective_scope(artifact, f"{path}#artifact")
 
-    `onRequestAuthors:` is NOT in that union unconditionally. Those logins are
-    admitted only when a pool reviewer is engaged on the PR -- pass
-    `pool_engaged=pool_reviewer_engaged(pr, lgtm_reviewer_pool(owner, repo))`.
-    Treating them as unconditional members is the unbounded mistake: lgtm's
-    proactive sweep will never dispatch for them, so the loop waits for an
-    approval that cannot arrive.
 
-    Returns False if the config is absent (devbox/personal hosts treat all PRs
-    as not lgtm-bound), and False if the author is unknown to the caller, which
-    fails toward the cheaper mistake -- see below.
+def _load_effective_scope(now=None):
+    """Load lgtm-mono's effective-review-scope.json (v1), returning
+    `(scope, warnings)`. Returns `(None, [])` only when lgtm-mono is not
+    installed on this host (devbox/macOS). Raises LgtmScopeError when lgtm-mono
+    is expected but the artifact is missing, unreadable, malformed, or
+    unsupported."""
+    scope_path, env_override = _resolve_scope_path()
+    if not _lgtm_mono_expected(scope_path, env_override):
+        return None, []
+    if not scope_path.is_file():
+        raise LgtmScopeError(
+            f"lgtm-mono effective review scope missing at {scope_path}; "
+            "check `lgtm-mono status` or pass --lgtm-bound yes|no"
+        )
 
-    WHY THE AUTHOR CHECK IS LOAD-BEARING AND NOT A REFINEMENT. This used to test
-    repo-presence alone, and SKILL.md justified the looseness by observing that
-    lgtm's `paths:` sub-filter might make us over-wait, which is "fine, the user
-    can short-circuit". That argument is true for `paths:` and FALSE here, and
-    the difference is bounded versus unbounded:
+    scope = _read_scope_file(scope_path)
+    warnings = []
+    now_dt = now if now is not None else datetime.now(timezone.utc)
+    if now_dt > scope["stale_after_dt"]:
+        warnings.append(
+            f"lgtm-mono effective-review-scope.json is stale "
+            f"(generatedAt {scope['generated_at']}, staleAfter {scope['stale_after']}); "
+            "lgtm-mono may be stopped or stuck -- using last recorded scope"
+        )
 
-      * paths over-waiting  -> the gate opens for some PRs; you wait too long.
-      * AUTHOR over-waiting -> the gate NEVER opens for this author. The loop
-        waits for an approval that cannot arrive, so it either polls forever or
-        the agent invents a reason to stop -- which is worse than either.
+    if not scope["team_config_source_ok"]:
+        err_detail = scope["team_config_source_error"] or "unknown error"
+        if LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH.is_file():
+            try:
+                last_good = _read_effective_last_good_cache(LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH)
+                cur_sha = scope.get("ceiling_sha256")
+                cached_sha = last_good.get("ceiling_sha256")
+                if not last_good["team_config_source_ok"]:
+                    warnings.append(
+                        f"shepherd last-good cache at {LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH} "
+                        "has teamConfigSourceOk=false; ignoring cache"
+                    )
+                elif cur_sha and cached_sha and cur_sha.lower() != cached_sha.lower():
+                    warnings.append(
+                        f"shepherd last-good cache at {LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH} "
+                        f"ceilingSha256 ({cached_sha[:12]}) != current ({cur_sha[:12]}); "
+                        "ignoring stale-deploy cache"
+                    )
+                else:
+                    warnings.append(
+                        f"effective-review-scope.json reports teamConfigSourceOk=false "
+                        f"({err_detail}); using shepherd last-good cache at "
+                        f"{LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH}"
+                    )
+                    return last_good, warnings
+            except LgtmScopeError as e:
+                warnings.append(
+                    f"shepherd last-good cache unusable ({e}); falling back to degraded artifact"
+                )
+        warnings.append(
+            f"effective-review-scope.json reports teamConfigSourceOk=false "
+            f"({err_detail}); failing closed on in-ceiling repos"
+        )
 
-    DO NOT RE-DERIVE THIS ANSWER BY EYE FROM lgtm.yml. This reasoning is wrong
-    and recurs:
+    return scope, warnings
 
-        "my login appears only under `reviewers:`/`ownerReviewers:`, never in an
-         author list, and lgtm is my own daemon so it will not review my own PRs
-         -- therefore no approval can arrive and polling is futile."
 
-    `reviewers` is unioned into the author allowlist one function call away in
-    discover.ts, and the daemon does review PRs authored by members of its own
-    reviewer pool -- measured at under four minutes from PR creation. Call this
-    function or read `filterByAuthors`; a config file tells you what is
-    configured, not what the program does with it.
+def _evaluate_scope(scope, owner, repo, author_login=None, pool_engaged=False):
+    """Evaluate lgtm-boundness against a validated v1 effective-review-scope
+    artifact.
 
-    What survives, and is why the author check exists at all: for an author in
-    NONE of those lists, repo-presence alone is genuinely wrong, and the failure
-    is unbounded rather than bounded.
-
-    Fails toward NOT-lgtm-bound when the author is unavailable: a false negative
-    costs an early exit the user can correct, a false positive costs an
-    unbounded wait nobody notices.
-
-    KNOWN REMAINING FALSE POSITIVES, so the next reader does not re-derive them.
-    All three make this return True on a PR lgtm cannot actually dispatch for,
-    and all three are about lanes rather than authors:
-
-      * A repo-scoped author whose repo carries a
-        deliberately unmatchable `paths` sentinel, so the proactive sweep can
-        never fire and only the request lanes remain (lgtm-68r).
-      * A per-repo author, on files outside `paths`: per-repo
-        authors get no path bypass (discover.ts:577), so that PR too is
-        reachable only by request.
-      * Staleness: tiers 1 and 2 drop PRs idle beyond MAX_PR_AGE_HOURS, which
-        is what SKILL.md's 20-hour re-request refresh exists to beat.
-
-    Closing these needs the `paths`/staleness state this function does not
-    fetch. They are listed, not fixed.
+    Mirrors `isLgtmBound` in eng-agent-platform/shepherd/src/shepherdFetch.ts
+    for the proactive sweep path (`pool_engaged=False`), so monitor-pr.py and
+    lgtm-shepherd cannot disagree. Extends it with `pool_engaged=True` for
+    PRs where a review request for lgtm's daemon login (or an existing review
+    from a pool member) activates the request-only lane (`onRequestAuthors`
+    and `onRequestOnly` repos).
     """
-    if not LGTM_CONFIG_PATH.is_file():
+    policy = scope["repos"].get(f"{owner}/{repo}".lower())
+    if not policy:
         return False
-    scope = _parse_lgtm_config(owner, repo)
-    if not scope.repo_listed:
+    # Mirrors shepherdFetch.ts: onRequestOnly repos are skipped in proactive
+    # tier-2 sweeps. Only consider them when a pool reviewer is engaged.
+    if policy["onRequestOnly"] and not pool_engaged:
         return False
-    if scope.allowed_authors is None:
-        return True          # no author filtering configured; every author passes
-    if not author_login:
+    if policy["state"] == "paused":
+        # Order is load-bearing (matches shepherdFetch.ts): checked BEFORE
+        # approve == "comment-only" and sweep.mode == "none" because lgtm-mono
+        # sets both on invalid/unreadable team files.
+        return policy.get("pauseCause") in _FAIL_CLOSED_PAUSE_CAUSES
+    # For in-ceiling repos, lgtm-gh blocks APPROVE under comment-only even for
+    # approveAnywhereAuthors (which only applies to out-of-ceiling repos).
+    if policy["approve"] == "comment-only":
         return False
-    if author_login in scope.allowed_authors:
-        return True
-    # `allAuthors: true` admits every remaining HUMAN author, in that one repo.
-    # Same ordering as filterByAuthors: the allowlist wins first, so a bot a
-    # repo deliberately names is still admitted above.
-    #
-    # This is checked BEFORE the on-request gate, and the order is load-bearing
-    # rather than stylistic: `allAuthors` lives inside `filterByAuthors`, so it
-    # admits in EVERY lane including the proactive sweep. An on-request author
-    # who also happens to write in an allAuthors repo is swept like anyone else
-    # and needs no request. Gating him would be a false negative on a PR lgtm
-    # really does review -- caught by a differential run against the real
-    # config, not by reading, because ratnikov is exactly that case.
-    if scope.repo_all_authors and not _is_bot_login(author_login):
-        return True
-    # `onRequestAuthors` are otherwise admitted ONLY in lgtm's two
-    # review-requested lanes (tier 0 re-review and tier 1 first-review, both
-    # keyed on `user-review-requested:`); the proactive tier-2 sweep passes
-    # `config.authors` without them (discover.ts:238). On a PR where nobody has
-    # requested a pool reviewer, no lane can fire, so calling it lgtm-bound
-    # makes the loop wait for an approval that cannot arrive.
-    # Bots never reach the author filter in those lanes -- `filterOutBots` runs
-    # first (discover.ts:115, :1762) -- so an engaged request cannot dispatch
-    # for one. Config-absurd today; one condition beats reasoning about it
-    # again later.
-    if author_login in scope.on_request_authors and not _is_bot_login(author_login):
-        return bool(pool_engaged)
+
+    canon = _canonical_login(author_login) if author_login else None
+    login_lower = canon.lower() if canon else None
+    if login_lower and login_lower in policy["excludeAuthors"]:
+        return False
+
+    mode = policy["sweep_mode"]
+    admits = policy["sweep_admits"]
+
+    if not policy["onRequestOnly"]:
+        if mode == "all":
+            return True if login_lower else (len(policy["excludeAuthors"]) == 0)
+        if mode == "allowlist":
+            if login_lower and login_lower in admits:
+                return True
+        elif mode == "allHumans":
+            if login_lower and (login_lower in admits or not _is_bot_login(canon)):
+                return True
+
+    # Request-only lanes (tier 0 / tier 1): non-bot authors only (`filterOutBots`
+    # runs before author admission).
+    if login_lower and not _is_bot_login(canon):
+        if policy["onRequestOnly"]:
+            if login_lower in (scope["reviewers_lower"] | scope["on_request_authors_lower"]):
+                return bool(pool_engaged)
+        elif login_lower in scope["on_request_authors_lower"]:
+            return bool(pool_engaged)
+
     return False
 
 
-def lgtm_reviewer_pool(owner, repo):
-    """The `reviewers:` pool from lgtm.yml, or an empty set when the config is
-    absent. Exposed so callers can compute `pool_engaged` without re-reading
-    the file or hardcoding logins."""
-    if not LGTM_CONFIG_PATH.is_file():
+def detect_lgtm_bound(owner, repo, author_login=None, pool_engaged=False, now=None):
+    """Whether lgtm-mono will actually dispatch an approving review for THIS PR.
+
+    Reads lgtm-mono's per-cycle `~/.local/state/lgtm/mono/effective-review-scope.json`
+    (the same source lgtm-shepherd consumes) and mirrors `isLgtmBound` in
+    `eng-agent-platform/shepherd/src/shepherdFetch.ts`.
+
+    Returns False on hosts without lgtm-mono (devbox/macOS). Raises
+    LgtmScopeError on hosts where lgtm-mono is expected but the artifact is
+    missing, unreadable, malformed, or an unsupported version.
+    """
+    scope, warnings = _load_effective_scope(now=now)
+    for w in warnings:
+        print(f"  WARNING: {w}", file=sys.stderr)
+    if scope is None:
+        return False
+    return _evaluate_scope(scope, owner, repo, author_login, pool_engaged=pool_engaged)
+
+
+def lgtm_reviewer_pool(owner=None, repo=None, now=None):
+    """The `reviewers` pool from effective-review-scope.json, or an empty set
+    on hosts without lgtm-mono."""
+    scope, _ = _load_effective_scope(now=now)
+    if scope is None:
         return set()
-    return _parse_lgtm_config(owner, repo).reviewer_pool
+    return set(scope["reviewers"])
 
 
 def resolve_daemon_login():
     """lgtm's own GitHub login, the identity its request-only lanes key on.
-    Mirrors `resolveDaemonLogin` in lgtm/src/discover.ts, including its
-    failure posture: None on any error, and the caller degrades rather than
-    guessing."""
+    Returns None on any error, and the caller degrades rather than guessing."""
     try:
         return run_cmd(["gh", "api", "user", "-q", ".login"]).strip() or None
     except (subprocess.CalledProcessError, OSError):
@@ -666,69 +653,59 @@ def resolve_daemon_login():
 
 def pool_reviewer_engaged(pr, reviewer_pool, daemon_login=None):
     """Whether lgtm's request-only lane can fire on this PR -- the trigger that
-    admits an `onRequestAuthors` login.
+    admits an `onRequestAuthors` login or an `onRequestOnly` repo.
 
-    TWO SIDES, AND THEY ARE NOT SYMMETRIC.
-
-    Requested side: lgtm keys both request lanes on its OWN login -- tier 1
-    searches `user-review-requested:@me`, and tier 0 re-admits an on-request
-    author only when `reviewer === daemonLogin`. So when `daemon_login` is
-    known, only a request for THAT login counts. Accepting any pool member
-    here would call a PR bound that no lane will ever pick up (request goes to
-    a pool member who is not the daemon), and waiting for an approval that
-    cannot arrive is the unbounded mistake this whole gate exists to prevent.
-
-    Reviewed side: pool-wide, always, and this is not laziness. lgtm dispatches
-    under a rotating pool identity, so the review that consumes the request
-    lands as whichever member `pickReviewer` chose -- not necessarily the
-    daemon's own login. Restricting this side to the daemon would flip a PR
-    from bound to not-bound at the exact moment its dispatch happened.
-
-    The reviewed side is also why both sides exist: a request is CONSUMED when
-    the review lands, disappearing from `reviewRequests` and appearing in
-    `latestReviews`.
-
-    When `daemon_login` is None (the `gh api user` lookup failed) the requested
-    side degrades to pool-wide. That degradation errs toward over-waiting, so
-    it is announced on stderr rather than made silently.
-
-    Team review requests (`{"name": ...}` with no `login`) are ignored: lgtm
-    searches `user-review-requested:`, which team requests do not satisfy.
+    Requested side: keyed on `daemon_login` when known, EXCEPT when the PR
+    author IS `daemon_login` (GitHub forbids requesting review from the PR's
+    own author, so lgtm-mono's `requestCountsForFirstReview` counts a request
+    to any pool member in that case). Degrades to pool-wide if `gh api user`
+    failed. Reviewed side: pool-wide, always, because lgtm dispatches under a
+    rotating pool identity. Team review requests (no `login`) are ignored.
+    Logins are compared case-insensitively.
     """
-    if not reviewer_pool:
+    pool_lower = {r.lower() for r in reviewer_pool if r}
+    if not pool_lower:
         return False
     requested = {
-        (r or {}).get("login") for r in (pr.get("reviewRequests") or [])
+        (r or {}).get("login", "").lower()
+        for r in (pr.get("reviewRequests") or [])
+        if (r or {}).get("login")
     }
     reviewed = {
-        ((r or {}).get("author") or {}).get("login")
+        ((r or {}).get("author") or {}).get("login", "").lower()
         for r in (pr.get("latestReviews") or [])
+        if ((r or {}).get("author") or {}).get("login")
     }
-    request_matches = ({daemon_login} & requested) if daemon_login \
-        else (reviewer_pool & requested)
-    return bool(request_matches or (reviewer_pool & reviewed))
+    author_lower = ((pr.get("author") or {}).get("login") or "").lower()
+    daemon_lower = daemon_login.lower() if daemon_login else None
+    if daemon_lower and author_lower != daemon_lower:
+        request_matches = {daemon_lower} & requested
+    else:
+        request_matches = pool_lower & requested
+    return bool(request_matches or (pool_lower & reviewed))
 
 
-def lgtm_bound_for_pr(owner, repo, pr):
+def lgtm_bound_for_pr(owner, repo, pr, now=None):
     """`detect_lgtm_bound` for a PR payload from `get_pr_info`, resolving the
-    on-request trigger for it. Exists so the wiring -- which fields are read,
-    when the daemon login is looked up -- is one testable function instead of
-    inline code in main() that only a live `gh` can exercise."""
+    on-request trigger only when it can actually change the verdict."""
+    scope, warnings = _load_effective_scope(now=now)
+    for w in warnings:
+        print(f"  WARNING: {w}", file=sys.stderr)
+    if scope is None:
+        return False
     author_login = (pr.get("author") or {}).get("login")
-    scope = _parse_lgtm_config(owner, repo) if LGTM_CONFIG_PATH.is_file() else None
-    pool_engaged = False
-    # The `gh api user` round-trip is only worth paying when the answer can
-    # change the verdict: the author is admitted by nothing except the
-    # on-request list.
-    if scope and author_login and author_login in scope.on_request_authors \
-            and author_login not in (scope.allowed_authors or set()):
+    if _evaluate_scope(scope, owner, repo, author_login, pool_engaged=False):
+        return True
+    # Only pay for `gh api user` when an engaged pool reviewer could flip the
+    # verdict from False to True (onRequestAuthors / onRequestOnly).
+    if _evaluate_scope(scope, owner, repo, author_login, pool_engaged=True):
         daemon_login = resolve_daemon_login()
         if daemon_login is None:
             print("  note: could not resolve lgtm's login (`gh api user`); "
                   "treating a request for any pool reviewer as the trigger, "
                   "which errs toward waiting", file=sys.stderr)
-        pool_engaged = pool_reviewer_engaged(pr, scope.reviewer_pool, daemon_login)
-    return detect_lgtm_bound(owner, repo, author_login, pool_engaged=pool_engaged)
+        return pool_reviewer_engaged(pr, scope["reviewers"], daemon_login)
+    return False
 
 
 # --- Review classification -------------------------------------------------
@@ -1027,7 +1004,7 @@ def main():
     parser.add_argument(
         "--lgtm-bound", choices=["auto", "yes", "no"], default="auto",
         help="Override lgtm-boundness detection. 'auto' (default) reads "
-             "~/projects/lgtm/lgtm.yml.",
+             "~/.local/state/lgtm/mono/effective-review-scope.json.",
     )
     parser.add_argument(
         "--loop", action="store_true",
@@ -1077,16 +1054,25 @@ def main():
     # confirms lgtm-bound: False" and treated its own input as corroboration.
     # A control that cannot disagree with you is not a control, so compute the
     # auto value regardless and SAY where the printed number came from.
+    scope_error = None
     try:
         detected = lgtm_bound_for_pr(owner, repo, pr)
-    except OSError:
+    except (OSError, LgtmScopeError) as e:
         detected = None
+        scope_error = str(e)
 
     if args.lgtm_bound == "yes":
         lgtm_bound, overridden = True, True
+        if scope_error:
+            print(f"  WARNING: {scope_error}", file=sys.stderr)
     elif args.lgtm_bound == "no":
         lgtm_bound, overridden = False, True
+        if scope_error:
+            print(f"  WARNING: {scope_error}", file=sys.stderr)
     else:
+        if scope_error:
+            print(f"Error: {scope_error}", file=sys.stderr)
+            sys.exit(EXIT_ERROR)
         lgtm_bound, overridden = detected, False
 
     print(f"Monitoring PR #{pr_num}: {pr['url']}")
@@ -1104,8 +1090,8 @@ def main():
               f"OVERRIDE --lgtm-bound {args.lgtm_bound})")
         print(f"  WARNING: auto-detection says {detected} for this author and you "
               f"passed {lgtm_bound}. This output is your own flag echoed back, NOT "
-              f"a confirmation. Re-read lgtm/src/discover.ts before trusting the "
-              f"override -- `reviewers:` is unioned into the author allowlist.",
+              f"a confirmation. Check ~/.local/state/lgtm/mono/effective-review-scope.json "
+              f"(and shepherd/src/shepherdFetch.ts) before trusting the override.",
               file=sys.stderr)
     budget = 0
     cap_spent = False

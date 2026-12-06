@@ -1,27 +1,9 @@
 #!/usr/bin/env bash
-# Guard: monitor-pr.py's lgtm.yml reader must agree with lgtm's own
-# `filterByAuthors` (lgtm/src/discover.ts) about which PRs are lgtm-bound.
-#
-# WHY THIS EXISTS
-#
-# `_parse_lgtm_config` is a hand-rolled, indentation-based YAML-ish reader
-# (stdlib-only on purpose -- the interpreter that runs this script has no
-# PyYAML, and the script is deployed as a bare file by home-manager, not as a
-# packaged derivation with dependencies). A hand-rolled reader silently
-# mis-classifies config shapes it was not written for, and every such miss is
-# a `lgtm-bound: False` on a PR that IS bound -- the unbounded-cost direction
-# the skill warns about, because the session then stops shepherding.
-#
-# The shape that broke it (found 2026-08-31): a repo written as an INLINE
-# EMPTY MAPPING, which is how two live repos are configured:
-#
-#     globex/ops-server: {}
-#
-# The key pattern required the line to END after the colon, so that repo was
-# never seen as listed at all. The same pattern also hid `allAuthors: true`.
-#
-# These assertions call the parser directly against fixture configs rather
-# than going through `gh`, so they are hermetic and fast.
+# Guard: monitor-pr.py's effective-review-scope.json (v1) reader and evaluator
+# must agree with lgtm-shepherd's `isLgtmBound` (shepherdFetch.ts), fail loud
+# when lgtm-mono is installed on the host but the artifact is missing/broken,
+# warn loudly when stale or teamConfigSourceOk=false, and treat hosts without
+# lgtm-mono (devbox/macOS) as not lgtm-bound.
 #
 # Run: bash users/dev/test-monitor-pr-lgtm-config.sh
 set -o errexit -o nounset -o pipefail
@@ -35,248 +17,234 @@ SCRIPT="assets/opencode/skills/shepherding-pull-requests/monitor-pr.py"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# A fixture that mirrors the SHAPES used by the real ~/projects/lgtm/lgtm.yml:
-# block-form repos, an inline empty mapping, a repo-scoped author list, an
-# inline nested mapping (`ownerReviewers`), `allAuthors: true`, and comments --
-# plus the inline variants of each, which are the shapes that broke.
-cat > "$tmp/lgtm.yml" <<'YAML'
-reviewers:
-  - johnnymo87
-  - reviewer-k
-
-authors:
-  - author-p
-  # a comment: with a colon in it
-  - author-e
-  - commented-author  # temporarily allowlisted, remove after PROJ-1234
-  - 'quoted-block-author'
-  - hash#in#login
-  - no-space-before-hash #comment
-  - "spaced # scalar"
-
-# Block style with an interleaved comment, matching how the real lgtm.yml
-# writes this list. The flow-style spelling is covered by the third fixture
-# below. (No TRAILING comments here: those are PR #435's subject, and a test
-# that depends on an unmerged branch reports the wrong thing on this one.)
-onRequestAuthors:
-  # Reviewed only when a review is requested; never proactively swept.
-  - author-r
-  - second-on-request-author
-
-repos:
-  acme/monorepo:
-    authors:
-      - author-c
-      - repo-commented-author  # same shape, one level deeper
-    paths:
-      - acme/platform-team
-    ownerReviewers:
-      # A sentinel login that is in NO author list: if ownerReviewers values
-      # ever leak into the author union, only a login like this can show it.
-      supplychain: [owner-reviewer-sentinel]
-      consumer-team: [johnnymo87]
-
-  acme/js-repo:
-    allAuthors: True
-
-  # Inline non-empty mapping: `{}` is the empty case of a form that can carry
-  # settings, so the reader must not read the empty one and drop this one.
-  acme/inline-settings: {allAuthors: true}
-  acme/inline-authors: {authors: [inline-only-author]}
-
-  globex/ops-server: {}
-  globex/frontends:
-    authors: [flow-style-author]
-  globex/chef-app: {}
-YAML
-
-# Driver: import monitor-pr.py by path, repoint LGTM_CONFIG_PATH at a fixture,
-# and print one `case=verdict` line per assertion.
 cat > "$tmp/drive.py" <<'PY'
+import contextlib
+from datetime import datetime, timezone
 import importlib.util
-import sys
+import io
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 spec = importlib.util.spec_from_file_location("monitor_pr", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-mod.LGTM_CONFIG_PATH = Path(sys.argv[2])
+
+tmp = Path(sys.argv[2])
+NOW = datetime(2026, 12, 6, 2, 0, 0, tzinfo=timezone.utc)
 
 def check(name, got, want):
     print(f"{name}={'PASS' if got == want else f'FAIL(got={got!r} want={want!r})'}")
 
-d = mod.detect_lgtm_bound
+def make_scope(**overrides):
+    base = {
+        "version": 1,
+        "generatedAt": "2026-12-06T01:30:00.000Z",
+        "staleAfter": "2026-12-06T02:45:00.000Z",
+        "ceilingSha256": "a" * 64,
+        "teamConfigCommit": "b" * 40,
+        "teamConfigSourceOk": True,
+        "reviewers": ["johnnymo87", "Krosantos", "jamesvec"],
+        "onRequestAuthors": ["author-r", "Krosantos"],
+        "ownedRepos": ["acme/allow", "acme/humans", "acme/kds"],
+        "requestOrgs": ["acme", "globex"],
+        "repos": {
+            "acme/allow": {
+                "state": "active",
+                "approve": "allowed",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": ["excluded-user"],
+                "sweep": {
+                    "mode": "allowlist",
+                    "admits": ["author-p", "johnnymo87", "jamesvec"],
+                },
+            },
+            "acme/humans": {
+                "state": "active",
+                "approve": "allowed",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": ["excluded-human"],
+                "sweep": {
+                    "mode": "allHumans",
+                    "admits": ["dependabot[bot]"],
+                },
+            },
+            "acme/all-open": {
+                "state": "active",
+                "approve": "allowed",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "all", "admits": []},
+            },
+            "acme/all-with-excl": {
+                "state": "active",
+                "approve": "allowed",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": ["blocked"],
+                "sweep": {"mode": "all", "admits": []},
+            },
+            "acme/kds": {
+                "state": "active",
+                "approve": "allowed",
+                "onRequestOnly": True,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": ["excluded-kds"],
+                "sweep": {"mode": "none", "admits": []},
+            },
+            "acme/comment-only": {
+                "state": "active",
+                "approve": "comment-only",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "allowlist", "admits": ["author-p"]},
+            },
+            "acme/paused-team": {
+                "state": "paused",
+                "pauseCause": "team",
+                "approve": "comment-only",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "none", "admits": []},
+            },
+            "acme/paused-missing": {
+                "state": "paused",
+                "pauseCause": "team-file-missing",
+                "approve": "comment-only",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "none", "admits": []},
+            },
+            "acme/paused-invalid": {
+                "state": "paused",
+                "pauseCause": "team-file-invalid",
+                "approve": "comment-only",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "none", "admits": []},
+            },
+            "acme/paused-source-unavail": {
+                "state": "paused",
+                "pauseCause": "source-unavailable",
+                "approve": "comment-only",
+                "onRequestOnly": False,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "none", "admits": []},
+            },
+            "acme/kds-source-unavail": {
+                "state": "paused",
+                "pauseCause": "source-unavailable",
+                "approve": "comment-only",
+                "onRequestOnly": True,
+                "paths": None,
+                "allAuthorsPaths": [],
+                "excludeAuthors": [],
+                "sweep": {"mode": "none", "admits": []},
+            },
+        },
+    }
+    base.update(overrides)
+    return base
 
-# --- The bug: inline empty mapping (`{}`) is still a listed repo. ----------
-check("inline-empty-repo-listed-author-global",
-      d("globex", "ops-server", "author-p"), True)
-check("inline-empty-repo-listed-author-reviewer",
-      d("globex", "chef-app", "johnnymo87"), True)
-check("inline-empty-repo-unknown-author",
-      d("globex", "ops-server", "nobody-at-all"), False)
+# Isolate from host paths and env override.
+os.environ.pop("LGTM_MONO_EFFECTIVE_SCOPE_FILE", None)
+os.environ.pop("LGTM_MONO_SERVICE_DIR", None)
+mono_dir = tmp / "mono"
+mono_dir.mkdir()
+scope_file = mono_dir / "effective-review-scope.json"
+scope_file.write_text(json.dumps(make_scope()), encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = scope_file
+mod.LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH = tmp / "shepherd" / "effective-review-scope-last-good.json"
+mod.LGTM_MONO_SERVICE_DIR = tmp / "no-service-dir"
 
-# --- No regression on the block form that already worked. -----------------
-check("block-repo-global-author", d("acme", "monorepo", "author-p"), True)
-check("block-repo-reviewer-is-author", d("acme", "monorepo", "reviewer-k"), True)
-check("block-repo-scoped-author", d("acme", "monorepo", "author-c"), True)
-check("block-repo-unknown-author", d("acme", "monorepo", "stranger"), False)
+d = lambda o, r, a=None, pool_engaged=False: mod.detect_lgtm_bound(
+    o, r, a, pool_engaged=pool_engaged, now=NOW
+)
 
-# --- A block list item keeps its login when the line carries a comment. ---
-# YAML ends a scalar at ` #`, so these are the logins `commented-author` and
-# `repo-commented-author`. A reader that requires the item to be the last
-# thing on the line drops them silently, and silently dropping a login is a
-# `lgtm-bound: False` on a PR lgtm reviews.
-check("block-item-trailing-comment",
-      d("acme", "monorepo", "commented-author"), True)
-check("block-item-trailing-comment-repo-scoped",
-      d("acme", "monorepo", "repo-commented-author"), True)
-check("block-item-trailing-comment-repo-scoped-does-not-leak",
-      d("globex", "chef-app", "repo-commented-author"), False)
-check("block-item-quoted", d("acme", "monorepo", "quoted-block-author"), True)
-# `#` NOT preceded by whitespace does not start a YAML comment, so the login
-# is the whole token -- truncating at the first `#` would invent a login.
-check("block-item-hash-without-space", d("acme", "monorepo", "hash#in#login"), True)
-check("block-item-hash-not-truncated", d("acme", "monorepo", "hash"), False)
-# The comment text itself must not become a login.
-check("block-item-comment-text-not-an-author",
-      d("acme", "monorepo", "temporarily"), False)
-# One space before `#` is enough to start a YAML comment; none is required
-# after it.
-check("block-item-no-space-after-hash",
-      d("acme", "monorepo", "no-space-before-hash"), True)
-# A quoted scalar containing ` # ` is ONE scalar, not a login plus a comment.
-# Capturing the prefix would invent the login `spaced` out of a line that
-# names nobody -- and an invented login that happens to match the PR author
-# makes the loop wait for an approval that cannot arrive.
-check("quoted-scalar-with-hash-not-split",
-      d("acme", "monorepo", "spaced"), False)
+# --- allowlist mode -------------------------------------------------------
+check("allowlist-admitted", d("acme", "allow", "author-p"), True)
+check("allowlist-case-insensitive-repo-and-login", d("ACME", "ALLOW", "Author-P"), True)
+check("allowlist-reviewer-admitted", d("acme", "allow", "johnnymo87"), True)
+check("allowlist-stranger-rejected", d("acme", "allow", "stranger"), False)
+check("allowlist-excluded-author", d("acme", "allow", "excluded-user"), False)
+check("allowlist-none-author", d("acme", "allow", None), False)
 
-# A repo-scoped author must NOT leak to another repo (the union is
-# global ∪ reviewers ∪ repos[R].authors -- R, not every R).
-check("repo-scoped-author-does-not-leak",
-      d("globex", "ops-server", "author-c"), False)
+# --- allHumans mode -------------------------------------------------------
+check("allhumans-stranger-human", d("acme", "humans", "stranger"), True)
+check("allhumans-excludes-bot-suffix", d("acme", "humans", "renovate[bot]"), False)
+check("allhumans-excludes-bare-bot", d("acme", "humans", "renovate"), False)
+check("allhumans-excludes-app-bot", d("acme", "humans", "app/renovate"), False)
+check("allhumans-explicitly-admitted-bot", d("acme", "humans", "dependabot[bot]"), True)
+check("allhumans-explicitly-admitted-app-bot", d("acme", "humans", "app/dependabot"), True)
+check("allhumans-excluded-human", d("acme", "humans", "excluded-human"), False)
+check("allhumans-on-request-author-swept-without-request", d("acme", "humans", "author-r"), True)
 
-# Unlisted repo is never bound, whatever the author.
-check("unlisted-repo", d("acme", "not-a-repo", "author-p"), False)
+# --- all mode -------------------------------------------------------------
+check("all-mode-any-author", d("acme", "all-open", "stranger"), True)
+check("all-mode-none-author-no-excl", d("acme", "all-open", None), True)
+check("all-mode-none-author-with-excl", d("acme", "all-with-excl", None), False)
+check("all-mode-excluded-author", d("acme", "all-with-excl", "blocked"), False)
 
-# Unknown author fails toward NOT-bound (documented in detect_lgtm_bound).
-check("no-author-login", d("acme", "monorepo", None), False)
+# --- comment-only & paused states (shepherdFetch.ts parity) ---------------
+check("comment-only-not-bound", d("acme", "comment-only", "author-p"), False)
+check("comment-only-not-bound-even-engaged", d("acme", "comment-only", "author-r", pool_engaged=True), False)
+check("paused-team-not-bound", d("acme", "paused-team", "author-p"), False)
+check("paused-missing-not-bound", d("acme", "paused-missing", "author-p"), False)
+check("paused-invalid-fail-closed", d("acme", "paused-invalid", "author-p"), True)
+check("paused-source-unavail-fail-closed", d("acme", "paused-source-unavail", "author-p"), True)
+check("onrequestonly-source-unavail-not-bound-unengaged", d("acme", "kds-source-unavail", "author-p"), False)
 
-# --- allAuthors: true admits any human author in that repo only. ----------
-check("all-authors-admits-stranger",
-      d("acme", "js-repo", "stranger"), True)
-check("all-authors-excludes-bot",
-      d("acme", "js-repo", "dependabot[bot]"), False)
-check("all-authors-does-not-leak",
-      d("acme", "monorepo", "stranger"), False)
+# --- onRequestOnly repos & onRequestAuthors -------------------------------
+check("onrequestonly-unengaged", d("acme", "kds", "johnnymo87", pool_engaged=False), False)
+check("onrequestonly-engaged-reviewer", d("acme", "kds", "johnnymo87", pool_engaged=True), True)
+check("onrequestonly-engaged-onrequest-author", d("acme", "kds", "author-r", pool_engaged=True), True)
+check("onrequestonly-engaged-stranger", d("acme", "kds", "stranger", pool_engaged=True), False)
+check("onrequestonly-engaged-excluded", d("acme", "kds", "excluded-kds", pool_engaged=True), False)
+check("onrequest-author-unengaged", d("acme", "allow", "author-r", pool_engaged=False), False)
+check("onrequest-author-engaged", d("acme", "allow", "author-r", pool_engaged=True), True)
+check("onrequest-pool-member-krosantos-unengaged", d("acme", "allow", "Krosantos", pool_engaged=False), False)
+check("onrequest-pool-member-krosantos-engaged", d("acme", "allow", "Krosantos", pool_engaged=True), True)
+check("stranger-not-admitted-by-engagement", d("acme", "allow", "stranger", pool_engaged=True), False)
 
-# --- Nested inline mappings must not be mistaken for repos or authors. ----
-# `supplychain: [owner-reviewer-sentinel]` under ownerReviewers sits at
-# repo-sub depth: it is neither a repo nor an author entry, and neither its
-# key nor its value may reach the author union.
-check("owner-reviewers-key-not-an-author",
-      d("acme", "monorepo", "supplychain"), False)
-check("owner-reviewers-value-not-an-author",
-      d("acme", "monorepo", "owner-reviewer-sentinel"), False)
+# --- unlisted / out-of-ceiling requestOrgs repos --------------------------
+check("unlisted-repo-not-bound", d("acme", "out-of-ceiling", "johnnymo87"), False)
+check("unlisted-repo-not-bound-even-engaged", d("acme", "out-of-ceiling", "johnnymo87", pool_engaged=True), False)
+check("personal-repo-not-bound", d("personal", "repo", "johnnymo87"), False)
 
-# --- Inline mappings that CARRY settings, not just `{}`. ------------------
-check("inline-map-all-authors",
-      d("acme", "inline-settings", "stranger"), True)
-check("inline-map-all-authors-excludes-bot",
-      d("acme", "inline-settings", "renovate"), False)
-check("inline-map-repo-authors",
-      d("acme", "inline-authors", "inline-only-author"), True)
-check("inline-map-repo-authors-do-not-leak",
-      d("acme", "monorepo", "inline-only-author"), False)
-check("inline-map-repo-authors-reject-stranger",
-      d("acme", "inline-authors", "stranger"), False)
-
-# --- Flow sequences as author lists, at both indents. --------------------
-# (These two logins are onRequestAuthors, so they need the request -- see the
-# on-request section below for why.)
-check("block-list-on-request-author",
-      d("acme", "monorepo", "author-r", pool_engaged=True), True)
-check("block-list-second-on-request-author",
-      d("acme", "monorepo", "second-on-request-author", pool_engaged=True), True)
-check("flow-list-repo-author",
-      d("globex", "frontends", "flow-style-author"), True)
-check("flow-list-repo-author-does-not-leak",
-      d("acme", "monorepo", "flow-style-author"), False)
-
-# --- onRequestAuthors bind only when a pool reviewer is engaged. ----------
-# lgtm admits these logins in the two review-REQUESTED lanes only (tier 0 and
-# tier 1, both keyed on `user-review-requested:`); the proactive tier-2 sweep
-# passes `config.authors` WITHOUT them (discover.ts:238). So on a PR nobody
-# requested a reviewer on, no dispatch can ever happen -- and reporting it
-# lgtm-bound makes the loop wait for an approval that cannot arrive, which is
-# the unbounded mistake, not the recoverable one.
-check("on-request-author-without-request",
-      d("acme", "monorepo", "author-r"), False)
-check("on-request-author-with-request",
-      d("acme", "monorepo", "author-r", pool_engaged=True), True)
-# An ordinary allowlisted author needs no request: the proactive sweep covers
-# them. Gating everyone on a request would be the opposite error.
-check("global-author-needs-no-request",
-      d("acme", "monorepo", "author-p", pool_engaged=False), True)
-check("reviewer-as-author-needs-no-request",
-      d("acme", "monorepo", "reviewer-k", pool_engaged=False), True)
-check("repo-scoped-author-needs-no-request",
-      d("acme", "monorepo", "author-c", pool_engaged=False), True)
-# A request does not admit an author who is in no list at all.
-check("request-does-not-admit-stranger",
-      d("acme", "monorepo", "stranger", pool_engaged=True), False)
-# allAuthors still admits humans in its repo without any request.
-check("all-authors-needs-no-request",
-      d("acme", "js-repo", "stranger", pool_engaged=False), True)
-# ...including an on-request author, who is swept there like anybody else:
-# `allAuthors` is inside filterByAuthors, so it admits in EVERY lane. Gating
-# him on a request would be a false negative on a PR lgtm really does review.
-check("all-authors-beats-on-request-gate",
-      d("acme", "js-repo", "author-r", pool_engaged=False), True)
-# But a bot is still excluded there, request or not.
-check("all-authors-still-excludes-bot-with-request",
-      d("acme", "js-repo", "renovate", pool_engaged=True), False)
-
-# --- Engagement is computed from the PR payload, not guessed. -------------
-# The pool is lgtm's `reviewers:` list; a request for one of them, or a review
-# already submitted by one, means the request-only lane can fire.
+# --- pool_reviewer_engaged & lgtm_bound_for_pr wiring ---------------------
 e = mod.pool_reviewer_engaged
 pool_pr = lambda requested, reviewed: {
     "reviewRequests": [{"login": r} for r in requested],
     "latestReviews": [{"author": {"login": r}} for r in reviewed],
 }
-check("engaged-nothing-requested", e(pool_pr([], []), {"johnnymo87"}), False)
-check("engaged-pool-requested", e(pool_pr(["johnnymo87"], []), {"johnnymo87"}), True)
-check("engaged-non-pool-requested",
-      e(pool_pr(["someone-else"], []), {"johnnymo87"}), False)
-# A pool member who already reviewed is proof the lane fired, even though the
-# request that triggered it has been consumed and is no longer listed.
-check("engaged-pool-already-reviewed",
-      e(pool_pr([], ["johnnymo87"]), {"johnnymo87"}), True)
-check("engaged-non-pool-reviewed",
-      e(pool_pr([], ["someone-else"]), {"johnnymo87"}), False)
-# Team review requests have no `login`; they must not crash or count.
-check("engaged-team-request-ignored",
-      e({"reviewRequests": [{"name": "some-team"}], "latestReviews": []},
-        {"johnnymo87"}), False)
-check("engaged-missing-fields", e({}, {"johnnymo87"}), False)
+check("engaged-nothing", e(pool_pr([], []), {"johnnymo87"}), False)
+check("engaged-case-insensitive-request", e(pool_pr(["Johnnymo87"], []), {"johnnymo87"}, "johnnymo87"), True)
+check("engaged-other-pool-requested-ignored", e(pool_pr(["Krosantos"], []), {"johnnymo87", "Krosantos"}, "johnnymo87"), False)
+check("engaged-other-pool-reviewed-counts", e(pool_pr([], ["krosantos"]), {"johnnymo87", "Krosantos"}, "johnnymo87"), True)
+check("engaged-team-request-ignored", e({"reviewRequests": [{"name": "team"}], "latestReviews": []}, {"johnnymo87"}), False)
+check("reviewer-pool-extracted", mod.lgtm_reviewer_pool(now=NOW), {"johnnymo87", "Krosantos", "jamesvec"})
 
-# --- The pool must be EXTRACTED from the config, not assumed. -------------
-# Every assertion above hands `pool_engaged` or the pool in as a literal, so
-# none of them would go red if the `reviewers:` bucket rotted out of the
-# parser. The pool would come back empty, pool_reviewer_engaged would return
-# False forever, and the gate would look like it was working.
-check("reviewer-pool-extracted",
-      mod.lgtm_reviewer_pool("acme", "monorepo"), {"johnnymo87", "reviewer-k"})
-missing_cfg, mod.LGTM_CONFIG_PATH = mod.LGTM_CONFIG_PATH, Path("/nonexistent/lgtm.yml")
-check("reviewer-pool-absent-config", mod.lgtm_reviewer_pool("x", "y"), set())
-check("absent-config-not-bound", d("acme", "monorepo", "author-p"), False)
-mod.LGTM_CONFIG_PATH = missing_cfg
-
-# --- The main() wiring: which side of the trigger, and when. --------------
-# lgtm keys its request lanes on its OWN login, so a request for a different
-# pool member must NOT bind. This is the whole reason the daemon login is
-# resolved at all, and nothing above would notice if the wiring dropped it.
 calls = []
 def fake_daemon(cmd):
     calls.append(cmd)
@@ -287,26 +255,26 @@ pr_of = lambda author, requested, reviewed: {
     "reviewRequests": [{"login": r} for r in requested],
     "latestReviews": [{"author": {"login": r}} for r in reviewed],
 }
-b = lambda pr: mod.lgtm_bound_for_pr("acme", "monorepo", pr)
-check("wiring-on-request-no-request", b(pr_of("author-r", [], [])), False)
-check("wiring-on-request-daemon-requested",
-      b(pr_of("author-r", ["johnnymo87"], [])), True)
-check("wiring-on-request-other-pool-member-requested",
-      b(pr_of("author-r", ["reviewer-k"], [])), False)
-# ...but a pool member who ALREADY REVIEWED binds whoever they are: lgtm
-# dispatches under a rotating pool identity, so the review that consumed the
-# request need not be the daemon's.
-check("wiring-on-request-other-pool-member-reviewed",
-      b(pr_of("author-r", [], ["reviewer-k"])), True)
-# An ordinary author must not pay for a `gh api user` round-trip at all.
+b = lambda r, pr: mod.lgtm_bound_for_pr("acme", r, pr, now=NOW)
+check("wiring-on-request-no-request", b("allow", pr_of("author-r", [], [])), False)
+check("wiring-on-request-daemon-requested", b("allow", pr_of("author-r", ["johnnymo87"], [])), True)
+check("wiring-on-request-other-member-requested", b("allow", pr_of("author-r", ["Krosantos"], [])), False)
+check("wiring-on-request-other-member-reviewed", b("allow", pr_of("author-r", [], ["Krosantos"])), True)
+# When PR author IS daemon_login, GitHub forbids requesting daemon_login;
+# lgtm-mono counts a request to any pool member (e.g. onRequestOnly kds).
+check("wiring-daemon-authored-onrequestonly-other-pool-requested",
+      b("kds", pr_of("johnnymo87", ["Krosantos"], [])), True)
+check("wiring-daemon-authored-onrequestonly-no-request",
+      b("kds", pr_of("johnnymo87", [], [])), False)
 calls.clear()
-check("wiring-ordinary-author-bound", b(pr_of("author-p", [], [])), True)
+check("wiring-ordinary-author-bound", b("allow", pr_of("author-p", [], [])), True)
 check("wiring-ordinary-author-skips-daemon-lookup", calls, [])
+calls.clear()
+check("wiring-stranger-skips-daemon-lookup", b("allow", pr_of("stranger", [], [])), False)
+check("wiring-stranger-no-gh-call", calls, [])
 mod.run_cmd = real_run_cmd
 
-# --- The fields the engagement test reads must actually be FETCHED. -------
-# A helper that reads a key `gh pr view --json` never asked for returns False
-# forever and looks like a working gate.
+# --- get_pr_info still fetches reviewRequests & latestReviews -------------
 requested_fields = []
 def fake_run_cmd(cmd):
     requested_fields.append(cmd[cmd.index("--json") + 1])
@@ -318,48 +286,178 @@ fields = requested_fields[0].split(",")
 check("pr-info-fetches-review-requests", "reviewRequests" in fields, True)
 check("pr-info-fetches-latest-reviews", "latestReviews" in fields, True)
 
-# --- Back-compat: no author config at all means no author filtering. ------
-mod.LGTM_CONFIG_PATH = Path(sys.argv[3])
-check("no-author-config-admits-anyone", d("globex", "chef-app", "stranger"), True)
-check("no-author-config-still-needs-repo", d("globex", "nope", "stranger"), False)
+# --- Stale artifact warns loudly on stderr AND keeps evaluating scope -----
+stale_file = tmp / "stale-scope.json"
+stale_file.write_text(json.dumps(make_scope(staleAfter="2026-12-06T01:45:00.000Z")), encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = stale_file
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    stale_res = d("acme", "allow", "author-p")
+check("stale-preserves-bound-verdict", stale_res, True)
+check("stale-warns-loudly-on-stderr", "stale" in err_buf.getvalue().lower(), True)
 
-# --- The same admissions, written in flow style. -------------------------
-# The main fixture writes the global lists block-style because the real
-# lgtm.yml does. Both spellings reach the same accumulators, and a fixture
-# only proves the shapes someone thought to write down.
-mod.LGTM_CONFIG_PATH = Path(sys.argv[4])
-check("flow-globals-author", d("acme", "monorepo", "author-p"), True)
-check("flow-globals-reviewer-is-author", d("acme", "monorepo", "reviewer-k"), True)
-check("flow-globals-pool-extracted",
-      mod.lgtm_reviewer_pool("acme", "monorepo"), {"johnnymo87", "reviewer-k"})
-check("flow-globals-on-request-gated", d("acme", "monorepo", "author-r"), False)
-check("flow-globals-on-request-with-request",
-      d("acme", "monorepo", "author-r", pool_engaged=True), True)
+# --- teamConfigSourceOk=false: uses shepherd last-good cache if valid -----
+unavail_doc = make_scope(
+    teamConfigSourceOk=False,
+    teamConfigSourceError="git fetch failed",
+    repos={
+        "acme/allow": {
+            "state": "paused",
+            "pauseCause": "source-unavailable",
+            "approve": "comment-only",
+            "onRequestOnly": False,
+            "paths": None,
+            "allAuthorsPaths": [],
+            "excludeAuthors": [],
+            "sweep": {"mode": "none", "admits": []},
+        }
+    },
+)
+unavail_file = tmp / "unavail-scope.json"
+unavail_file.write_text(json.dumps(unavail_doc), encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = unavail_file
+# Without last-good cache: fails closed (True) and warns loudly
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    unavail_no_cache = d("acme", "allow", "stranger")
+check("source-unavail-no-cache-fail-closed", unavail_no_cache, True)
+check("source-unavail-no-cache-warns", "teamConfigSourceOk=false" in err_buf.getvalue(), True)
+
+# With valid last-good cache (in shepherd's EffectiveLastGoodCache wrapper):
+# uses cached policy (stranger -> False, author-p -> True) and warns.
+last_good_dir = tmp / "shepherd"
+last_good_dir.mkdir(exist_ok=True)
+last_good_file = last_good_dir / "effective-review-scope-last-good.json"
+def wrap_last_good(art):
+    return {
+        "version": 1,
+        "savedAt": "2026-12-06T01:35:00.000Z",
+        "deployedSha12": "0123456789ab",
+        "artifact": art,
+    }
+last_good_file.write_text(json.dumps(wrap_last_good(make_scope())), encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_LAST_GOOD_PATH = last_good_file
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    lg_stranger = d("acme", "allow", "stranger")
+    lg_admitted = d("acme", "allow", "author-p")
+check("source-unavail-uses-last-good-stranger", lg_stranger, False)
+check("source-unavail-uses-last-good-admitted", lg_admitted, True)
+check("source-unavail-uses-last-good-warns", "last-good cache" in err_buf.getvalue(), True)
+
+# Last-good cache with mismatched ceilingSha256 is ignored with a warning
+# (falls back to degraded artifact -> fail-closed True).
+last_good_file.write_text(
+    json.dumps(wrap_last_good(make_scope(ceilingSha256="c" * 64))), encoding="utf-8"
+)
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    lg_mismatch = d("acme", "allow", "stranger")
+check("source-unavail-mismatched-ceiling-ignores-cache", lg_mismatch, True)
+check("source-unavail-mismatched-ceiling-warns", "ceilingSha256" in err_buf.getvalue(), True)
+
+# Corrupt last-good cache warns loudly instead of failing silently.
+last_good_file.write_text("{corrupt", encoding="utf-8")
+err_buf = io.StringIO()
+with contextlib.redirect_stderr(err_buf):
+    lg_corrupt = d("acme", "allow", "stranger")
+check("source-unavail-corrupt-cache-fail-closed", lg_corrupt, True)
+check("source-unavail-corrupt-cache-warns", "unusable" in err_buf.getvalue(), True)
+
+# --- Fail-loud when lgtm-mono IS expected but artifact is missing/broken --
+missing_mono_dir = tmp / "expected-mono"
+missing_mono_dir.mkdir()
+mod.LGTM_EFFECTIVE_SCOPE_PATH = missing_mono_dir / "effective-review-scope.json"
+raised_missing = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_missing = True
+check("fail-loud-when-expected-but-missing", raised_missing, True)
+
+# Expected solely because LGTM_MONO_SERVICE_DIR exists (parent of scope absent)
+svc_dir = tmp / "svc-only"
+svc_dir.mkdir()
+mod.LGTM_EFFECTIVE_SCOPE_PATH = tmp / "no-mono-dir" / "effective-review-scope.json"
+mod.LGTM_MONO_SERVICE_DIR = svc_dir
+raised_svc_only = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_svc_only = True
+check("fail-loud-when-service-dir-only", raised_svc_only, True)
+mod.LGTM_MONO_SERVICE_DIR = tmp / "no-service-dir"
+
+bad_json = tmp / "bad.json"
+bad_json.write_text("{not valid json", encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = bad_json
+raised_bad_json = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_bad_json = True
+check("fail-loud-on-malformed-json", raised_bad_json, True)
+
+bad_utf8 = tmp / "bad-utf8.json"
+bad_utf8.write_bytes(b"\xff\xfe\xfd")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = bad_utf8
+raised_bad_utf8 = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_bad_utf8 = True
+check("fail-loud-on-invalid-utf8", raised_bad_utf8, True)
+
+bad_ver = tmp / "v2.json"
+bad_ver.write_text(json.dumps(make_scope(version=2)), encoding="utf-8")
+mod.LGTM_EFFECTIVE_SCOPE_PATH = bad_ver
+raised_bad_ver = False
+try:
+    d("acme", "allow", "author-p")
+except mod.LgtmScopeError:
+    raised_bad_ver = True
+check("fail-loud-on-unsupported-version", raised_bad_ver, True)
+
+# --- Host without lgtm-mono (devbox/macOS): returns False cleanly ---------
+mod.LGTM_EFFECTIVE_SCOPE_PATH = tmp / "no-such-host" / "mono" / "effective-review-scope.json"
+mod.LGTM_MONO_SERVICE_DIR = tmp / "no-such-host" / "lgtm-mono-service"
+check("host-without-lgtm-mono-not-bound", d("acme", "allow", "author-p"), False)
+check("host-without-lgtm-mono-empty-pool", mod.lgtm_reviewer_pool(now=NOW), set())
+
+# --- CLI end-to-end: missing file via env override exits 2 under auto, ----
+# --- warns and proceeds under --lgtm-bound no. ----------------------------
+stub_bin = tmp / "bin"
+stub_bin.mkdir()
+stub_gh = stub_bin / "gh"
+bash_bin = shutil.which("bash") or "/bin/sh"
+stub_gh.write_text(f"""#!{bash_bin}
+case "$*" in
+  *"pr view"*) echo '{{"number":1,"url":"https://github.com/acme/allow/pull/1","state":"OPEN","baseRefName":"main","headRefName":"topic","author":{{"login":"author-p"}},"reviewRequests":[],"latestReviews":[]}}' ;;
+  *"pr checks"*) echo '[{{"name":"build","state":"SUCCESS","bucket":"pass"}}]' ;;
+  *graphql*) echo '{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}}}}}}}}}}' ;;
+  *) echo '[]' ;;
+esac
+""", encoding="utf-8")
+stub_gh.chmod(0o755)
+env = os.environ.copy()
+env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+env["LGTM_MONO_EFFECTIVE_SCOPE_FILE"] = str(tmp / "does-not-exist.json")
+res_auto = subprocess.run(
+    [sys.executable, sys.argv[1], "--once", "1"],
+    env=env, capture_output=True, text=True,
+)
+check("cli-missing-scope-auto-exits-2", res_auto.returncode, 2)
+check("cli-missing-scope-auto-stderr-mentions-missing", "missing" in res_auto.stderr.lower(), True)
+
+res_override = subprocess.run(
+    [sys.executable, sys.argv[1], "--once", "--lgtm-bound", "no", "1"],
+    env=env, capture_output=True, text=True,
+)
+check("cli-missing-scope-override-proceeds", res_override.returncode, 0)
+check("cli-missing-scope-override-warns-stderr", "WARNING:" in res_override.stderr, True)
 PY
 
-# Second fixture for the back-compat rule: repos, but zero author config.
-cat > "$tmp/lgtm-noauthors.yml" <<'YAML'
-reviewers:
-  - johnnymo87
-
-repos:
-  globex/chef-app: {}
-  acme/monorepo:
-    paths:
-      - acme/platform-team
-YAML
-
-# Third fixture: the same global lists, spelled in flow style.
-cat > "$tmp/lgtm-flow.yml" <<'YAML'
-reviewers: [johnnymo87, 'reviewer-k']
-authors: [author-p, author-e]
-onRequestAuthors: [author-r]
-
-repos:
-  acme/monorepo: {}
-YAML
-
-out=$(python3 "$tmp/drive.py" "$SCRIPT" "$tmp/lgtm.yml" "$tmp/lgtm-noauthors.yml" "$tmp/lgtm-flow.yml")
+out=$(python3 "$tmp/drive.py" "$SCRIPT" "$tmp")
 echo "$out"
 
 fail=0
@@ -370,49 +468,44 @@ while read -r line; do
   esac
 done <<<"$out"
 
-# Vacuity guard: the driver must actually have produced assertions. `|| true`
-# because grep exits 1 on zero matches, and under errexit that would kill the
-# script before it could print the diagnostic explaining why.
+# Vacuity guard: ensure the driver actually produced all assertions.
 count=$(grep -c '=' <<<"$out" || true)
-if [ "$count" -lt 67 ]; then
-  echo "FAIL: expected >=67 assertions, got $count (driver did not run?)" >&2
+if [ "$count" -lt 78 ]; then
+  echo "FAIL: expected >=78 assertions, got $count (driver did not run?)" >&2
   fail=1
 fi
 
-# --- Drift check against the REAL config, when one is present. -------------
-# The fixtures above are hand-written shapes, and a fixture only proves the
-# parser handles shapes someone thought to write down -- which is exactly how
-# `{}` stayed invisible. So when ~/projects/lgtm/lgtm.yml exists (it does not
-# inside the nix sandbox, and does not on devbox), assert that EVERY repo it
-# lists is seen as listed. The repo keys are extracted by a separate, cruder
-# regex so the check is not the parser grading its own homework.
-real="$HOME/projects/lgtm/lgtm.yml"
+# --- Live drift check against ~/.local/state/lgtm/mono/effective-review-scope.json
+# when present on this host (cloudbox; absent in nix sandbox / devbox / macOS).
+real="$HOME/.local/state/lgtm/mono/effective-review-scope.json"
 if [ -f "$real" ]; then
   if ! python3 - "$SCRIPT" "$real" <<'PY'
-import importlib.util, re, sys
+import importlib.util, json, sys
+from datetime import datetime, timezone
 from pathlib import Path
+
 spec = importlib.util.spec_from_file_location("monitor_pr", sys.argv[1])
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-mod.LGTM_CONFIG_PATH = Path(sys.argv[2])
-text = Path(sys.argv[2]).read_text().splitlines()
-in_repos, missing, seen = False, [], 0
-for line in text:
-    if re.match(r"^\S", line):
-        in_repos = line.startswith("repos:")
-    elif in_repos:
-        m = re.match(r"^  ([\w.-]+/[\w.-]+):", line)
-        if m:
-            seen += 1
-            owner, _, repo = m.group(1).partition("/")
-            if not mod._parse_lgtm_config(owner, repo).repo_listed:
-                missing.append(m.group(1))
-if not seen:
-    print("FAIL: real lgtm.yml has no repos: entries -- extractor is broken")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.LGTM_EFFECTIVE_SCOPE_PATH = Path(sys.argv[2])
+
+raw = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+scope = mod._validate_effective_scope(raw, sys.argv[2])
+checked = 0
+for repo_key, policy in raw["repos"].items():
+    owner, _, repo = repo_key.partition("/")
+    if policy["state"] == "active" and policy["approve"] == "allowed" and not policy["onRequestOnly"]:
+        if policy["sweep"]["admits"]:
+            admitted = policy["sweep"]["admits"][0]
+            got = mod._evaluate_scope(scope, owner, repo, admitted, pool_engaged=False)
+            if not got:
+                print(f"FAIL: live scope {repo_key} did not bind admitted author {admitted}")
+                sys.exit(1)
+            checked += 1
+if checked == 0:
+    print("FAIL: live effective-review-scope.json had 0 active sweepable repos")
     sys.exit(1)
-if missing:
-    print(f"FAIL: parser does not see these listed repos: {missing}")
-    sys.exit(1)
-print(f"OK: all {seen} repos in {sys.argv[2]} parse as listed")
+print(f"OK: live effective-review-scope.json validated ({len(raw['repos'])} repos, {checked} active sweep checks)")
 PY
   then
     fail=1
@@ -420,8 +513,8 @@ PY
 fi
 
 if [ "$fail" -ne 0 ]; then
-  echo "FAIL: monitor-pr.py lgtm.yml parser disagrees with lgtm's filterByAuthors" >&2
+  echo "FAIL: monitor-pr.py effective-review-scope assertions failed" >&2
   exit 1
 fi
 
-echo "OK: $count lgtm.yml parser assertions passed"
+echo "OK: $count effective-review-scope assertions passed"
