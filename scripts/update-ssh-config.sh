@@ -52,13 +52,24 @@ prepend_block() {
     mv "$tmp" "$SSH_CONFIG"
 }
 
-# Emit `HostKeyAlgorithms ssh-mldsa44-ed25519` ONLY when ~/.ssh/known_hosts
-# already has an ssh-mldsa44-ed25519 entry for the host/IP. OpenSSH honours
-# explicit HostKeyAlgorithms order and fails non-interactive tunnels if the
-# pinned key type is absent from known_hosts.
+# Emit `HostKeyAlgorithms ssh-mldsa44-ed25519` ONLY when:
+#   1) ~/.ssh/known_hosts already has an ssh-mldsa44-ed25519 entry for target, AND
+#   2) /usr/bin/ssh (if present, e.g. on macOS) also recognises ssh-mldsa44-ed25519.
+# OpenSSH validates HostKeyAlgorithms names across the ENTIRE config file on parse
+# (regardless of which Host block matches), so emitting an unknown algorithm name
+# into ~/.ssh/config would break every /usr/bin/ssh caller on macOS. When
+# /usr/bin/ssh lacks ML-DSA, Nix-ssh tunnels pin HostKeyAlgorithms via `-o` instead.
 hostkey_pin_line() {
     local target="$1"
     local found=""
+    local sys_algs=""
+    if [ -x /usr/bin/ssh ]; then
+        sys_algs="$(/usr/bin/ssh -Q HostKeyAlgorithms 2>/dev/null || true)"
+        if ! grep -qx 'ssh-mldsa44-ed25519' <<<"$sys_algs"; then
+            printf '    # HostKeyAlgorithms ssh-mldsa44-ed25519  (omitted in shared config: /usr/bin/ssh lacks ML-DSA; Nix tunnels pin via -o)'
+            return 0
+        fi
+    fi
     if [ -r "$KNOWN_HOSTS" ]; then
         found="$(ssh-keygen -F "$target" -f "$KNOWN_HOSTS" 2>/dev/null || true)"
     fi
@@ -79,7 +90,6 @@ $NIX_COMPAT_START
 # Nix OpenSSH 10.6p2 does not recognise Apple's UseKeychain directive; ignoring
 # it here keeps both Nix ssh and /usr/bin/ssh working against one ~/.ssh/config.
 IgnoreUnknown UseKeychain
-AddKeysToAgent yes
 $NIX_COMPAT_END
 EOB
 )

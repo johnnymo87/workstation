@@ -104,6 +104,14 @@ let
       esac
     fi
     host=cloudbox-chart
+    _hk_opt=""
+    _hk_alias=$("$ssh" -o IgnoreUnknown=UseKeychain -G "$host" 2>/dev/null | ${pkgs.gawk}/bin/awk '$1=="hostkeyalias" && $2!="none"{print $2; exit} $1=="hostname"{h=$2} END{if(h) print h}' | head -n 1)
+    if [ -n "$_hk_alias" ] && [ -r "${config.home.homeDirectory}/.ssh/known_hosts" ]; then
+      _kh=$(${pkgs.openssh}/bin/ssh-keygen -F "$_hk_alias" -f "${config.home.homeDirectory}/.ssh/known_hosts" 2>/dev/null || true)
+      case "$_kh" in
+        *ssh-mldsa44-ed25519*) _hk_opt="ssh-mldsa44-ed25519" ;;
+      esac
+    fi
     lock="${config.home.homeDirectory}/.ssh/cm-chart.lock"
     if ! "$ssh" -O check "$host" >/dev/null 2>&1; then
       got=0
@@ -120,6 +128,7 @@ let
       if [ "$got" = 1 ]; then
         if ! "$ssh" -O check "$host" >/dev/null 2>&1; then
           "$ssh" -o BatchMode=yes -o ConnectTimeout=30 -o IgnoreUnknown=UseKeychain \
+                 ''${_hk_opt:+-o HostKeyAlgorithms=$_hk_opt} \
                  -o ControlMaster=yes -o ControlPersist=10m -N -f "$host" \
                  </dev/null >/dev/null 2>&1 || true
         fi
@@ -127,6 +136,7 @@ let
       fi
     fi
     exec "$ssh" -o BatchMode=yes -o ConnectTimeout=30 -o IgnoreUnknown=UseKeychain \
+                ''${_hk_opt:+-o HostKeyAlgorithms=$_hk_opt} \
                 -W 127.0.0.1:${toString remotePort} "$host"
   '';
 
@@ -144,6 +154,14 @@ let
           *MLDSA44-ED25519*) export SSH_AUTH_SOCK="$nix_sock" ;;
         esac
       fi
+      _hk_opt=""
+      _hk_alias=$(${pkgs.openssh}/bin/ssh -o IgnoreUnknown=UseKeychain -G "$target" 2>/dev/null | ${pkgs.gawk}/bin/awk '$1=="hostkeyalias" && $2!="none"{print $2; exit} $1=="hostname"{h=$2} END{if(h) print h}' | head -n 1)
+      if [ -n "$_hk_alias" ] && [ -r "${config.home.homeDirectory}/.ssh/known_hosts" ]; then
+        _kh=$(${pkgs.openssh}/bin/ssh-keygen -F "$_hk_alias" -f "${config.home.homeDirectory}/.ssh/known_hosts" 2>/dev/null || true)
+        case "$_kh" in
+          *ssh-mldsa44-ed25519*) _hk_opt="ssh-mldsa44-ed25519" ;;
+        esac
+      fi
       started=$(${pkgs.coreutils}/bin/date +%s)
       echo "$(${pkgs.coreutils}/bin/date -Is) starting ${host} tunnel via $target" >&2
       echo "$(${pkgs.coreutils}/bin/date -Is) connecting via $target" > "$state_file"
@@ -154,6 +172,7 @@ let
         -o ServerAliveInterval=30 \
         -o ServerAliveCountMax=3 \
         -o IgnoreUnknown=UseKeychain \
+        ''${_hk_opt:+-o HostKeyAlgorithms=$_hk_opt} \
         -o ConnectTimeout=20 \
         "$target"
       status=$?
@@ -1091,13 +1110,23 @@ lib.mkIf isDarwin {
               done
               key="${config.home.homeDirectory}/.ssh/id_mldsa44_ed25519"
               if [ -S "$sock" ] && [ -f "$key" ]; then
+                sentinel="$(${pkgs.coreutils}/bin/mktemp "/tmp/nix-ssh-askpass.XXXXXX")"
                 askpass="${pkgs.writeShellScript "ssh-askpass-keychain" ''
-                  exec /usr/bin/security find-generic-password -s ssh-mldsa44-ed25519-passphrase -w 2>/dev/null
+                  # Answer at most once so a stale Keychain passphrase cannot
+                  # trigger an infinite ssh-add retry loop.
+                  [ -f "$NIX_SSH_ASKPASS_ONCE" ] || exit 0
+                  rm -f "$NIX_SSH_ASKPASS_ONCE"
+                  exec /usr/bin/security find-generic-password -s ssh-mldsa44-ed25519-passphrase -w
                 ''}"
-                SSH_AUTH_SOCK="$sock" \
-                SSH_ASKPASS="$askpass" \
-                SSH_ASKPASS_REQUIRE=force \
-                ${pkgs.openssh}/bin/ssh-add "$key" </dev/null >/dev/null 2>&1 || true
+                if ! NIX_SSH_ASKPASS_ONCE="$sentinel" \
+                     SSH_AUTH_SOCK="$sock" \
+                     SSH_ASKPASS="$askpass" \
+                     SSH_ASKPASS_REQUIRE=force \
+                     ${pkgs.coreutils}/bin/timeout 15 \
+                     ${pkgs.openssh}/bin/ssh-add "$key" </dev/null >/dev/null; then
+                  echo "nix-ssh-agent: failed to auto-load $key (wrong/missing Keychain item ssh-mldsa44-ed25519-passphrase?)" >&2
+                fi
+                rm -f "$sentinel"
               fi
             ) &
             exec ${pkgs.openssh}/bin/ssh-agent -D -a "$sock"
@@ -1951,10 +1980,14 @@ EOF
       unset JENKINS_HOST_VAL
 
       # Point interactive shells at Nix OpenSSH 10.6's ssh-agent once the hybrid
-      # ML-DSA key is present (launchd.agents.nix-ssh-agent). Gated on the key
-      # file so home-switch does not disrupt Apple ssh-agent before keygen.
-      if [ -f "$HOME/.ssh/id_mldsa44_ed25519" ] && [ -S "$HOME/.ssh/nix-agent.sock" ]; then
-        export SSH_AUTH_SOCK="$HOME/.ssh/nix-agent.sock"
+      # ML-DSA key is actually loaded in it (same gate as the persistent tunnels,
+      # so generating a key before servers authorize it cannot disrupt existing keys).
+      if [ -S "$HOME/.ssh/nix-agent.sock" ]; then
+        _nix_agent_keys="$(SSH_AUTH_SOCK="$HOME/.ssh/nix-agent.sock" ${pkgs.openssh}/bin/ssh-add -l 2>/dev/null || true)"
+        case "$_nix_agent_keys" in
+          *MLDSA44-ED25519*) export SSH_AUTH_SOCK="$HOME/.ssh/nix-agent.sock" ;;
+        esac
+        unset _nix_agent_keys
       fi
     '')
     ];
@@ -1974,6 +2007,28 @@ EOF
     # obtain a free key at exa.ai and set OPENCODE_ENABLE_EXA=https://mcp.exa.ai/mcp?exaApiKey=<key>
     OPENCODE_ENABLE_EXA = "1";
   };
+
+  # Ensure ~/.ssh/config starts with `IgnoreUnknown UseKeychain` BEFORE Nix
+  # OpenSSH 10.6p2 lands on PATH, so interactive ssh/scp/git/mosh never fail
+  # on macOS's Apple-only `UseKeychain` directive during or after home-switch.
+  home.activation.sshNixCompat = lib.hm.dag.entryAfter ["writeBoundary"] ''
+    ssh_cfg="${config.home.homeDirectory}/.ssh/config"
+    marker_start="# BEGIN nix-openssh-compat managed block"
+    marker_end="# END nix-openssh-compat managed block"
+    if [ -f "$ssh_cfg" ] && ! ${pkgs.gnugrep}/bin/grep -qxF "$marker_start" "$ssh_cfg"; then
+      tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
+      {
+        printf '%s\n' "$marker_start"
+        printf '# Nix OpenSSH 10.6p2 does not recognise Apple UseKeychain; ignoring it\n'
+        printf '# here keeps both Nix ssh and /usr/bin/ssh working on one ~/.ssh/config.\n'
+        printf 'IgnoreUnknown UseKeychain\n'
+        printf '%s\n\n' "$marker_end"
+        cat "$ssh_cfg"
+      } > "$tmp"
+      chmod 600 "$tmp"
+      mv "$tmp" "$ssh_cfg"
+    fi
+  '';
 
   # On Darwin, dotfiles creates symlinks that HM also wants to manage.
   # Remove dotfiles symlinks before HM tries to create its own.
