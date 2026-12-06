@@ -3,20 +3,87 @@
 set -euo pipefail
 
 SSH_CONFIG="$HOME/.ssh/config"
+KNOWN_HOSTS="$HOME/.ssh/known_hosts"
 
-# --- Helper ---
+# --- Helpers ---
 
 upsert_block() {
     local marker_start="$1"
     local marker_end="$2"
     local block="$3"
+    local tmp
 
-    if grep -q "$marker_start" "$SSH_CONFIG" 2>/dev/null; then
-        sed -i '' "/$marker_start/,/$marker_end/d" "$SSH_CONFIG"
-    fi
-    echo "" >> "$SSH_CONFIG"
-    echo "$block" >> "$SSH_CONFIG"
+    mkdir -p "$(dirname "$SSH_CONFIG")"
+    touch "$SSH_CONFIG"
+    tmp="$(mktemp "${SSH_CONFIG}.tmp.XXXXXX")"
+    {
+        awk -v s="$marker_start" -v e="$marker_end" '
+            $0 == s { skip = 1; next }
+            $0 == e { skip = 0; next }
+            !skip { print }
+        ' "$SSH_CONFIG"
+        printf '\n%s\n' "$block"
+    } > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$SSH_CONFIG"
 }
+
+# Prepend a managed block at the very top of ~/.ssh/config. Required for
+# `IgnoreUnknown UseKeychain`, which OpenSSH evaluates top-to-bottom BEFORE
+# any `UseKeychain yes` line in the unmanaged section of ~/.ssh/config.
+prepend_block() {
+    local marker_start="$1"
+    local marker_end="$2"
+    local block="$3"
+    local tmp
+
+    mkdir -p "$(dirname "$SSH_CONFIG")"
+    touch "$SSH_CONFIG"
+    tmp="$(mktemp "${SSH_CONFIG}.tmp.XXXXXX")"
+    {
+        printf '%s\n\n' "$block"
+        awk -v s="$marker_start" -v e="$marker_end" '
+            $0 == s { skip = 1; next }
+            $0 == e { skip = 0; next }
+            !skip { print }
+        ' "$SSH_CONFIG"
+    } > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$SSH_CONFIG"
+}
+
+# Emit `HostKeyAlgorithms ssh-mldsa44-ed25519` ONLY when ~/.ssh/known_hosts
+# already has an ssh-mldsa44-ed25519 entry for the host/IP. OpenSSH honours
+# explicit HostKeyAlgorithms order and fails non-interactive tunnels if the
+# pinned key type is absent from known_hosts.
+hostkey_pin_line() {
+    local target="$1"
+    local found=""
+    if [ -r "$KNOWN_HOSTS" ]; then
+        found="$(ssh-keygen -F "$target" -f "$KNOWN_HOSTS" 2>/dev/null || true)"
+    fi
+    if grep -q 'ssh-mldsa44-ed25519' <<<"$found"; then
+        printf '    HostKeyAlgorithms ssh-mldsa44-ed25519'
+    else
+        echo "Note: $KNOWN_HOSTS has no ssh-mldsa44-ed25519 entry for $target yet; skipping HostKeyAlgorithms pin until seeded" >&2
+        printf '    # HostKeyAlgorithms ssh-mldsa44-ed25519  (pending: add ssh-mldsa44-ed25519 key for %s to ~/.ssh/known_hosts and re-run)' "$target"
+    fi
+}
+
+# --- Nix OpenSSH compatibility (must sit at top of ~/.ssh/config) ---
+
+NIX_COMPAT_START="# BEGIN nix-openssh-compat managed block"
+NIX_COMPAT_END="# END nix-openssh-compat managed block"
+NIX_COMPAT_BLOCK=$(cat <<EOB
+$NIX_COMPAT_START
+# Nix OpenSSH 10.6p2 does not recognise Apple's UseKeychain directive; ignoring
+# it here keeps both Nix ssh and /usr/bin/ssh working against one ~/.ssh/config.
+IgnoreUnknown UseKeychain
+AddKeysToAgent yes
+$NIX_COMPAT_END
+EOB
+)
+prepend_block "$NIX_COMPAT_START" "$NIX_COMPAT_END" "$NIX_COMPAT_BLOCK"
 
 # --- Devbox (Hetzner) ---
 
@@ -33,11 +100,15 @@ if [ -z "$DEVBOX_IP" ]; then
 fi
 
 if [ -n "$DEVBOX_IP" ]; then
+    DEVBOX_HOSTKEY_PIN="$(hostkey_pin_line "$DEVBOX_IP")"
     read -r -d '' DEVBOX_BLOCK << EOF || true
 $DEVBOX_MARKER_START
 Host devbox
     HostName $DEVBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$DEVBOX_HOSTKEY_PIN
     # No ForwardAgent: nothing on devbox needs this Mac's SSH identity, so
     # lending it out bought nothing and risked a devbox compromise
     # authenticating as you against OTHER hosts. Verified 2026-09-12: devbox's
@@ -69,6 +140,9 @@ Host devbox
 Host devbox-tunnel
     HostName $DEVBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$DEVBOX_HOSTKEY_PIN
     # No ForwardAgent -- see the \`Host devbox\` block above.
     ServerAliveInterval 60
     ServerAliveCountMax 3
@@ -190,6 +264,7 @@ else
 fi
 
 if [ -n "$CLOUDBOX_IP" ]; then
+    CLOUDBOX_HOSTKEY_PIN="$(hostkey_pin_line "$CLOUDBOX_IP")"
     read -r -d '' CLOUDBOX_BLOCK << EOF || true
 $CLOUDBOX_MARKER_START
 # The IP literal is a deliberate second pattern, not redundancy. \`mosh\` under
@@ -200,6 +275,9 @@ $CLOUDBOX_MARKER_START
 Host cloudbox $CLOUDBOX_IP
     HostName $CLOUDBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$CLOUDBOX_HOSTKEY_PIN
     ForwardAgent yes
     ServerAliveInterval 60
     ServerAliveCountMax 3
@@ -240,6 +318,9 @@ $IAP_PROXY
 Host cloudbox-tunnel cloudbox-tunnel-direct
     HostName $CLOUDBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$CLOUDBOX_HOSTKEY_PIN
     ForwardAgent yes
     ServerAliveInterval 60
     ServerAliveCountMax 3
@@ -288,6 +369,9 @@ $JENKINS_FORWARD
 Host cloudbox-cutover
     HostName $CLOUDBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$CLOUDBOX_HOSTKEY_PIN
     ForwardAgent yes
     ServerAliveInterval 60
     ServerAliveCountMax 3
@@ -305,6 +389,9 @@ $IAP_PROXY
 Host cloudbox-chart
     HostName $CLOUDBOX_IP
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$CLOUDBOX_HOSTKEY_PIN
     ServerAliveInterval 60
     ServerAliveCountMax 3
 $IAP_PROXY
@@ -331,11 +418,15 @@ fi
 GAMEBOX_MARKER_START="# BEGIN gamebox managed block"
 GAMEBOX_MARKER_END="# END gamebox managed block"
 
+GAMEBOX_HOSTKEY_PIN="$(hostkey_pin_line "gamebox")"
 GAMEBOX_BLOCK=$(cat <<EOB
 $GAMEBOX_MARKER_START
 Host gamebox
     HostName gamebox
     User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$GAMEBOX_HOSTKEY_PIN
     ServerAliveInterval 30
 $GAMEBOX_MARKER_END
 EOB
