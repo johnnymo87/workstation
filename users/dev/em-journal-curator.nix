@@ -9,8 +9,10 @@
 # merge."; 2026-11-28: "curator may rewrite" and "switch it on". Beads:
 # eternal-machinery-xe9gl.151.3 and .7.
 #
-# This is NOT the hand curator (em-skill-curator.nix): that one opens draft PRs
-# that only Jonathan merges, and nothing here changes it.
+# It superseded the hand curator's timer (em-skill-curator.nix, held since
+# 2026-11-17 and removed 2026-12-06, eternal-machinery-y728q). The hand
+# curator's code (bin/skill-curator) stays in eternal-machinery and is run by
+# hand, if at all.
 #
 # SPEND. One Sonnet call per character with new pages, nothing when there are
 # none. While a journal-curator PR of the profile is still open the CLI refuses
