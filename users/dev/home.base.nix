@@ -528,6 +528,10 @@ in
     # Cloudflare Workers CLI
     pkgs.wrangler
 
+    # SOPS + age (PQ-hybrid ML-KEM-768+X25519 capable: sops 3.13.3 + age 1.3.2)
+    pkgs.sops
+    pkgs.age
+
     # DevCycle CLI for feature-flag reads/writes. Authenticates off the SSO
     # credentials in ~/.config/devcycle/auth.yml (`dvc login sso`) — no token in
     # this config. Same derivation backs the devcycle-mcp entry in

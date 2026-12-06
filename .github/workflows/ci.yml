@@ -100,7 +100,7 @@ jobs:
       - name: Secret and SOPS-encryption guard
         run: |
           set -euo pipefail
-          python3 scripts/check-sops-encrypted.py
+          python3 scripts/check-sops-encrypted.py --forbid
           bash scripts/test-check-sops-encrypted.sh
           bash scripts/test-share-to-agent.sh
           nix shell --inputs-from . nixpkgs#gitleaks -c \

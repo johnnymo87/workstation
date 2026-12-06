@@ -265,11 +265,17 @@ in
   nixpkgs.config.allowUnfree = true;
 
   # sops-nix configuration
+  # Secrets live in the private johnnymo87/workstation-secrets repo, checked out
+  # at /var/lib/workstation-secrets (0700 dev:dev) and encrypted with PQ-hybrid
+  # age1pq1... (ML-KEM-768+X25519) recipients. Quoted string + validateSopsFiles=false
+  # keeps secret files out of /nix/store and out of this public repo.
   sops = {
-    defaultSopsFile = ../../secrets/cloudbox.yaml;
+    defaultSopsFile = "/var/lib/workstation-secrets/cloudbox.yaml";
+    validateSopsFiles = false;
     age = {
       # Age key lives on root disk (no separate /persist on GCP)
       keyFile = "/var/lib/sops-age-key.txt";
+      sshKeyPaths = [ ];
       generateKey = false;
     };
     secrets = {
@@ -7058,6 +7064,8 @@ EOF
     # its own gate. dev-owned so `aigateway-enable` needs no sudo for the
     # touch (the systemctl start it does is a separate, already-sudo'd step).
     "d /var/lib/aigateway 0755 dev dev -"
+    # Private PQ-hybrid sops secrets checkout (johnnymo87/workstation-secrets).
+    "d /var/lib/workstation-secrets 0700 dev dev -"
   ];
 
   # User account with stable UID/GID

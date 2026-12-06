@@ -93,6 +93,19 @@ if python3 "$CHECKER" "$TMP/nomac.yaml" 2>/dev/null; then
 fi
 pass "missing sops.mac rejected"
 
-# 8. Real repo secrets/ files pass
-(cd "$SCRIPT_DIR/.." && python3 "$CHECKER" >/dev/null) || fail "repo secrets/*.yaml failed"
-pass "repo secrets/*.yaml verified"
+# 8. --forbid rejects secret YAML files and .sops.yaml in a public repo
+mkdir -p "$TMP/pubrepo/secrets"
+cp "$TMP/valid.yaml" "$TMP/pubrepo/secrets/leaked.yaml"
+if (cd "$TMP/pubrepo" && python3 "$CHECKER" --forbid 2>/dev/null); then
+  fail "--forbid did not reject secrets/*.yaml"
+fi
+rm -f "$TMP/pubrepo/secrets/leaked.yaml"
+echo "keys: []" > "$TMP/pubrepo/secrets/.sops.yaml"
+if (cd "$TMP/pubrepo" && python3 "$CHECKER" --forbid 2>/dev/null); then
+  fail "--forbid did not reject secrets/.sops.yaml"
+fi
+pass "--forbid rejects secrets/*.yaml and secrets/.sops.yaml"
+
+# 9. Public workstation repo contains no secret YAML files
+(cd "$SCRIPT_DIR/.." && python3 "$CHECKER" --forbid >/dev/null) || fail "public workstation repo contains secret YAML files"
+pass "public workstation repo has no secret YAML files"

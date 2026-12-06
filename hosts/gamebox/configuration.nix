@@ -28,11 +28,22 @@
   i18n.defaultLocale = "en_US.UTF-8";
 
   # sops-nix configuration
+  # Secrets live in the private johnnymo87/workstation-secrets repo; devbox
+  # pushes only gamebox.yaml over Tailscale to /var/lib/workstation-secrets/gamebox.yaml.
+  # Dedicated PQ-hybrid age identity (AGE-SECRET-KEY-PQ-1) decoupled from SSH host key.
   sops = {
-    defaultSopsFile = ../../secrets/gamebox.yaml;
-    # Decrypt with the host SSH key; no separate age key file to provision.
-    age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
+    defaultSopsFile = "/var/lib/workstation-secrets/gamebox.yaml";
+    validateSopsFiles = false;
+    age = {
+      keyFile = "/var/lib/sops-age-key.txt";
+      sshKeyPaths = [ ];
+      generateKey = false;
+    };
   };
+
+  systemd.tmpfiles.rules = [
+    "d /var/lib/workstation-secrets 0700 root root -"
+  ];
 
   nix.settings = {
     experimental-features = [ "nix-command" "flakes" ];
