@@ -167,6 +167,10 @@ and expensive to police.
 After editing files in `hosts/<hostname>/`:
 
 ```bash
+# Pull latest private secrets first (sops reads /var/lib/workstation-secrets/<host>.yaml at runtime,
+# so nixos-rebuild --rollback does not roll secrets back)
+git -C /var/lib/workstation-secrets pull --ff-only
+
 cd ~/projects/workstation
 hostname=$(cat /etc/hostname)
 sudo nixos-rebuild switch --flake ".#$hostname"

@@ -5,7 +5,12 @@ description: How secrets are stored, decrypted, and used on the devbox. Use when
 
 # Managing Secrets
 
-Secrets are managed with sops-nix using age encryption. They're encrypted in the repo and auto-decrypted at boot.
+Secrets are managed with sops-nix using post-quantum hybrid age encryption
+(`age1pq1...`, ML-KEM-768+X25519). Since 2026-12-06, encrypted YAML files live
+in the **private** repository `johnnymo87/workstation-secrets` (checked out at
+`/var/lib/workstation-secrets` on `cloudbox`/`devbox`, and pushed as a single
+file to `gamebox`), never in public `johnnymo87/workstation`. They are
+auto-decrypted at boot and activation.
 
 ## Current Secrets
 
@@ -23,14 +28,22 @@ Secrets are managed with sops-nix using age encryption. They're encrypted in the
 ## How Secrets Flow
 
 ```
-secrets/devbox.yaml (encrypted in git)
+/var/lib/workstation-secrets/<host>.yaml (private repo johnnymo87/workstation-secrets, PQ age1pq1...)
         ↓
-sops-nix decrypts at boot using /persist/sops-age-key.txt
+sops-nix decrypts at boot/activation using /persist/sops-age-key.txt (devbox) or /var/lib/sops-age-key.txt (cloudbox/gamebox)
         ↓
 /run/secrets/<secret_name> (plaintext, mode 0400)
         ↓
 Consumed by: systemd services, bash exports, or file deployment
 ```
+
+> **Note (`validateSopsFiles = false`):** Hosts reference the runtime path
+> `"/var/lib/workstation-secrets/<host>.yaml"` directly so encrypted files never
+> enter `/nix/store` or the public repo. Always `git -C /var/lib/workstation-secrets pull --ff-only`
+> before `sudo nixos-rebuild switch`, and note that `nixos-rebuild switch --rollback`
+> does not roll secrets back (revert in `/var/lib/workstation-secrets` instead).
+> When rotating an age key, **always** run `sops rotate -i` after `sops updatekeys`
+> so the AES-256 data encryption key is regenerated.
 
 ## Option D: MCP server credentials (`{file:...}` references)
 
@@ -102,11 +115,13 @@ to re-enable and restart the session; nothing is corrupted.
 ### Step 1: Add to sops file
 
 ```bash
+git -C /var/lib/workstation-secrets pull --ff-only
+
 # Edit encrypted file (requires age key access)
-sudo nix-shell -p sops --run "SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops secrets/devbox.yaml"
+sudo SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops /var/lib/workstation-secrets/devbox.yaml
 
 # Or use sops set for non-interactive:
-sudo nix-shell -p sops --run "SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops set secrets/devbox.yaml '[\"my_new_secret\"]' '\"secret-value\"'"
+sudo SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops set /var/lib/workstation-secrets/devbox.yaml '["my_new_secret"]' '"secret-value"'
 ```
 
 ### Step 2: Declare in NixOS config
@@ -162,7 +177,13 @@ Set `path` in the secret declaration (Step 2).
 ### Step 4: Apply changes
 
 ```bash
-git add secrets/devbox.yaml hosts/devbox/configuration.nix
+# Commit & push the secret edit in the private secrets repo
+git -C /var/lib/workstation-secrets add devbox.yaml
+git -C /var/lib/workstation-secrets commit -m "feat: add my_new_secret"
+git -C /var/lib/workstation-secrets push
+
+# Commit & push the NixOS declaration in workstation
+git add hosts/devbox/configuration.nix
 git commit -m "feat: add my_new_secret"
 
 sudo nixos-rebuild switch --flake .#devbox
@@ -188,8 +209,8 @@ Use `sops unset`. It edits in place, so it preserves the file's recipient list
 and never writes plaintext to disk:
 
 ```bash
-sudo nix-shell -p sops --run \
-  "SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops unset secrets/devbox.yaml '[\"secret_to_remove\"]'"
+sudo SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt \
+  sops unset /var/lib/workstation-secrets/devbox.yaml '["secret_to_remove"]'
 ```
 
 File ownership survives the `sudo` (it stays `dev:dev`).
@@ -279,10 +300,10 @@ credential is often shared.
 
 | File | Purpose |
 |------|---------|
-| `secrets/devbox.yaml` | Encrypted secrets (committed to git) |
-| `secrets/.sops.yaml` | sops config (which keys can decrypt) |
-| `/persist/sops-age-key.txt` | Age private key (never in git, root-only) |
-| `hosts/devbox/configuration.nix` | Secret declarations for sops-nix |
+| `/var/lib/workstation-secrets/<host>.yaml` | Encrypted secrets (private repo `johnnymo87/workstation-secrets`, PQ `age1pq1...`) |
+| `/var/lib/workstation-secrets/.sops.yaml` | sops config (which PQ age keys can decrypt) |
+| `/persist/sops-age-key.txt` (devbox) / `/var/lib/sops-age-key.txt` (cloudbox, gamebox) | Age private key (`AGE-SECRET-KEY-PQ-1`, never in git, root-only `0600`) |
+| `hosts/<host>/configuration.nix` | Secret declarations for sops-nix (`validateSopsFiles = false`, quoted runtime `defaultSopsFile`) |
 | `users/dev/home.devbox.nix`, `home.cloudbox.nix` | Bash exports for env vars (per host; there is no `home.linux.nix`) |
 | `assets/opencode/plugins/shell-env.ts` | Injects `/run/secrets/*` into every opencode bash tool call, since non-interactive shells never source `~/.bashrc` |
 

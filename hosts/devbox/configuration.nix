@@ -79,11 +79,17 @@ in
   nixpkgs.config.allowUnfree = true;
 
   # sops-nix configuration
+  # Secrets live in the private johnnymo87/workstation-secrets repo, checked out
+  # at /var/lib/workstation-secrets (0700 dev:dev) and encrypted with PQ-hybrid
+  # age1pq1... (ML-KEM-768+X25519) recipients. Quoted string + validateSopsFiles=false
+  # keeps secret files out of /nix/store and out of this public repo.
   sops = {
-    defaultSopsFile = ../../secrets/devbox.yaml;
+    defaultSopsFile = "/var/lib/workstation-secrets/devbox.yaml";
+    validateSopsFiles = false;
     age = {
       # Key will be at this path on the devbox
       keyFile = "/persist/sops-age-key.txt";
+      sshKeyPaths = [ ];
       generateKey = false;
     };
     secrets = {
@@ -1591,6 +1597,8 @@ Check:
     # its .archive-root sentinel is created by hand, never here, so an
     # unmounted /persist makes `ra` refuse instead of filling the root fs.
     "d /persist/reading-archive 0755 dev dev -"
+    # Private PQ-hybrid sops secrets checkout (johnnymo87/workstation-secrets).
+    "d /var/lib/workstation-secrets 0700 dev dev -"
   ];
 
   # User account with stable UID/GID for persistent volume ownership

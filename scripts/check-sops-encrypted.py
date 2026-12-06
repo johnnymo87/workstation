@@ -136,7 +136,34 @@ def discover_files(root: pathlib.Path) -> list[pathlib.Path]:
     return sorted(found)
 
 
+def discover_forbidden_files(root: pathlib.Path) -> list[pathlib.Path]:
+    """Find any file under secrets/ other than README.md, plus any *.sops.y{a,}ml."""
+    found: set[pathlib.Path] = set()
+    secrets_dir = root / "secrets"
+    if secrets_dir.is_dir():
+        for p in secrets_dir.rglob("*"):
+            if p.is_file() and p.name != "README.md":
+                found.add(p)
+    for pattern in ("*.sops.yaml", "*.sops.yml"):
+        for p in root.rglob(pattern):
+            if ".git" not in p.parts:
+                found.add(p)
+    return sorted(found)
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] == "--forbid":
+        found = discover_forbidden_files(pathlib.Path.cwd())
+        if found:
+            for p in found:
+                print(
+                    f"ERROR: {p}: secret files belong in private johnnymo87/workstation-secrets, not public workstation",
+                    file=sys.stderr,
+                )
+            return 1
+        print("check-sops-encrypted: OK (no secret files in public repo)")
+        return 0
+
     if len(argv) > 1:
         targets = [pathlib.Path(a) for a in argv[1:]]
     else:
