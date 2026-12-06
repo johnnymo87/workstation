@@ -32,20 +32,11 @@ review, no second review is coming.
 
 ### Determine whether this PR is lgtm-bound
 
-`~/projects/lgtm` runs an AI review daemon on a configured set of repos. If this PR is in scope, it is not landable until a non-bot reviewer (lgtm dispatches under a real human GitHub identity) APPROVES -- CI green + comments resolved is necessary but not sufficient, and a report that calls it ready without that approval is wrong. lgtm typically dispatches within ~10 min of CI going green.
+`lgtm-mono` runs an AI review daemon on a configured set of repos and publishes its effective per-cycle review scope to `~/.local/state/lgtm/mono/effective-review-scope.json` (schema v1). If this PR is in scope, it is not landable until a non-bot reviewer (lgtm dispatches under a real human GitHub identity) APPROVES -- CI green + comments resolved is necessary but not sufficient, and a report that calls it ready without that approval is wrong. lgtm typically dispatches within ~10 min of CI going green.
 
-**Two conditions, and repo presence is only the first.** A PR is lgtm-bound iff the repo is listed AND the PR's **author** is admitted. The effective allowlist is `authors ∪ reviewers ∪ repos[R].authors` (plus `onRequestAuthors`, which is admitted only when an lgtm reviewer is explicitly requested). **`reviewers` is in that union** — lgtm treats its reviewer pool as implicitly-trusted authors, since they are already trusted enough to review as. Source of truth is `filterByAuthors` in `lgtm/src/discover.ts`; `monitor-pr.py` implements it, including the back-compat rule that no author config at all means no filtering.
+**Do not hand-parse config files; run `monitor-pr.py`.** `monitor-pr.py` reads `~/.local/state/lgtm/mono/effective-review-scope.json` using the same evaluation logic as `lgtm-shepherd` (`eng-agent-platform/shepherd/src/shepherdFetch.ts` `isLgtmBound`), covering active/paused team state, `approve: comment-only`, `onRequestOnly`, `excludeAuthors`, pre-resolved `sweep` policy (`allowlist` / `allHumans` / `all` / `none`), and `onRequestAuthors` when a pool reviewer is engaged.
 
-```bash
-REPO=<owner>/<repo>; AUTHOR=$(gh pr view <n> --json author --jq .author.login)
-grep -qE "^  ${REPO}:" ~/projects/lgtm/lgtm.yml || echo "NOT lgtm-bound (repo not listed)"
-# Author admitted? Any of authors / reviewers / repo authors / onRequestAuthors.
-# Crude; prefer monitor-pr.py, which parses the sections properly.
-grep -qE "^  - ${AUTHOR}$|^      - ${AUTHOR}$" ~/projects/lgtm/lgtm.yml \
-  || echo "NOT lgtm-bound (author in no allowlist)"
-```
-
-If `~/projects/lgtm/lgtm.yml` doesn't exist on this machine (e.g. devbox), treat the PR as **not lgtm-bound**.
+On hosts without `lgtm-mono` (devbox, macOS), `monitor-pr.py` treats PRs as **not lgtm-bound**. On cloudbox (where `lgtm-mono` runs), a missing or unreadable `effective-review-scope.json` fails loud (exit 2) rather than silently answering "not bound", and a stale artifact warns loudly on stderr while keeping the last recorded scope.
 
 > ⚠ **DO NOT INFER LGTM-BOUNDNESS FROM CONFIG SHAPE — READ `discover.ts`, OR JUST WAIT LONGER.** This warning exists because the author of this very section got it wrong in the expensive direction and nearly shipped the error.
 >
