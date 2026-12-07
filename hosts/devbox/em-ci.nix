@@ -29,6 +29,11 @@
     };
     cpus = 4;
     memoryMax = "6G";
+    # devbox swaps to zram, whose pages live in host RAM: uncapped, a job at
+    # MemoryMax kept growing into it. With this cap, MemoryMax + ~1/4 of 1G is a
+    # container's real ceiling, which em-ci-failover's overflow memory gate
+    # budgets for (eternal-machinery bead 3tv22).
+    memorySwapMax = "1G";
     stateDevice = "/dev/disk/by-id/scsi-0HC_Volume_107073920";
     externalInterface = "enp1s0";
   };

@@ -123,21 +123,24 @@ if [ -n "$offline_since" ] && [ "$offline_alerted" = 0 ] &&
 fi
 
 # OVERFLOW MEMORY GATE (eternal-machinery bead 3tv22). Overflow must not starve
-# devbox's own work (the live game stack, the agent pools, test VMs). Each new
-# overflow job is budgeted at EM_CI_OVERFLOW_JOB_GB, its container's hard
-# MemoryMax (em-ci-failover.nix derives it), so even a job that runs into its cap
-# leaves devbox at least EM_CI_OVERFLOW_FLOOR_GB of MemAvailable:
+# devbox's own work (the live game stack, the agent pools, test VMs). Each
+# overflow job is budgeted at EM_CI_OVERFLOW_JOB_GB GiB, its container's
+# MemoryMax (em-ci-failover.nix derives it; em-ci.nix caps the container's swap,
+# which on devbox is zram in host RAM), above a floor of EM_CI_OVERFLOW_FLOOR_GB:
 #   room    = (MemAvailable - floor) / job    (whole jobs, never negative)
-#   allowed = room - busy devbox runners      (a job that has just started has not
-#             shown up in MemAvailable yet, so count it again; conservative)
+#   allowed = room - busy devbox runners
 # and only the first `allowed` IDLE runners of EM_CI_FALLBACK_RUNNERS (in that
-# order) get the overflow label. Busy runners do not: dropping a label never
-# touches a running job, and a runner that finishes is re-judged next pass, with
-# its job's memory freed. Measured on 12-07 (cgroup anon+shmem): Conformance
-# 2.8 GB, Agno 1.4 GB, Linters under 1 GB, Elixir 3.2 GB on gamebox. The old
-# single gate (14 GB for two 6 GB runners at once) held light overflow back for
-# hours at ~13.5 GB with the game window up; this one lets one runner in there.
-# EM_CI_OVERFLOW_MIN_MEM_GB is gone. Failover ignores the gate (gamebox is down).
+# order) get the overflow label. A busy runner is charged a full job for as long
+# as it is busy, although MemAvailable already shows part of its use: this is
+# conservative on purpose (a job that has just started shows none of it yet),
+# and with the game window up devbox never has room for two, so in practice
+# overflow is one devbox runner at a time. Busy runners lose the label; that
+# never touches a running job, and a runner that finishes is re-judged on the
+# next pass. Measured on 12-07 (cgroup anon+shmem): Conformance 2.8 GiB, Agno
+# 1.4, Linters under 1 (gamebox), Elixir 3.2 (gamebox). The old single gate
+# (14 GB, for two runners at once) held light overflow back for hours at
+# ~13.5 GB with the game window up; at that level this one admits one job.
+# Failover ignores the gate (gamebox is down).
 mem_kb=$(awk '/^MemAvailable:/ {print $2}' "${EM_CI_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
 grant=" "
 if [ "$overflow" = 1 ] && [ "$desired" = absent ]; then
@@ -155,7 +158,7 @@ if [ "$overflow" = 1 ] && [ "$desired" = absent ]; then
     fi
   done
   g=${grant# }; g=${g% }   # trimmed, for the log
-  echo "em-ci overflow: devbox MemAvailable ${mem_kb:-unknown} kB = room for $room job(s) of $EM_CI_OVERFLOW_JOB_GB GB above the $EM_CI_OVERFLOW_FLOOR_GB GB floor, $busy_n devbox runner(s) busy; overflow label on: ${g:-none}."
+  echo "em-ci overflow: devbox MemAvailable ${mem_kb:-unknown} kB = room for $room job(s) of $EM_CI_OVERFLOW_JOB_GB GiB above the $EM_CI_OVERFLOW_FLOOR_GB GiB floor, $busy_n devbox runner(s) busy; overflow label on: ${g:-none}."
 fi
 
 light=${EM_CI_LIGHT_LABEL:-}
