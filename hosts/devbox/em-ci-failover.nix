@@ -1,5 +1,5 @@
 # Reconciler for devbox runner failover.
-# Removes the em-ci label from devbox runners while gamebox runners are online,
+# Removes the em-ci label from devbox runners while primary (gamebox, cloudbox) runners are online,
 # and restores it when gamebox runners are offline (with hysteresis), or while
 # every gamebox runner is busy (overflow, eternal-machinery bead kdubj.102).
 # Design: docs/plans/2026-10-11-em-ci-gamebox-design.md, "Failover reconciler".
@@ -39,7 +39,7 @@ in
     wants = [ "network-online.target" ];
     environment = {
       EM_CI_REPO = "johnnymo87/eternal-machinery";
-      EM_CI_PRIMARY_PREFIX = "gamebox-";
+      EM_CI_PRIMARY_PREFIX = "gamebox- cloudbox-";  # primary hosts (9zwwd: cloudbox, hosts/cloudbox/em-ci.nix); runners carry their labels permanently
       EM_CI_FALLBACK_RUNNERS = lib.concatMapStringsSep " " ghName fallback;  # devbox-em-ci-1 devbox-em-ci-2
       EM_CI_CONTROL_ONLY_RUNNERS = lib.concatStringsSep " " controlOnly;  # devbox-em-ci-3: control label only, in every mode: never em-ci or em-ci-light (em-ci.nix)
       EM_CI_LABEL = "em-ci";

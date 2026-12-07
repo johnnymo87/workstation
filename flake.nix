@@ -738,8 +738,8 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
-        grep -q '^ALL PASS (101 assertions)' "$TMPDIR/f.txt" || {
-          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (101 assertions)." >&2
+        grep -q '^ALL PASS (110 assertions)' "$TMPDIR/f.txt" || {
+          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (110 assertions)." >&2
           exit 1
         }
         touch $out
@@ -986,7 +986,17 @@
           && !(lib.hasInfix "access-tokens" extra) && !(lib.hasInfix "netrc-file" extra)
           && !(lib.hasInfix "impure-env" extra) && !(lib.hasInfix "include" extra)
           && !(c.environment.etc ? "nix/netrc")
-          && !(c.sops.templates ? "nix-daemon-github-token");
+          && !(c.sops.templates ? "nix-daemon-github-token")
+          # Other ways a reachable daemon hands out power: no sandbox, host paths
+          # mounted into builds, hooks running as root, signing keys, remote
+          # builders (root's SSH key), or everyone trusted.
+          && (c.nix.settings.sandbox or true) == true
+          && (c.nix.settings.extra-sandbox-paths or [ ]) == [ ]
+          && !(c.nix.settings ? sandbox-paths)
+          && !(c.nix.settings ? post-build-hook) && !(c.nix.settings ? pre-build-hook)
+          && !(c.nix.settings ? secret-key-files)
+          && c.nix.buildMachines == [ ]
+          && !(builtins.elem "*" c.nix.settings.trusted-users);
         daemonSvc = cfg.systemd.services.nix-daemon.serviceConfig;
         checks = {
           "cloudbox: nix-daemon carries no credential (runners reach it)" = daemonClean cfg;
@@ -1031,7 +1041,35 @@
           "cloudbox: token secret root-only" = secret != null && secret.owner == "root" && secret.mode == "0400";
           "devbox: private-ci-runners not enabled" = !(devboxCfg.services.private-ci-runners.enable or false);
           "devbox: no pci-* containers" = !(builtins.any (lib.hasPrefix "pci-") (builtins.attrNames devboxCfg.containers));
-        };
+        } // lib.concatMapAttrs (host: c: let
+          # em-ci runners (modules/em-ci-runners.nix) on both aarch64 hosts. They
+          # DO reach the host nix-daemon (devenv), which is why the daemon checks
+          # above exist; here: every em-ci container is capped, fenced, and its
+          # PAT is root-only.
+          em = c.services.em-ci-runners;
+          ems = builtins.attrNames em.runners;
+          esvc = n: c.systemd.services."container@${n}";
+          eslice = c.systemd.slices.machine-emci.sliceConfig or { };
+        in {
+          "${host}: em-ci enabled with runners" = em.enable && ems != [ ];
+          "${host}: every em-ci container CPU- and memory-capped" =
+            builtins.all (n: (esvc n).serviceConfig ? CPUQuota && (esvc n).serviceConfig ? MemoryMax) ems;
+          "${host}: every em-ci container requires the egress fence" =
+            builtins.all (n: builtins.elem "em-ci-egress-fence.service" (esvc n).requires) ems;
+          "${host}: egress fence drops link-local (metadata) and private ranges" =
+            lib.hasInfix "169.254.0.0/16" (c.systemd.services.em-ci-egress-fence.script or "")
+            && lib.hasInfix "10.0.0.0/8" (c.systemd.services.em-ci-egress-fence.script or "");
+          "${host}: nixbld egress fence on (FODs from jobs cannot reach host-local services)" =
+            em.fenceBuilders && (c.systemd.services ? nixbld-egress-fence)
+            && builtins.all (x: lib.hasInfix x c.systemd.services.nixbld-egress-fence.script)
+              [ "--gid-owner nixbld" "127.0.0.0/8" "169.254.0.0/16" "10.0.0.0/8" "--dst-type LOCAL" "::1/128" ];
+          "${host}: em-ci PAT root-only" = let sec = c.sops.secrets.${em.patSecret}; in sec.owner == "root" && sec.mode == "0400";
+        } // lib.optionalAttrs (host == "cloudbox") {
+          "cloudbox: every em-ci container in machine-emci.slice" =
+            builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;
+          "cloudbox: machine-emci.slice cpuset-pinned, CPU- and memory-capped, no swap" =
+            eslice ? AllowedCPUs && eslice ? CPUQuota && eslice ? MemoryMax && (eslice.MemorySwapMax or null) == "0";
+        }) { cloudbox = cfg; devbox = devboxCfg; };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
         assert lib.assertMsg (failed == [ ]) "ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";
@@ -4308,6 +4346,11 @@
     # NixOS system configuration for GCP ARM devbox
     nixosConfigurations.cloudbox = nixpkgs.lib.nixosSystem {
       system = devboxSystem;  # aarch64-linux (same as devbox)
+      # em-ci.nix: as for devbox.
+      specialArgs = {
+        inherit (inputs) nixpkgs-unstable;
+        devenvPkg = devenv.packages.${devboxSystem}.devenv;
+      };
       modules = [
         disko.nixosModules.disko
         sops-nix.nixosModules.sops
@@ -4320,6 +4363,7 @@
         ./hosts/cloudbox/lgtm-mono.nix
         ./hosts/cloudbox/private-ci.nix
         ./hosts/cloudbox/nix-gc-floor.nix
+        ./hosts/cloudbox/em-ci.nix
       ];
     };
 
