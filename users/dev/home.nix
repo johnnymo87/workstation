@@ -19,6 +19,7 @@
     ./tec-codex-wiki-scrape.nix
     ./tec-codex-forum-scrape.nix
     ./em-journal-curator.nix
+    ./em-skill-auditor.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
     ./opencode-llm-audit.nix
