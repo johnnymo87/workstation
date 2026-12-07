@@ -10,8 +10,21 @@ let
   # em-ci and em-ci-light off them in every mode. Derived, so adding one cannot
   # be forgotten here.
   runnerCfg = config.services.em-ci-runners;
-  controlOnly = lib.mapAttrsToList (_: r: "${runnerCfg.namePrefix}-em-ci-${toString r.n}")
-    (lib.filterAttrs (_: r: r.extraLabels == [ "em-ci-control" ]) runnerCfg.runners);
+  isControlOnly = r: r.extraLabels == [ "em-ci-control" ];
+  ghName = r: "${runnerCfg.namePrefix}-em-ci-${toString r.n}";
+  controlOnly = lib.mapAttrsToList (_: ghName) (lib.filterAttrs (_: isControlOnly) runnerCfg.runners);
+  # The rest are the failover/overflow runners (em-ci-1/2), in `n` order: the
+  # overflow gate grants the first idle one first.
+  fallback = lib.sort (a: b: a.n < b.n) (lib.attrValues (lib.filterAttrs (_: r: !isControlOnly r) runnerCfg.runners));
+
+  # Budget per overflow job = the fallback runners' MemoryMax, in whole GB, so the
+  # gate tracks the cap if em-ci.nix changes it. Fails evaluation unless every
+  # fallback runner has the same cap and it is written "<n>G".
+  fallbackCaps = lib.unique (map (r: if r.memoryMax != null then r.memoryMax else runnerCfg.memoryMax) fallback);
+  overflowJobGb =
+    assert lib.assertMsg (lib.length fallbackCaps == 1 && lib.hasSuffix "G" (lib.head fallbackCaps))
+      "em-ci-failover: the fallback runners need one shared MemoryMax written as <n>G (got ${toString fallbackCaps})";
+    lib.toInt (lib.removeSuffix "G" (lib.head fallbackCaps));
 
   failover = pkgs.writeShellApplication {
     name = "em-ci-failover";
@@ -27,14 +40,19 @@ in
     environment = {
       EM_CI_REPO = "johnnymo87/eternal-machinery";
       EM_CI_PRIMARY_PREFIX = "gamebox-";
-      EM_CI_FALLBACK_RUNNERS = "devbox-em-ci-1 devbox-em-ci-2";
+      EM_CI_FALLBACK_RUNNERS = lib.concatMapStringsSep " " ghName fallback;  # devbox-em-ci-1 devbox-em-ci-2
       EM_CI_CONTROL_ONLY_RUNNERS = lib.concatStringsSep " " controlOnly;  # devbox-em-ci-3: control label only, in every mode: never em-ci or em-ci-light (em-ci.nix)
       EM_CI_LABEL = "em-ci";
       EM_CI_LIGHT_LABEL = "em-ci-light";  # bq50q: overflow gives devbox this one only (ci.yml light jobs)
       EM_CI_CONTROL_LABEL = "em-ci-control";  # bq50q: added (never removed) on devbox's runners and online gamebox runners, every pass; ci.yml's tiny control jobs
       EM_CI_TICKS = "3";
       EM_CI_OVERFLOW_TICKS = "2";   # kdubj.102: every gamebox runner busy this many passes -> devbox helps
-      EM_CI_OVERFLOW_MIN_MEM_GB = "14";  # ...unless devbox MemAvailable is below this (2 runners can take 12 GB)
+      # Overflow memory gate (eternal-machinery bead 3tv22; em-ci-failover.sh): a
+      # new overflow job needs its container's MemoryMax free above the floor.
+      # Units are GiB. With swap capped at 1G (em-ci.nix) on zram (2-4:1), the
+      # real per-container ceiling is at most ~6.5 GiB; the floor absorbs the rest.
+      EM_CI_OVERFLOW_FLOOR_GB = "6";
+      EM_CI_OVERFLOW_JOB_GB = toString overflowJobGb;
       EM_CI_ERROR_ALERT = "10";
       EM_CI_PRIMARY_OFFLINE_ALERT_H = "9";   # above the 8 h streaming-pause ceiling (RuntimeMaxSec)
     } // config.devbox.emAlerts.env;   # alerts go to #em-alerts (em-alerts.nix)

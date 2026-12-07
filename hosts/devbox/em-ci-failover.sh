@@ -10,8 +10,9 @@
 # so desired state is compared every pass, but DELETE of an absent label 404s.
 #
 # OVERFLOW (eternal-machinery bead kdubj.102): while every online gamebox runner
-# is busy for EM_CI_OVERFLOW_TICKS passes, devbox's runners carry the label too,
-# so a backlog drains on five runners instead of three. It ends once gamebox has
+# is busy for EM_CI_OVERFLOW_TICKS passes, devbox's runners carry the label too
+# (as many as devbox's memory allows: OVERFLOW MEMORY GATE below), so a backlog
+# drains on up to five runners instead of three. It ends once gamebox has
 # not been saturated for EM_CI_TICKS passes. A busy gamebox with nothing queued
 # costs nothing: a label only lets an idle runner take a job that is waiting.
 # Overflow never changes the failover state (`desired`) and sends no Slack message.
@@ -100,7 +101,7 @@ else
   unsat=$((unsat + 1)); sat=0
 fi
 if [ "$overflow" = 0 ] && [ "$sat" -ge "$EM_CI_OVERFLOW_TICKS" ]; then
-  overflow=1; echo "em-ci overflow: every gamebox runner busy for $sat passes; devbox runners take em-ci jobs too."
+  overflow=1; echo "em-ci overflow: every gamebox runner busy for $sat passes; devbox runners take overflow jobs too, as memory allows."
 elif [ "$overflow" = 1 ] && [ "$unsat" -ge "$EM_CI_TICKS" ]; then
   overflow=0; echo "em-ci overflow: over; gamebox has had a free runner for $unsat passes."
 fi
@@ -121,23 +122,59 @@ if [ -n "$offline_since" ] && [ "$offline_alerted" = 0 ] &&
     offline_alerted=1
 fi
 
-# Overflow must not starve devbox's own work (the opencode pool, test VMs, a live
-# stack): two runners can take 12 GB, so it holds back while MemAvailable is
-# under EM_CI_OVERFLOW_MIN_MEM_GB. Dropping the label never touches a running job.
+# OVERFLOW MEMORY GATE (eternal-machinery bead 3tv22). Overflow must not starve
+# devbox's own work (the live game stack, the agent pools, test VMs). Each
+# overflow job is budgeted at EM_CI_OVERFLOW_JOB_GB GiB, its container's
+# MemoryMax (em-ci-failover.nix derives it; em-ci.nix caps the container's swap,
+# which on devbox is zram in host RAM), above a floor of EM_CI_OVERFLOW_FLOOR_GB:
+#   room    = (MemAvailable - floor) / job    (whole jobs, never negative)
+#   allowed = room - busy devbox runners
+# and only the first `allowed` IDLE runners of EM_CI_FALLBACK_RUNNERS (in that
+# order) get the overflow label. A busy runner is charged a full job for as long
+# as it is busy, although MemAvailable already shows part of its use: this is
+# conservative on purpose (a job that has just started shows none of it yet),
+# and with the game window up devbox never has room for two, so in practice
+# overflow is one devbox runner at a time. Busy runners lose the label; that
+# never touches a running job, and a runner that finishes is re-judged on the
+# next pass. Measured on 12-07 (cgroup anon+shmem, peak per job): Conformance
+# 2.8 GiB on devbox, 4.2 on gamebox; Agno 1.4; Linters 1.5 (gamebox); Elixir
+# 3.2 (gamebox). Light jobs fit the 6 GiB budget. The old single gate
+# (14 GB, for two runners at once) held light overflow back for hours at
+# ~13.5 GB with the game window up; at that level this one admits one job.
+# Failover ignores the gate (gamebox is down).
 mem_kb=$(awk '/^MemAvailable:/ {print $2}' "${EM_CI_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
-mem_ok=0
-[ -n "$mem_kb" ] && [ "$mem_kb" -ge $((EM_CI_OVERFLOW_MIN_MEM_GB * 1024 * 1024)) ] && mem_ok=1
+grant=" "
+if [ "$overflow" = 1 ] && [ "$desired" = absent ]; then
+  floor_kb=$((EM_CI_OVERFLOW_FLOOR_GB * 1024 * 1024)); job_kb=$((EM_CI_OVERFLOW_JOB_GB * 1024 * 1024))
+  room=0
+  if [ -n "$mem_kb" ] && [ "$mem_kb" -gt "$floor_kb" ]; then room=$(( (mem_kb - floor_kb) / job_kb )); fi
+  busy_n=$(jq --arg r "$EM_CI_FALLBACK_RUNNERS" \
+    '($r | split(" ") | map(select(. != ""))) as $f
+     | [.runners[] | select((.name as $n | $f | index($n)) != null and .status == "online" and .busy == true)] | length' <<<"$runners")
+  allowed=$((room - busy_n)); [ "$allowed" -gt 0 ] || allowed=0
+  for name in $EM_CI_FALLBACK_RUNNERS; do
+    [ "$allowed" -gt 0 ] || break
+    if jq -e --arg n "$name" 'any(.runners[]; .name == $n and .status == "online" and .busy == false)' >/dev/null <<<"$runners"; then
+      grant="$grant$name "; allowed=$((allowed - 1))
+    fi
+  done
+  g=${grant# }; g=${g% }   # trimmed, for the log
+  echo "em-ci overflow: devbox MemAvailable ${mem_kb:-unknown} kB = room for $room job(s) of $EM_CI_OVERFLOW_JOB_GB GiB above the $EM_CI_OVERFLOW_FLOOR_GB GiB floor, $busy_n devbox runner(s) busy; overflow label on: ${g:-none}."
+fi
 
 light=${EM_CI_LIGHT_LABEL:-}
 want=$desired          # EM_CI_LABEL
 want_light=$desired    # EM_CI_LIGHT_LABEL, when set
-if [ "$overflow" = 1 ]; then
-  if [ "$mem_ok" = 1 ]; then
-    if [ -n "$light" ]; then want_light=present; else want=present; fi
-  else
-    echo "em-ci overflow: held back, devbox MemAvailable ${mem_kb:-unknown} kB is under $EM_CI_OVERFLOW_MIN_MEM_GB GB."
+# Overflow is per runner (the gate above): $grant decides, the label is the light
+# one when EM_CI_LIGHT_LABEL is set, else EM_CI_LABEL.
+runner_wants() { # $1 runner name -> sets w, wl
+  w=$want; wl=$want_light
+  if [ "$overflow" = 1 ] && [ "$desired" = absent ]; then
+    local gw=absent
+    case "$grant" in *" $1 "*) gw=present ;; esac
+    if [ -n "$light" ]; then wl=$gw; else w=$gw; fi
   fi
-fi
+}
 
 write_failed=0
 reconcile() { # $1 runner name, $2 label, $3 present|absent
@@ -153,8 +190,9 @@ reconcile() { # $1 runner name, $2 label, $3 present|absent
   fi
 }
 for name in $EM_CI_FALLBACK_RUNNERS; do
-  reconcile "$name" "$EM_CI_LABEL" "$want"
-  [ -z "$light" ] || reconcile "$name" "$light" "$want_light"
+  runner_wants "$name"
+  reconcile "$name" "$EM_CI_LABEL" "$w"
+  [ -z "$light" ] || reconcile "$name" "$light" "$wl"
 done
 # Control-only runners never carry the heavy or light label, whatever the mode.
 for name in ${EM_CI_CONTROL_ONLY_RUNNERS:-}; do
@@ -183,6 +221,7 @@ fi
 if [ "$write_failed" = 1 ]; then
   want_desc="$EM_CI_LABEL $want"
   [ -z "$light" ] || want_desc="$want_desc, $light $want_light"
+  [ "$overflow" = 0 ] || [ "$desired" = present ] || want_desc="$want_desc (overflow label on:$grant)"
   [ -z "$control" ] || want_desc="$want_desc, $control present"
   write_errors=$((write_errors + 1))
   [ "$write_errors" -ne "$EM_CI_ERROR_ALERT" ] ||
