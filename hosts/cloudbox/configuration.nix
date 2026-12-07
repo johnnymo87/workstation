@@ -2500,7 +2500,8 @@ ${serveIdCase}
   # and M6 cutover both bounce the pool through this target).
   systemd.targets.opencode-serve-pool = {
     description = "OpenCode serve pool (K warm serves on one opencode.db)";
-    wantedBy = [ "multi-user.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     after = [ "pigeon-daemon.service" ];
     wants = map (p: "opencode-serve@${toString p}.service") servePool.ports;
   };
@@ -3320,7 +3321,8 @@ EOF
 
   systemd.timers.opencode-serve-canary = {
     description = "Minutely OpenCode serve pool liveness canary";
-    wantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     timerConfig = {
       OnCalendar = "minutely";
       AccuracySec = "15s";
@@ -3584,7 +3586,8 @@ EOF
 
   systemd.timers.opencode-plugin-canary = {
     description = "Minutely OpenCode plugin-load canary";
-    wantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     timerConfig = {
       OnCalendar = "minutely";
       AccuracySec = "15s";
@@ -4364,7 +4367,8 @@ Check:
 
   systemd.timers.opencode-phantom-busy-sweeper = {
     description = "Periodic phantom-busy message finalization";
-    wantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     timerConfig = {
       OnCalendar = "*:0/5";
       AccuracySec = "30s";
@@ -4385,7 +4389,8 @@ Check:
   # slice and miss precisely the rare long holds that matter.
   systemd.services.opencode-lockprobe = {
     description = "Sample opencode.db write-lock holds and serve event-loop freezes (read-only)";
-    wantedBy = [ "multi-user.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     # Not Requires=: the probe must keep running (and keep emitting the rollup
     # heartbeat) across a pool restart, precisely so a reset is visible in the
     # data as a PID change rather than as a silent gap.
@@ -6050,8 +6055,8 @@ EOF
   systemd.services.opencode-frontdoor = {
     description = "opencode-frontdoor (opaque single-port reverse proxy for the serve pool)";
 
-    # Auto-starts on boot. Safe to run now because nothing points at it until Phase 7.
-    wantedBy = [ "multi-user.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
 
     # DM5/M6: Order after network, pigeon-daemon, and the serve-pool target.
     # Use wants (SOFT deps) only. Do NOT use requires: the front door must still
@@ -6407,7 +6412,8 @@ EOF
 
   systemd.timers.opencode-frontdoor-canary = {
     description = "Minutely OpenCode frontdoor liveness canary";
-    wantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    wantedBy = [ ];
     timerConfig = {
       OnCalendar = "minutely";
       AccuracySec = "15s";

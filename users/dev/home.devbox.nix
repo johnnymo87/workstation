@@ -1023,7 +1023,8 @@ ${serveIdCase}
       X-SwitchMethod = "keep-old";
     };
     Install = {
-      WantedBy = [ "default.target" ];
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      WantedBy = [ ];
     };
   };
 
@@ -1037,6 +1038,7 @@ ${serveIdCase}
     Unit = {
       Description = "Pre-enabled JSC debugger wedge-watcher for opencode-serve@%i";
       After = [ "opencode-serve@%i.service" ];
+      PartOf = [ "opencode-serve-pool.target" ];
       StartLimitIntervalSec = 0;
     };
     Service = {
@@ -1292,7 +1294,8 @@ ${serveIdCase}
       OnCalendar = "minutely";
       AccuracySec = "15s";
     };
-    Install.WantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # opencode-frontdoor (devbox convergence) — the opaque single-port reverse
@@ -1347,7 +1350,8 @@ ${serveIdCase}
       # proxied request); raise the fd ceiling well above the default.
       LimitNOFILE = 65536;
     };
-    Install.WantedBy = [ "default.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # opencode-frontdoor's own liveness canary (§7 isolation kit). Probes the
@@ -1643,7 +1647,8 @@ EOF
       OnCalendar = "minutely";
       AccuracySec = "15s";
     };
-    Install.WantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # The canary crashing is itself a silent failure -- the shape this whole bead
@@ -1675,7 +1680,8 @@ down and its silence means nothing. This host has no second leg.
       OnCalendar = "minutely";
       AccuracySec = "15s";
     };
-    Install.WantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # Phantom-busy sweeper (workstation-utnw, 2026-07-03). When a serve dies
@@ -1924,7 +1930,8 @@ down and its silence means nothing. This host has no second leg.
       OnCalendar = "*:0/5";
       AccuracySec = "30s";
     };
-    Install.WantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # TeamClaude CLI on PATH so the interactive seed flow works:

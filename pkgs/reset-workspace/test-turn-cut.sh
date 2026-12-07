@@ -165,22 +165,26 @@ else bad "failed notify: rc=$RC $OUT"; fi
 
 # ---- call sites in the built script --------------------------------------------
 line_of() { grep -n -m1 -F -- "$1" "$src" | cut -d: -f1; }
-snap_oc="$(line_of 'if turn_cut_snapshot_opencode "$POOL_SCOPE"')"
-restart_pool="$(line_of '    restart_pool_target "$POOL_SCOPE"')"
-add_oc="$(line_of 'TURN_CUT_SNAPS+=("$TURN_CUT_OC")')"
+# workstation-i0hi.6 (T5 soak): opencode-serve-pool restart is removed from the
+# main flow; only goose-serve is restarted. `restart_pool_target` must appear
+# only in its function definition (no non-comment call sites).
+if [ "$(grep -v '^[[:space:]]*#' "$src" | grep -c 'restart_pool_target')" -eq 1 ]; then
+  ok "opencode-serve-pool restart call site removed from built script"
+else
+  bad "restart_pool_target appears outside its definition in built script"
+fi
 snap_g="$(line_of 'if turn_cut_snapshot_goose; then turn_cut_goose_ok=1; fi')"
 restart_g="$(line_of 'sudo -n systemctl restart "$GOOSE_UNIT"')"
 add_g="$(line_of 'TURN_CUT_SNAPS+=("$TURN_CUT_GOOSE")')"
 notify="$(grep -n -m1 -x -F '    turn_cut_notify' "$src" | cut -d: -f1)"
 report="$(line_of '    shada_watch_report "$nvim_exited"')"
-for v in snap_oc restart_pool add_oc snap_g restart_g add_g notify report; do
+for v in snap_g restart_g add_g notify report; do
   [ -n "${!v}" ] || bad "call site $v not found in the built script"
 done
-if [ "$fail" -eq 0 ] && [ "$snap_oc" -lt "$restart_pool" ] && [ "$restart_pool" -lt "$add_oc" ] \
-   && [ "$add_oc" -lt "$snap_g" ] && [ "$snap_g" -lt "$restart_g" ] && [ "$restart_g" -lt "$add_g" ] \
+if [ "$fail" -eq 0 ] && [ "$snap_g" -lt "$restart_g" ] && [ "$restart_g" -lt "$add_g" ] \
    && [ "$add_g" -lt "$notify" ] && [ "$notify" -lt "$report" ]; then
-  ok "order: snapshot < restart < record, opencode then goose, notify before the ShaDa report"
-else bad "call-site order: $snap_oc $restart_pool $add_oc $snap_g $restart_g $add_g $notify $report"; fi
+  ok "order: snapshot < restart < record for goose, notify before the ShaDa report"
+else bad "call-site order: $snap_g $restart_g $add_g $notify $report"; fi
 # The goose restart failure path must un-record the snapshot.
 if awk -v a="$restart_g" 'NR>a && NR<a+6' "$src" | grep -q 'turn_cut_goose_ok=0'; then
   ok "a failed goose restart notifies nobody"

@@ -513,9 +513,8 @@ EOF
       log ""
       log "About to:"
       log "  1. Exit all dev-owned nvim processes one at a time (SIGKILL only stragglers)"
-      log "  2. Restart opencode-serve-pool.target (this Claude session's TUI will reconnect)"
-      log "  3. Restart $GOOSE_UNIT if this host has one (kills any in-flight goose turn)"
-      log "  4. Message every session whose turn steps 2-3 cut, via pigeon (workstation-dg6)"
+      log "  2. Restart $GOOSE_UNIT if this host has one (kills any in-flight goose turn)"
+      log "  3. Message every session whose turn step 2 cut, via pigeon (workstation-dg6)"
       log ""
 
       if [ "$YES" -ne 1 ]; then
@@ -570,7 +569,6 @@ EOF
 
     # ---- Destructive Tail Phase ----
     OWNS_SENTINEL=1
-    POOL_SCOPE="$(pool_scope)"
 
     # ---- ShaDa helpers (used by Step 3's pre-walk guard and by Step 3.5) ----
     SHADA_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nvim/shada"
@@ -1128,158 +1126,9 @@ EOF2
       log "skipping worktree prune (work not on PATH or $MONO_ROOT is not a git repo)"
     fi
 
-    # ---- Step 5: Restart the opencode serve pool ----
-    # mn9r M5: opencode-serve is no longer a single unit — it's a K-serve pool
-    # behind opencode-serve-pool.target (templated opencode-serve@<port>.service
-    # instances, PartOf the target so ONE target restart fans out to all K). The
-    # old `opencode-serve.service` unit no longer exists, which broke the nightly
-    # reset (03:00: "Unit opencode-serve.service not found"). Restart the target.
-    #
-    # Host-aware restart. Scope was computed ONCE as POOL_SCOPE at the top of
-    # the destructive tail (see pool_scope), so the restart and the readiness
-    # poll below cannot disagree. The pool target
-    # runs as a USER target on devbox (~/.config/systemd/user/; restart via
-    # `systemctl --user`, no sudo) and as a SYSTEM target on cloudbox
-    # (hosts/cloudbox/configuration.nix; restart via passwordless sudo). The
-    # target's PartOf= linkage makes the restart propagate to every
-    # opencode-serve@<port>.service instance (a target's Wants= alone would
-    # NOT).
-    update_sentinel "started" "restart-pool"
-    log "restarting opencode-serve-pool.target..."
-
-    mapfile -t pool_ports < <(discover_pool_ports "$POOL_SCOPE")
-    declare -A BEFORE_TS=()
-    before_read_ok=1
-    if [ "''${#pool_ports[@]}" -eq 0 ]; then
-      log "WARNING: could not discover pool instances; restart postcondition NOT verified"
-      update_sentinel "started" "restart-pool-unverified"
-      before_read_ok=0
-    else
-      for port in "''${pool_ports[@]}"; do
-        ts="$(get_unit_monotonic_ts "$POOL_SCOPE" "$port")"
-        if [ -z "$ts" ]; then
-          log "  WARNING: could not read ExecMainStartTimestampMonotonic for serve port $port before restart"
-          before_read_ok=0
-        else
-          BEFORE_TS["$port"]="$ts"
-          log "  port $port ExecMainStartTimestampMonotonic before restart: $ts"
-        fi
-      done
-      if [ "$before_read_ok" -eq 0 ]; then
-        log "WARNING: some BEFORE monotonic timestamp reads failed; restart postcondition NOT fully verifiable"
-        update_sentinel "started" "restart-pool-unverified"
-      fi
-    fi
-
-    # As late as possible before the restart, so a turn that finishes in
-    # between is the only thing it can get wrong (and notify re-checks that).
-    turn_cut_oc_ok=0
-    if turn_cut_snapshot_opencode "$POOL_SCOPE" ''${pool_ports[@]+"''${pool_ports[@]}"}; then
-      turn_cut_oc_ok=1
-    fi
-
-    restart_pool_target "$POOL_SCOPE"
-    # restart_pool_target dies unless the restart was issued, so the turns in
-    # the snapshot were cut; the health poll below decides nothing about that.
-    if [ "$turn_cut_oc_ok" -eq 1 ]; then TURN_CUT_SNAPS+=("$TURN_CUT_OC"); fi
-
-    update_sentinel "started" "health-poll"
-    # mn9r M7: confirm readiness for EVERY serve in the pool, not just serve-0.
-    # Discover the pool's endpoints from the target's Wants= (generated from
-    # serve-pool.nix, the single source of truth) using the same scope we
-    # restarted under, so this can't drift from the actual pool and degrades to
-    # $OPENCODE_URL (serve-0) if discovery yields nothing.
-    # INFRA exemption: must probe each pool member directly (per-serve liveness can't be verified through the opaque door).
-    mapfile -t serve_health_urls < <(discover_pool_urls "$POOL_SCOPE")
-
-    log "polling /global/health for ''${#serve_health_urls[@]} serve(s): ''${serve_health_urls[*]}"
-    # --max-time 3 is load-bearing: without it, a single hung curl (e.g. TCP
-    # connected before serve's HTTP listener was ready, then read blocked
-    # indefinitely) wedges the whole script. Observed in the wild on
-    # 2026-05-16: curl parked for 6+ hours despite serve being healthy.
-    # The bash `while` can't re-check the deadline while wait4()'d on the
-    # curl child.
-    DEADLINE=$(($(date +%s) + 30))
-    pending=("''${serve_health_urls[@]}")
-    while [ "$(date +%s)" -lt "$DEADLINE" ] && [ "''${#pending[@]}" -gt 0 ]; do
-      still=()
-      for u in "''${pending[@]}"; do
-        # frontdoor-exempt(C5): per-serve readiness after restart; must confirm every member, not one
-        if curl -sf --max-time 3 \
-          ''${SERVE_AUTH_CURL_ARGS[@]+"''${SERVE_AUTH_CURL_ARGS[@]}"} \
-          "$u/global/health" >/dev/null 2>&1; then
-          log "  serve healthy: $u"
-        else
-          still+=("$u")
-        fi
-      done
-      pending=(''${still[@]+"''${still[@]}"})
-      [ "''${#pending[@]}" -eq 0 ] && break
-      sleep 0.5
-    done
-    if [ "''${#pending[@]}" -gt 0 ]; then
-      die "opencode serve pool did not become fully healthy within 30s (still down: ''${pending[*]})"
-    fi
-
-    # Assert restart postcondition: each pool instance's ExecMainStartTimestampMonotonic strictly increased
-    if [ "''${#pool_ports[@]}" -gt 0 ]; then
-      eval_args=()
-      for port in "''${pool_ports[@]}"; do
-        old_ts="''${BEFORE_TS[$port]:-}"
-        new_ts="$(get_unit_monotonic_ts "$POOL_SCOPE" "$port")"
-        eval_args+=("''${old_ts}" "''${new_ts}")
-        if [ -z "$old_ts" ] || [ -z "$new_ts" ]; then
-          log "  WARNING: serve port $port timestamp read failed (before: ''${old_ts:-FAILED}, after: ''${new_ts:-FAILED})"
-        elif ! is_timestamp_increased "$old_ts" "$new_ts"; then
-          log "  WARNING: serve port $port ExecMainStartTimestampMonotonic did not increase (before: $old_ts, after: $new_ts)"
-        else
-          log "  serve port $port verified restarted (before: $old_ts, after: $new_ts)"
-        fi
-      done
-
-      outcome="$(evaluate_restart_outcome ''${eval_args[@]+"''${eval_args[@]}"})"
-      if [ "$outcome" = "verified-failed" ]; then
-        log "WARNING: pool restart assertion failed; retrying restart once..."
-        restart_pool_target "$POOL_SCOPE"
-        # Re-poll health after retry
-        DEADLINE=$(($(date +%s) + 30))
-        pending=("''${serve_health_urls[@]}")
-        while [ "$(date +%s)" -lt "$DEADLINE" ] && [ "''${#pending[@]}" -gt 0 ]; do
-          still=()
-          for u in "''${pending[@]}"; do
-            # frontdoor-exempt(C5): per-serve readiness after restart; must confirm every member, not one
-            if curl -sf --max-time 3 \
-              ''${SERVE_AUTH_CURL_ARGS[@]+"''${SERVE_AUTH_CURL_ARGS[@]}"} \
-              "$u/global/health" >/dev/null 2>&1; then
-              log "  serve healthy: $u"
-            else
-              still+=("$u")
-            fi
-          done
-      pending=(''${still[@]+"''${still[@]}"})
-      [ "''${#pending[@]}" -eq 0 ] && break
-      sleep 0.5
-    done
-        if [ "''${#pending[@]}" -gt 0 ]; then
-          die "opencode serve pool did not become fully healthy after retry within 30s (still down: ''${pending[*]})"
-        fi
-
-        for port in "''${pool_ports[@]}"; do
-          old_ts="''${BEFORE_TS[$port]:-}"
-          new_ts="$(get_unit_monotonic_ts "$POOL_SCOPE" "$port")"
-          if [ -n "$old_ts" ] && [ -n "$new_ts" ] && ! is_timestamp_increased "$old_ts" "$new_ts"; then
-            die "opencode serve port $port failed to restart (ExecMainStartTimestampMonotonic did not increase: before $old_ts, after $new_ts)"
-          fi
-        done
-      elif [ "$outcome" = "unverifiable" ]; then
-        log "WARNING: pool restart postcondition unverifiable; continuing reset without retry"
-        update_sentinel "started" "restart-pool-unverified"
-      else
-        log "pool restart verified for all ports"
-      fi
-    else
-      log "WARNING: could not discover pool instances; restart postcondition NOT verified"
-    fi
+    # ---- Step 5: OpenCode serve pool restart removed (workstation-i0hi.6, T5 soak) ----
+    # OpenCode runtime units are stopped for the reversible 1-week soak; helpers
+    # stay intact until Wave 6 (T7b).
 
     # ---- Step 6: Restart goose-serve ----
     # goose sessions run on their own serve (goose-serve.service, :4080), which

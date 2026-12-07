@@ -1445,7 +1445,8 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
       OnUnitActiveSec = "15min";
       RandomizedDelaySec = "2min";
     };
-    Install.WantedBy = [ "timers.target" ];
+    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+    Install.WantedBy = [ ];
   };
 
   # lgtm-sessions: list active OpenCode sessions dispatched by lgtm.

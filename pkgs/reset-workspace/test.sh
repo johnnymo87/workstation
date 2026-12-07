@@ -369,7 +369,6 @@ if [ -f "$default_nix" ]; then
   want_grep "source defines get_pool_wants"               'get_pool_wants() {'
   want_grep "source defines pool_health_urls_from_wants" 'pool_health_urls_from_wants() {'
   want_grep "source reads the pool target Wants="         'show -p Wants --value opencode-serve-pool.target'
-  want_grep "source polls each discovered serve URL"      'serve_health_urls'
   want_grep "source defines pool_scope"                    'pool_scope() {'
   want_grep "source defines discover_pool_urls"            'discover_pool_urls() {'
   want_grep "pool discovery reads Wants unprivileged first" 'wants="$(systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"'
@@ -377,9 +376,6 @@ if [ -f "$default_nix" ]; then
   want_grep "pool_scope checks the user pool target"       'systemctl --user is-active --quiet opencode-serve-pool.target'
   want_grep "pool discovery user-scope read"               'wants="$(systemctl --user show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"'
   want_grep "pool discovery parses via the pure helper"    'pool_health_urls_from_wants "$wants" "$OPENCODE_URL"'
-  want_grep "source computes the pool scope once" 'POOL_SCOPE="$(pool_scope)"'
-  want_grep "restart reuses the precomputed scope"        'restart_pool_target "$POOL_SCOPE"'
-  want_grep "post-restart poll reuses discover_pool_urls" 'serve_health_urls < <(discover_pool_urls "$POOL_SCOPE")'
   refuse_grep "no non-pausing read in health poll"        '< <(:)'
   want_grep "health poll pauses via sleep"               'sleep 0.5'
   # workstation-px2p & workstation-3smg: process detachment & sentinel status
@@ -402,9 +398,6 @@ if [ -f "$default_nix" ]; then
   want_grep_func_content "update_sentinel checks OWNS_SENTINEL" "update_sentinel" "OWNS_SENTINEL"
   want_grep "source defines evaluate_restart_outcome"     'evaluate_restart_outcome() {'
   refuse_grep "does not retry on unverifiable"            'pool restart assertion failed or unverified'
-  want_grep "retry is only on verified-failed"            'outcome" = "verified-failed"'
-  want_grep "unverifiable logs warning and continues"     'outcome" = "unverifiable"'
-  want_grep "discovery failure warning is logged"         'WARNING: could not discover pool instances; restart postcondition NOT verified'
 
   # The sentinel must be written before pkill
   sentinel_line=$(grep -n 'update_sentinel "started" "kill-nvim"' "$default_nix" | head -1 | cut -d: -f1)
@@ -618,11 +611,11 @@ if [ -f "$default_nix" ]; then
   # at 03:00:57 -- during the prune/restart steps, 53s past the report -- that the
   # in-band instrument could not see. A measurement that stops before the run does
   # cannot substantiate a claim about the run.
-  restart_line2=$(grep -n 'restart_pool_target "$POOL_SCOPE"' "$default_nix" | head -1 | cut -d: -f1 || true)
+  restart_line2=$(grep -n 'sudo -n systemctl restart "$GOOSE_UNIT"' "$default_nix" | head -1 | cut -d: -f1 || true)
   if [ -n "$wstop_line" ] && [ -n "$restart_line2" ] && [ "$wstop_line" -gt "$restart_line2" ]; then
-    echo "ok: the measurement window covers the pool restart too"
+    echo "ok: the measurement window covers the goose restart too"
   else
-    echo "FAIL: the report must outlast the pool restart (report at ${wstop_line:-?}, restart at ${restart_line2:-?})"; fail=1
+    echo "FAIL: the report must outlast the goose restart (report at ${wstop_line:-?}, restart at ${restart_line2:-?})"; fail=1
   fi
   # It must start AFTER the re-exec dance, or a manual run started from a serve
   # cgroup loses its watcher to the pool restart mid-reset and under-reports.
@@ -649,31 +642,28 @@ if [ -f "$default_nix" ]; then
   want_grep "prune targets the mono primary root"        '/projects/mono'
   want_grep "prune is guarded by command -v work"        'command -v work >/dev/null 2>&1 && [ -e "$MONO_ROOT/.git" ]'
   want_grep "prune failure is non-fatal to the reset"    'work --prune-merged failed (non-fatal)'
-  # F3: The prune must run before the pool restart, so a pool failure cannot
-  # skip worktree pruning.
+  # workstation-i0hi.6 (T5 soak): opencode-serve-pool restart removed; prune
+  # runs before goose-serve restart.
   prune_line=$(grep -n 'work --prune-merged' "$default_nix" | head -1 | cut -d: -f1)
-  restart_line=$(grep -n 'restart_pool_target "$POOL_SCOPE"' "$default_nix" | head -1 | cut -d: -f1)
-  if [ -n "$prune_line" ] && [ -n "$restart_line" ] && [ "$prune_line" -lt "$restart_line" ]; then
-    echo "ok: worktree prune runs before the pool restart"
+  goose_line=$(grep -n 'sudo -n systemctl restart "$GOOSE_UNIT"' "$default_nix" | head -1 | cut -d: -f1)
+  if [ -n "$prune_line" ] && [ -n "$goose_line" ] && [ "$prune_line" -lt "$goose_line" ]; then
+    echo "ok: worktree prune runs before goose restart"
   else
-    echo "FAIL: prune must precede pool restart (prune at ${prune_line:-?}, restart at ${restart_line:-?})"; fail=1
+    echo "FAIL: prune must precede goose restart (prune at ${prune_line:-?}, goose at ${goose_line:-?})"; fail=1
   fi
 
-  # workstation-mrfu: goose-serve is bounced too, with non-interactive sudo
-  # (the destructive phase has stdin=/dev/null), AFTER the opencode pool (so a
-  # goose failure cannot skip the pool restart), and its failure is raised
-  # only after the ShaDa report. honkd must never be restarted by the reset.
+  # workstation-mrfu: goose-serve is bounced with non-interactive sudo (the
+  # destructive phase has stdin=/dev/null), and its failure is raised only
+  # after the ShaDa report. honkd must never be restarted by the reset.
   want_grep "goose-serve is restarted"                   'sudo -n systemctl restart "$GOOSE_UNIT"'
   want_grep "goose restart skipped when unit absent"     '[ "$goose_load" != "loaded" ]'
   want_grep "goose health is polled with a bounded curl" 'curl -sf --max-time 3 "$GOOSE_STATUS_URL"'
-  goose_line=$(grep -n 'sudo -n systemctl restart "$GOOSE_UNIT"' "$default_nix" | head -1 | cut -d: -f1)
-  last_pool_line=$(grep -n 'restart_pool_target "$POOL_SCOPE"' "$default_nix" | tail -1 | cut -d: -f1)
   report_line=$(grep -n 'shada_watch_report "$nvim_exited"' "$default_nix" | head -1 | cut -d: -f1)
   raise_line=$(grep -n '\[ -z "$GOOSE_FAILED" \] || die' "$default_nix" | head -1 | cut -d: -f1)
-  if [ -n "$goose_line" ] && [ -n "$last_pool_line" ] && [ "$goose_line" -gt "$last_pool_line" ]; then
-    echo "ok: goose restart runs after the pool restart"
+  if grep -qF 'restart_pool_target "$POOL_SCOPE"' "$default_nix"; then
+    echo "FAIL: opencode-serve-pool restart should be removed (workstation-i0hi.6)"; fail=1
   else
-    echo "FAIL: goose restart must follow the pool restart (goose at ${goose_line:-?}, pool at ${last_pool_line:-?})"; fail=1
+    echo "ok: opencode-serve-pool restart is removed"
   fi
   if [ -n "$raise_line" ] && [ -n "$report_line" ] && [ "$raise_line" -gt "$report_line" ]; then
     echo "ok: goose failure is raised after the ShaDa report"
