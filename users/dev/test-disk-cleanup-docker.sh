@@ -370,10 +370,10 @@ else
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
-if grep -q '^builder prune .*--filter until=' "$calls"; then
-  pass "prunes build cache with an until filter"
+if grep -q '^builder prune -af .*--filter until=' "$calls"; then
+  pass "prunes build cache with -a and an until filter"
 else
-  fail "prunes build cache with an until filter" \
+  fail "prunes build cache with -a and an until filter" \
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
@@ -541,6 +541,33 @@ if grep -qE '^image prune -f ' "$calls"; then
   pass "DOCKER_IMAGE_PRUNE_ALL_PCT is honoured from the environment"
 else
   fail "DOCKER_IMAGE_PRUNE_ALL_PCT is honoured from the environment" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+# Build-cache size cap is gated on the same disk-pressure threshold: under
+# pressure it enforces --max-used-space so shared BuildKit parent layers cannot
+# grow unboundedly; below pressure it relies on the until filter alone.
+run_harness "$fixture" FAKE_ROOT_PCT=45
+if ! grep -q '^builder prune .*--max-used-space' "$calls"; then
+  pass "below the threshold, does not enforce builder --max-used-space cap"
+else
+  fail "below the threshold, does not enforce builder --max-used-space cap" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=70
+if grep -q '^builder prune -af --max-used-space 8G' "$calls"; then
+  pass "at the threshold, enforces builder --max-used-space cap"
+else
+  fail "at the threshold, enforces builder --max-used-space cap" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=70 DOCKER_BUILD_CACHE_MAX_SPACE=4G
+if grep -q '^builder prune -af --max-used-space 4G' "$calls"; then
+  pass "DOCKER_BUILD_CACHE_MAX_SPACE reaches builder prune --max-used-space"
+else
+  fail "DOCKER_BUILD_CACHE_MAX_SPACE reaches builder prune --max-used-space" \
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
