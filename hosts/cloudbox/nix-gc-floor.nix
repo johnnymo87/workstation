@@ -45,6 +45,7 @@ in
       IOWriteBandwidthMax = "/nix/store 80M";
       IOReadIOPSMax = "/nix/store 500";
       IOWriteIOPSMax = "/nix/store 500";
+      MemoryHigh = "1536M";
       MemoryMax = "2G";
       MemorySwapMax = "0";
       Nice = 19;

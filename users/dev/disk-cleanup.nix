@@ -169,11 +169,18 @@ let
   '';
 
   cleanupTmpGcRootsPy = pkgs.writeText "cleanup-tmp-gcroots.py" ''
-    import os, subprocess, time
+    import os, sqlite3, subprocess, time
+
+    ${pathsInUsePy}
+
+    ${sessionOwnsPy}
 
     now = time.time()
     cutoff = now - 14 * 86400
     uid = os.getuid()
+    session_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
+    goose_db = GOOSE_SESSION_DB_DEFAULT
+
     try:
         roots = subprocess.check_output(
             ["nix-store", "--gc", "--print-roots"], text=True
@@ -181,7 +188,8 @@ let
     except Exception:
         roots = []
 
-    removed = 0
+    cands = []
+    protected_parents = []
     for line in roots:
         if "/proc/" in line or " -> " not in line:
             continue
@@ -193,11 +201,35 @@ let
         except OSError:
             continue
         if st.st_uid == uid and os.path.islink(lhs) and st.st_mtime < cutoff:
-            try:
-                os.unlink(lhs)
-                removed += 1
-            except OSError:
-                pass
+            parent = os.path.dirname(lhs)
+            # Protect links inside a nested scratch dir that is actively held
+            # by a process or recent agent session (do not check /tmp or
+            # /tmp/opencode container dirs themselves).
+            guard_dir = parent if parent not in ("/tmp", "/tmp/opencode") else None
+            cands.append((lhs, guard_dir))
+            if guard_dir:
+                protected_parents.append(guard_dir)
+
+    inuse = set()
+    if protected_parents:
+        try:
+            inuse = paths_in_use(protected_parents)
+        except OSError:
+            # Fail safe for nested links if /proc cannot be read.
+            inuse = set(protected_parents)
+
+    removed = 0
+    for lhs, guard_dir in cands:
+        if guard_dir:
+            if guard_dir in inuse:
+                continue
+            if session_owns(guard_dir, session_db, goose_db_path=goose_db) != "free":
+                continue
+        try:
+            os.unlink(lhs)
+            removed += 1
+        except OSError:
+            pass
 
     if removed:
         print(f"[disk-cleanup] Unlinked {removed} stale /tmp nix GC-root symlinks (>14d)")
@@ -356,7 +388,7 @@ let
             try: st = os.lstat(p)
             except OSError: continue
             if st.st_uid != os.getuid(): continue
-            if st.st_mtime >= cutoff: continue      # cheap reject first
+            if cutoff <= st.st_mtime <= max_plausible_mtime: continue  # cheap reject first
             mb, newest = measure(p)                 # then the honest test
             if newest >= cutoff:
                 print(f"  keep {mb}M {p} (touched {(time.time()-newest)/86400:.1f}d ago, nested)")
@@ -2359,20 +2391,23 @@ lib.mkMerge [
 
         # Idle goose-upgrade-probe Rust target dir (bead workstation-cvau:
         # outside ~/projects so cargo-reap never saw it; reached 37.7 GiB).
-        # Remove only when no probe holds its flock and nothing inside has been
-        # touched in the last 7 days.
+        # Hold the probe's flock across both the freshness check and rm -rf so
+        # a probe starting mid-delete cannot lose its CARGO_TARGET_DIR.
         local probe_target="$HOME/.cache/goose-upgrade-probe/honk-target"
         local probe_lock="/run/user/$(id -u)/goose-upgrade-probe.lock"
         if [ -d "$probe_target" ]; then
-          if flock -n "$probe_lock" true 2>/dev/null; then
-            if [ -z "$(find "$probe_target" -mtime -7 -print -quit 2>/dev/null)" ]; then
-              size=$(du -sh "$probe_target" 2>/dev/null | cut -f1)
-              rm -rf "$probe_target"
-              log "Removed idle $probe_target ($size)"
+          (
+            exec 9>>"$probe_lock"
+            if flock -n 9; then
+              if [ -z "$(find "$probe_target" -mtime -7 -print -quit 2>/dev/null)" ]; then
+                size=$(du -sh "$probe_target" 2>/dev/null | cut -f1)
+                rm -rf "$probe_target"
+                log "Removed idle $probe_target ($size)"
+              fi
+            else
+              log "Keeping $probe_target (goose-upgrade-probe lock held)"
             fi
-          else
-            log "Keeping $probe_target (goose-upgrade-probe lock held)"
-          fi
+          ) || log "WARN: honk-target cleanup failed"
         fi
 
         # Stale /var/tmp/goose-probe.* scratch dirs (>7d, owned by this user)
@@ -2779,8 +2814,10 @@ lib.mkMerge [
       StandardError = "journal";
       Nice = 19;
       IOSchedulingClass = "idle";
-      MemoryMax = "2G";
+      MemoryHigh = "2G";
+      MemoryMax = "4G";
       MemorySwapMax = "0";
+      OOMPolicy = "continue";
       Environment = [
         "HOME=%h"
         # /run/wrappers/bin must precede /run/current-system/sw/bin so `sudo`
@@ -3604,8 +3641,10 @@ lib.mkMerge [
       # full pass is a few tens of seconds of I/O.
       Nice = 19;
       IOSchedulingClass = "idle";
-      MemoryMax = "1G";
+      MemoryHigh = "1G";
+      MemoryMax = "2G";
       MemorySwapMax = "0";
+      OOMPolicy = "continue";
       Environment = [
         "HOME=%h"
         "PATH=/run/current-system/sw/bin"
@@ -3710,8 +3749,10 @@ lib.mkMerge [
       StandardError = "journal";
       Nice = 19;
       IOSchedulingClass = "idle";
-      MemoryMax = "1G";
+      MemoryHigh = "1G";
+      MemoryMax = "2G";
       MemorySwapMax = "0";
+      OOMPolicy = "continue";
       Environment = [
         "HOME=%h"
         "PATH=/run/current-system/sw/bin"

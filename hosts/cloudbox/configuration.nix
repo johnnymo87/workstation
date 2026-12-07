@@ -6671,10 +6671,12 @@ EOF
 
   # Cap the default system/user journal (bead workstation-cvau). Without an
   # explicit cap, systemd-journald defaulted to 4 GiB on this 787 GiB root.
+  # At ~230 MB/day (measured 2026-12-07), 3G retains ~13 days so the 14-day
+  # time limit binds without losing weekend/weekly incident forensics.
   # The pigeon journal namespace has its own separate config
   # (journald@pigeon.conf, 2G / 90d) and is unaffected.
   services.journald.settings.Journal = {
-    SystemMaxUse = "1G";
+    SystemMaxUse = "3G";
     MaxRetentionSec = "14day";
   };
 
