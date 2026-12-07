@@ -972,23 +972,28 @@
         daemonClean = c: let
           d = c.systemd.services.nix-daemon;
           sc = d.serviceConfig;
-          credName = k: builtins.match ".*(TOKEN|NETRC|PASSWORD|SECRET|CREDENTIAL).*" (lib.toUpper k) != null;
-          envStrs = lib.toList (sc.Environment or [ ]);
+          credName = k: builtins.match "(.*(TOKEN|NETRC|PASSWORD|SECRET|CREDENTIAL|AUTH|KEY).*)|((.*_)?PAT(_.*)?)" (lib.toUpper k) != null;
+          # Environment= strings may hold several space-separated assignments.
+          envNames = lib.concatMap (e: map (a: builtins.head (lib.splitString "=" a))
+            (lib.filter (a: a != "") (lib.splitString " " (toString e)))) (lib.toList (sc.Environment or [ ]));
+          extra = c.nix.extraOptions;
         in lib.toList (sc.EnvironmentFile or [ ]) == [ ]
-          && !(sc ? LoadCredential) && !(sc ? SetCredential)
+          && !(sc ? LoadCredential) && !(sc ? SetCredential) && !(sc ? PassEnvironment)
           && !(builtins.any credName (builtins.attrNames (d.environment or { })))
-          && !(builtins.any (e: credName (builtins.head (lib.splitString "=" e))) envStrs)
+          && !(builtins.any credName envNames)
           && !(c.nix.settings ? access-tokens) && !(c.nix.settings ? netrc-file)
-          && !(lib.hasInfix "access-tokens" c.nix.extraOptions)
-          && !(lib.hasInfix "netrc-file" c.nix.extraOptions)
+          && !(c.nix.settings ? impure-env)
+          && !(lib.hasInfix "access-tokens" extra) && !(lib.hasInfix "netrc-file" extra)
+          && !(lib.hasInfix "impure-env" extra) && !(lib.hasInfix "include" extra)
+          && !(c.environment.etc ? "nix/netrc")
           && !(c.sops.templates ? "nix-daemon-github-token");
         daemonSvc = cfg.systemd.services.nix-daemon.serviceConfig;
         checks = {
           "cloudbox: nix-daemon carries no credential (runners reach it)" = daemonClean cfg;
-          "devbox: nix-daemon carries no credential (em-ci runners reach it)" =
-            (devboxCfg.services.em-ci-runners.enable or false) && daemonClean devboxCfg;
+          "devbox: nix-daemon carries no credential (em-ci runners reach it)" = daemonClean devboxCfg;
           "cloudbox: nix-daemon CPU- and memory-capped, no swap" =
-            daemonSvc ? CPUQuota && daemonSvc ? MemoryMax && (daemonSvc.MemorySwapMax or null) == "0";
+            daemonSvc ? CPUQuota && daemonSvc ? MemoryMax && (daemonSvc.MemorySwapMax or null) == "0"
+            && (daemonSvc.OOMPolicy or null) == "continue";
           "cloudbox+devbox: cfp-prefetch seeds the private assets instead" =
             cfg.systemd.timers ? cfp-prefetch && devboxCfg.systemd.timers ? cfp-prefetch;
           "cloudbox: enabled" = pci.enable;

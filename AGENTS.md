@@ -251,6 +251,12 @@ wrong," and only varying the invocation separates them. See
 [Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/opencode/skills/attributing-causes/SKILL.md)
 on interrogating the instrument.
 
+**A 404 from api.github.com fetching `claude-failover-proxy-<ver>-linux-arm64`
+or `cfp-shaper-<ver>-linux-arm64`** is not the network or a broken repo. Those
+are private release assets, and no nix-daemon here carries a GitHub token (em-ci
+runner containers can reach it). Seed them as yourself and retry:
+`nix run .#cfp-prefetch -- --flake .` (see the rebuilding skill).
+
 **Evaluating gamebox on aarch64 (devbox/cloudbox).** Gamebox's `devenvPkg`
 (x86_64) is an import-from-derivation of an x86_64-only drv (`cabal2nix-cachix`,
 marked `preferLocalBuild = true; allowSubstitutes = false`) that an aarch64

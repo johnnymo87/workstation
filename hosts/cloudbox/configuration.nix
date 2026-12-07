@@ -6651,6 +6651,10 @@ EOF
     CPUQuota = "800%";
     MemoryMax = "16G";
     MemorySwapMax = "0";
+    # An OOM inside the cap kills that one build, not the daemon. This is the
+    # default for a Delegate=yes unit today; pinned so it cannot flip to "stop"
+    # and take every in-flight build (agents, em-ci, rebuilds) down with it.
+    OOMPolicy = "continue";
   };
 
   # Garbage collection

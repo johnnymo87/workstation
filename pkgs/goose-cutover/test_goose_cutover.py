@@ -845,6 +845,13 @@ class TestGooseCutover(unittest.TestCase):
         self.assertEqual(state["built_from"], "newmainsha")
         self.assertEqual(state["merge_sha"], "mergesha123")  # merge_sha never overwritten!
         self.assertEqual(state["toplevel"], "/nix/store/top-new")
+        # D3 rebuilds from a fresh origin/main: the cfp seed must precede it.
+        argvs = [c["argv"] for c in runner.calls]
+        seed = [i for i, a in enumerate(argvs) if a and a[0] == "cfp-prefetch"]
+        top = [i for i, a in enumerate(argvs) if a and a[0] == "nix" and any("system.build.toplevel" in x for x in a)]
+        self.assertTrue(seed and top)
+        self.assertLess(seed[-1], top[-1])
+        self.assertEqual(argvs[seed[-1]][2], argvs[top[-1]][2].split("#")[0])
 
     def test_d3_reconcile_fails_if_candidate_changed(self):
         runner = setup_standard_runner()

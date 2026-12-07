@@ -173,7 +173,7 @@ git -C /var/lib/workstation-secrets pull --ff-only
 
 cd ~/projects/workstation
 hostname=$(cat /etc/hostname)
-cfp-prefetch --flake .      # seed the private cfp assets (no-op when already seeded)
+nix run .#cfp-prefetch -- --flake .   # seed the private cfp assets (no-op when seeded)
 sudo nixos-rebuild switch --flake ".#$hostname"
 ```
 
@@ -185,12 +185,13 @@ release assets of a PRIVATE repo. The nix-daemon carries **no** GitHub token
 (a runner container can reach it; `flake.nix` `ci-runners-wiring` fails if one
 comes back), so it cannot fetch them. `cfp-prefetch` fetches them as you, with
 `/run/secrets/github_api_token`, and adds the bytes to the store under the
-exact fixed-output path the build expects. `cfp-prefetch.timer` does this hourly
-for the root checkout, so you only need it by hand when building a tree that
-carries a cfp version bump the root checkout has not pulled yet. Skipping it
-there fails the build (HTTP 404 from api.github.com fetching
+exact fixed-output path the build expects. `cfp-prefetch.timer` does this every
+15 minutes for origin/main and for the root checkout, so you only need it by
+hand when building a tree that carries a cfp version bump neither has (an
+unmerged branch), or in the minutes after a bump merges. Skipping it there fails
+the build (HTTP 404 from api.github.com fetching
 `claude-failover-proxy-<ver>-linux-arm64` or `cfp-shaper-<ver>-linux-arm64`)
-before anything activates; run `cfp-prefetch --flake .` and retry. Same for
+before anything activates; run `nix run .#cfp-prefetch -- --flake .` and retry. Same for
 `switch-impact.sh`, `nix build .#nixosConfigurations...` and
 `nix flake check`, which build the same closure as you.
 

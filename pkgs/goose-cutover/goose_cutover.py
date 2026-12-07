@@ -1042,6 +1042,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                             "--out-link",
                                             cand_link,
                                         ], user="dev", check=True)
+                                        seed_cfp(runner, wt_main)
                                         runner.run([
                                             "nix",
                                             "build",

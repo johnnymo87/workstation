@@ -40,20 +40,25 @@
 # claude-failover-proxy-<ver>-linux-arm64 (or cfp-shaper-...): nothing is
 # activated, and running this fixes it.
 #
-# Each seeded path is pinned with a GC root (one link per asset, overwritten
-# each run) so a GC between the seed and the rebuild cannot collect it.
+# Each seeded path is pinned with a GC root (one link per asset NAME, which
+# includes the version) so a GC between the seed and the rebuild cannot collect
+# it. Links this run did not touch and that are older than 14 days are removed,
+# so old versions do not stay pinned forever (once a system closure references
+# a version, that closure roots it).
 {
   lib,
   writeShellApplication,
   gh,
   jq,
   coreutils,
+  findutils,
+  gnused,
 }:
 
 writeShellApplication {
   name = "cfp-prefetch";
 
-  runtimeInputs = [ gh jq coreutils ];
+  runtimeInputs = [ gh jq coreutils findutils gnused ];
 
   text = ''
     flake="''${HOME}/projects/workstation"
@@ -85,6 +90,7 @@ writeShellApplication {
     mkdir -p "$root_dir"
     pin() { # <store path> <asset name>
       nix-store --add-root "$root_dir/$2" --realise "$1" >/dev/null
+      touch -h "$root_dir/$2"   # mtime = last time a tree wanted it (pruning below)
     }
 
     token=""
@@ -148,6 +154,11 @@ writeShellApplication {
       pin "$got_path" "$name"
       echo "cfp-prefetch: seeded $got_path"
     done < <(jq -c '.[]' <<<"$sources")
+
+    # Drop roots for versions no tree has asked for in 14 days. A run touches
+    # (re-pins) every root it wants, so an untouched old link is stale.
+    find "$root_dir" -maxdepth 1 -type l -mtime +14 -print -delete \
+      | sed 's|^|cfp-prefetch: dropped stale GC root |' || true
 
     if [ "$n" -eq 0 ]; then
       echo "cfp-prefetch: no private sources for this system, nothing to do"
