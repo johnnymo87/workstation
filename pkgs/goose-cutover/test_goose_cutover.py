@@ -237,6 +237,10 @@ def setup_standard_runner() -> FakeRunner:
                             runner.links[target] = "/nix/store/hm-123"
                 return RunResult(0, "")
 
+        if cmd == "cfp-prefetch":
+            runner.cfp_seeded = argv[1:]
+            return RunResult(0, "cfp-prefetch: already seeded\n")
+
         if "goose-upgrade-probe" in cmd:
             return RunResult(0, "All probe checks passed\n")
 
@@ -756,6 +760,22 @@ class TestGooseCutover(unittest.TestCase):
         self.assertEqual(state["candidate"], "/nix/store/cand-goose-1.54.0-patched.19")
         self.assertEqual(state["merge_sha"], "mergesha123")
         self.assertEqual(state["built_from"], "mainsha123")
+
+    def test_prepare_seeds_cfp_as_dev_before_building_toplevel(self):
+        # The nix-daemon carries no GitHub token (eternal-machinery-9zwwd): the
+        # private cfp asset must be seeded, from the same tree, before the build.
+        runner = setup_standard_runner()
+        rc = goose_cutover.main(["--run", "prepare-902"], runner=runner)
+        self.assertEqual(rc, 0)
+        argvs = [c["argv"] for c in runner.calls]
+        seed = [i for i, a in enumerate(argvs) if a and a[0] == "cfp-prefetch"]
+        top = [i for i, a in enumerate(argvs) if a and a[0] == "nix" and any("system.build.toplevel" in x for x in a)]
+        self.assertTrue(seed and top)
+        self.assertLess(seed[0], top[0])
+        s = argvs[seed[0]]
+        self.assertEqual(s[1], "--flake")
+        self.assertIn(s[2], argvs[top[0]][2])
+        self.assertEqual(runner.calls[seed[0]].get("user"), "dev")
 
     def test_d1_refuses_if_phase_failed(self):
         runner = setup_standard_runner()

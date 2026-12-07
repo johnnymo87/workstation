@@ -10,6 +10,7 @@
 , sqlite
 , openssh
 , goose-link
+, cfp-prefetch
 , driftAlert ? null
 }:
 
@@ -27,6 +28,7 @@ writeShellApplication {
     sqlite
     openssh
     goose-link
+    cfp-prefetch
   ];
   text = ''
     ${if driftAlert != null then ''export GOOSE_CUTOVER_ALERT="${driftAlert}"'' else ""}

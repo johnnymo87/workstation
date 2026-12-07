@@ -299,6 +299,17 @@ class RealRunner(Runner):
         return os.environ.get(key, default)
 
 
+
+def seed_cfp(runner: "Runner", flake: str) -> None:
+    """Seed the private cfp release assets before building the cloudbox toplevel.
+
+    The nix-daemon carries no GitHub credential (bead eternal-machinery-9zwwd),
+    so the claude-failover-proxy FOD cannot fetch itself; cfp-prefetch fetches
+    it as dev (GH_TOKEN from /run/secrets) and adds it to the store under the
+    path the build expects. A no-op when already seeded.
+    """
+    runner.run(["cfp-prefetch", "--flake", flake], user="dev", check=True)
+
 def log(step: str, msg: str) -> None:
     print(f"goose-cutover: {step}: {redact(msg)}", file=sys.stderr, flush=True)
 
@@ -686,6 +697,7 @@ def run_prepare(
                 "--out-link",
                 cand_link,
             ], user="dev", check=True)
+            seed_cfp(runner, wt_main)
             runner.run([
                 "nix",
                 "build",
@@ -852,6 +864,7 @@ def run_prepare(
             "--out-link",
             cand_link,
         ], user="dev", check=True)
+        seed_cfp(runner, wt_main)
         runner.run([
             "nix",
             "build",

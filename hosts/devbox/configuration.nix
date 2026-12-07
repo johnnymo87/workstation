@@ -1462,23 +1462,12 @@ Check:
   nix.daemonCPUSchedPolicy = "batch";
   nix.daemonIOSchedClass = "idle";
 
-  # A FOD's impureEnvVars are read from the environment of WHATEVER PROCESS
-  # performs the build (see the NIX_REMOTE=daemon block just below for why that
-  # matters). We REUSE the existing github_api_token secret (verified: it reads
-  # the private cfp release asset, HTTP 200) rather than minting a second PAT; a
-  # sops template wraps its raw value in the KEY=VALUE form EnvironmentFile
-  # requires. The '-' prefix makes the file optional so the daemon still starts
-  # if sops hasn't rendered it yet (early boot); restartUnits bounces the daemon
-  # once it's (re)rendered.
-  sops.templates."nix-daemon-github-token" = {
-    content = "GITHUB_TOKEN=${config.sops.placeholder.github_api_token}";
-    restartUnits = [ "nix-daemon.service" ];
-  };
-  systemd.services.nix-daemon.serviceConfig.EnvironmentFile =
-    [ "-${config.sops.templates."nix-daemon-github-token".path}" ];
-
-  # Route root's nix builds through the daemon as well (see cloudbox for rationale)
-  # so `sudo nixos-rebuild` self-serves private-asset FOD fetches.
+  # NO CREDENTIAL IN THE NIX-DAEMON (bead eternal-machinery-9zwwd, 2026-12).
+  # It used to carry GITHUB_TOKEN for the private cfp-shaper asset, readable by
+  # any FOD, including one from an em-ci runner container through the daemon
+  # socket. The asset is now seeded by the dev user (modules/cfp-prefetch.nix);
+  # see hosts/cloudbox/configuration.nix and flake.nix ci-runners-wiring.
+  # Root's nix still goes through the daemon, so one builder does every build.
   environment.etc."nix-remote-daemon.env".text = "NIX_REMOTE=daemon\n";
   security.sudo.extraConfig = ''
     Defaults env_file = /etc/nix-remote-daemon.env

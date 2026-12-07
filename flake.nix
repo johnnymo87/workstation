@@ -116,6 +116,9 @@
       # run BEFORE a rebuild -- the whole point is that the rebuild it unblocks
       # cannot build it first. See pkgs/cfp-prefetch-darwin/default.nix.
       cfp-prefetch-darwin = p.callPackage ./pkgs/cfp-prefetch-darwin { };
+      # The same seed on the NixOS hosts, whose nix-daemons carry no GitHub
+      # credential either. See pkgs/cfp-prefetch/default.nix.
+      cfp-prefetch = p.callPackage ./pkgs/cfp-prefetch { };
       # SYSTEM-only deploy on macOS: `sudo darwin-rebuild switch` (needs an
       # Admin By Request window once local admin is gone). See
       # pkgs/darwin-switch/default.nix.
@@ -162,6 +165,7 @@
       goose-link = p.callPackage ./pkgs/goose-link { };
       goose-cutover = p.callPackage ./pkgs/goose-cutover {
         inherit goose-link;
+        cfp-prefetch = p.callPackage ./pkgs/cfp-prefetch { };
         driftAlert = p.callPackage ./pkgs/opencode-drift-alert { };
       };
       goose-host-report = p.callPackage ./pkgs/goose-host-report {
@@ -958,7 +962,35 @@
         secret = cfg.sops.secrets.${pci.tokenSecret or "pci_runner_token"} or null;
         slice = cfg.systemd.slices.machine-pci.sliceConfig or { };
         pre = n: cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre;
+        # NO CREDENTIAL IN A NIX-DAEMON THAT A RUNNER CAN REACH (bead
+        # eternal-machinery-9zwwd). em-ci containers bind-mount the host daemon
+        # socket (devenv needs it); a fixed-output derivation they submit runs in
+        # the HOST network namespace and sees any impureEnvVars the daemon
+        # carries. So on every host with em-ci runners the daemon's environment
+        # must hold no token, and the nix config no access-tokens / netrc. The
+        # private cfp assets are seeded instead (modules/cfp-prefetch.nix).
+        daemonClean = c: let
+          d = c.systemd.services.nix-daemon;
+          sc = d.serviceConfig;
+          credName = k: builtins.match ".*(TOKEN|NETRC|PASSWORD|SECRET|CREDENTIAL).*" (lib.toUpper k) != null;
+          envStrs = lib.toList (sc.Environment or [ ]);
+        in lib.toList (sc.EnvironmentFile or [ ]) == [ ]
+          && !(sc ? LoadCredential) && !(sc ? SetCredential)
+          && !(builtins.any credName (builtins.attrNames (d.environment or { })))
+          && !(builtins.any (e: credName (builtins.head (lib.splitString "=" e))) envStrs)
+          && !(c.nix.settings ? access-tokens) && !(c.nix.settings ? netrc-file)
+          && !(lib.hasInfix "access-tokens" c.nix.extraOptions)
+          && !(lib.hasInfix "netrc-file" c.nix.extraOptions)
+          && !(c.sops.templates ? "nix-daemon-github-token");
+        daemonSvc = cfg.systemd.services.nix-daemon.serviceConfig;
         checks = {
+          "cloudbox: nix-daemon carries no credential (runners reach it)" = daemonClean cfg;
+          "devbox: nix-daemon carries no credential (em-ci runners reach it)" =
+            (devboxCfg.services.em-ci-runners.enable or false) && daemonClean devboxCfg;
+          "cloudbox: nix-daemon CPU- and memory-capped, no swap" =
+            daemonSvc ? CPUQuota && daemonSvc ? MemoryMax && (daemonSvc.MemorySwapMax or null) == "0";
+          "cloudbox+devbox: cfp-prefetch seeds the private assets instead" =
+            cfg.systemd.timers ? cfp-prefetch && devboxCfg.systemd.timers ? cfp-prefetch;
           "cloudbox: enabled" = pci.enable;
           "cloudbox: runs exactly johnnymo87/claude-failover-proxy, johnnymo87/eng-agent-platform" =
             lib.unique (lib.sort lib.lessThan (map repoOf names)) == [
@@ -3072,8 +3104,8 @@
       } ''
         cd ${self}
         python3 pkgs/goose-cutover/test_goose_cutover.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q 'Ran 81 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 81 goose-cutover tests." >&2
+        grep -q 'Ran 82 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 82 goose-cutover tests." >&2
           exit 1
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {
@@ -4254,6 +4286,7 @@
         sops-nix.nixosModules.sops
         ./hosts/devbox/configuration.nix
         ./modules/goose-current.nix
+        ./modules/cfp-prefetch.nix
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
         ./hosts/devbox/em-ci.nix
@@ -4275,6 +4308,7 @@
         sops-nix.nixosModules.sops
         ./hosts/cloudbox/configuration.nix
         ./modules/goose-current.nix
+        ./modules/cfp-prefetch.nix
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
         ./hosts/cloudbox/lgtm-mono-network.nix

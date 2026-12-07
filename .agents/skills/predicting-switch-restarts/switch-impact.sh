@@ -63,6 +63,11 @@ echo "== host: $host   flake: $flake   rev: $(git -C "$flake" rev-parse --short 
 
 echo
 echo "== SYSTEM (nixos-rebuild switch --flake .#$host)"
+# The nix-daemon carries no GitHub token, so the private cfp assets in the
+# system closure must be seeded first (rebuilding skill, pkgs/cfp-prefetch).
+if command -v cfp-prefetch >/dev/null 2>&1; then
+  cfp-prefetch --flake "$flake" >/dev/null || echo "  !! cfp-prefetch failed; the build below may 404 on the private cfp asset"
+fi
 top="$(nix build --no-link --print-out-paths "$flake#nixosConfigurations.$host.config.system.build.toplevel")"
 if [ "$(readlink -f /run/current-system)" = "$top" ]; then
   echo "  identical to /run/current-system: a system switch changes nothing"

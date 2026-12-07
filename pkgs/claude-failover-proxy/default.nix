@@ -15,31 +15,22 @@
 #     header on the cross-host hop, but honours netrc creds matched to
 #     api.github.com only;
 #   - get the token into the fetchurl sandbox via netrcImpureEnvVars, which
-#     forwards $GITHUB_TOKEN from the BUILDER process's environment. On cloudbox
-#     the nix-daemon carries it via systemd.services.nix-daemon EnvironmentFile
-#     -> sops template "nix-daemon-github-token" wrapping the github_api_token
-#     secret (see hosts/cloudbox/configuration.nix).
+#     forwards $GITHUB_TOKEN from the BUILDER process's environment.
 # pkgs.fetchurl does NOT honour nix.settings.netrc-file (builtin fetcher only),
-# so netrcImpureEnvVars + netrcPhase is the mechanism. Verified empirically on
-# cloudbox 2026-06-19 (positive build + negative control: empty token -> 404).
+# so netrcImpureEnvVars + netrcPhase is the mechanism when a builder HAS a token.
 #
-# THE 404 GOTCHA (root cause proven 2026-06-24, bead workstation-306j -- this
-# supersedes the earlier, WRONG "bootstrap / restart the daemon" explanation):
-# a FOD's impureEnvVars are read from the env of WHATEVER PROCESS performs the
-# build. `dev` (non-root) can't write the store, so its builds are delegated to
-# the nix-daemon -> the EnvironmentFile token applies -> fetch works. But ROOT
-# OWNS the store, so `sudo nixos-rebuild` builds the FOD LOCALLY in the root
-# process, whose env (sudo strips it) has NO GITHUB_TOKEN -> empty netrc
-# password -> GitHub 404. The daemon's token is irrelevant to a root-local
-# build. `systemctl restart nix-daemon` and `nix-store --add-fixed` do NOT fix
-# this. THE FIX (in hosts/cloudbox/configuration.nix): export NIX_REMOTE=daemon
-# for sudo (Defaults env_file) so root's build is routed through the daemon too,
-# which makes the EnvironmentFile token apply. With that in place a plain
-# `sudo nixos-rebuild switch` self-serves the private fetch -- no manual steps.
+# NO BUILDER WE RUN HAS ONE ANY MORE (bead eternal-machinery-9zwwd, 2026-12).
+# cloudbox and devbox used to put GITHUB_TOKEN in the nix-daemon's environment
+# (plus NIX_REMOTE=daemon for sudo, so root's builds went through it too). em-ci
+# runner containers reach that daemon, and a FOD they submit would see the
+# token, so it was removed; flake.nix ci-runners-wiring keeps it out. On every
+# host the asset is now PRE-SEEDED, as below: pkgs/cfp-prefetch (NixOS, hourly
+# timer + by hand before building a bump), pkgs/cfp-prefetch-darwin (Mac), and
+# ci.yml's "Pre-seed private release assets" step (CI). An unseeded build fails
+# with a 404 from api.github.com.
 #
-# == macOS has no such token, so the asset is PRE-SEEDED instead ==
-# The mechanism above depends on a GITHUB_TOKEN reaching the builder. On the Mac
-# nothing supplies one: the nix-daemon's LaunchDaemon plist carries no
+# == How pre-seeding came about: macOS never had a token ==
+# On the Mac nothing supplies one: the nix-daemon's LaunchDaemon plist carries no
 # environment, `sudo` strips the user's, and the two obvious escapes are both
 # closed -- `nix build --option impure-env` needs the `configurable-impure-env`
 # experimental feature (not enabled here), and pkgs.fetchurl ignores
@@ -86,8 +77,8 @@ let
       hash = "sha256-uBg6dDFInGHUhYT9tlmxEaBvuLSmO+MbD+am5CFtlcc=";
       # Stream the raw asset bytes rather than the JSON metadata.
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
-      # Forward $GITHUB_TOKEN from the (nix-daemon) environment into the sandbox
-      # and authenticate via netrc. See header comment for why not -H Authorization.
+      # Forward $GITHUB_TOKEN from the builder's environment into the sandbox
+      # and authenticate via netrc (unused on our hosts, which pre-seed). See header comment for why not -H Authorization.
       netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
       netrcPhase = ''
         echo "machine api.github.com login x-access-token password $GITHUB_TOKEN" > netrc

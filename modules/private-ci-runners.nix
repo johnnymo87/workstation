@@ -47,9 +47,10 @@
 # the agents.
 #
 # THE HOST NIX DAEMON. Every NixOS container gets the host's nix-daemon socket
-# bind-mounted. On cloudbox that daemon carries GITHUB_TOKEN and builds outside
-# every cap, so a job that could reach it could leak the token (a fixed-output
-# derivation sees impureEnvVars) or run builds with the host's max-jobs. The
+# bind-mounted. That daemon builds outside every pci cap and, until 2026-12,
+# carried GITHUB_TOKEN (a fixed-output derivation sees impureEnvVars); a job
+# that could reach it could run builds with the host's max-jobs, or leak any
+# credential that ever comes back (flake.nix ci-runners-wiring forbids one). The
 # runner service therefore has the socket in InaccessiblePaths; jobs inherit
 # that mount namespace. Do not use nix in these workflows.
 #
