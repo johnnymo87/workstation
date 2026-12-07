@@ -1031,7 +1031,31 @@
           "cloudbox: token secret root-only" = secret != null && secret.owner == "root" && secret.mode == "0400";
           "devbox: private-ci-runners not enabled" = !(devboxCfg.services.private-ci-runners.enable or false);
           "devbox: no pci-* containers" = !(builtins.any (lib.hasPrefix "pci-") (builtins.attrNames devboxCfg.containers));
-        };
+        } // lib.concatMapAttrs (host: c: let
+          # em-ci runners (modules/em-ci-runners.nix) on both aarch64 hosts. They
+          # DO reach the host nix-daemon (devenv), which is why the daemon checks
+          # above exist; here: every em-ci container is capped, fenced, and its
+          # PAT is root-only.
+          em = c.services.em-ci-runners;
+          ems = builtins.attrNames em.runners;
+          esvc = n: c.systemd.services."container@${n}";
+          eslice = c.systemd.slices.machine-emci.sliceConfig or { };
+        in {
+          "${host}: em-ci enabled with runners" = em.enable && ems != [ ];
+          "${host}: every em-ci container CPU- and memory-capped" =
+            builtins.all (n: (esvc n).serviceConfig ? CPUQuota && (esvc n).serviceConfig ? MemoryMax) ems;
+          "${host}: every em-ci container requires the egress fence" =
+            builtins.all (n: builtins.elem "em-ci-egress-fence.service" (esvc n).requires) ems;
+          "${host}: egress fence drops link-local (metadata) and private ranges" =
+            lib.hasInfix "169.254.0.0/16" (c.systemd.services.em-ci-egress-fence.script or "")
+            && lib.hasInfix "10.0.0.0/8" (c.systemd.services.em-ci-egress-fence.script or "");
+          "${host}: em-ci PAT root-only" = let sec = c.sops.secrets.${em.patSecret}; in sec.owner == "root" && sec.mode == "0400";
+        } // lib.optionalAttrs (host == "cloudbox") {
+          "cloudbox: every em-ci container in machine-emci.slice" =
+            builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;
+          "cloudbox: machine-emci.slice cpuset-pinned, CPU- and memory-capped, no swap" =
+            eslice ? AllowedCPUs && eslice ? CPUQuota && eslice ? MemoryMax && (eslice.MemorySwapMax or null) == "0";
+        }) { cloudbox = cfg; devbox = devboxCfg; };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
         assert lib.assertMsg (failed == [ ]) "ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";

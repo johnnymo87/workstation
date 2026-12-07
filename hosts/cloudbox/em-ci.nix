@@ -45,6 +45,10 @@
 # gamebox's x86 (em-ci-failover.sh, LIGHT LABEL); cloudbox's cores are
 # untested.
 #
+# HOST NIX-DAEMON. The containers reach it (devenv). It carries no credential
+# and is capped at 8 CPUs / 16 GiB (hosts/cloudbox/configuration.nix); builds it
+# does for a job count there, not in machine-emci.slice.
+#
 # REGISTRATION. Reuses the github_api_token value (johnnymo87's PAT, repo
 # scope, which includes runner registration on his repos), as its own root-only
 # file, the way private-ci.nix registers cloudbox's other runners.

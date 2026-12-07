@@ -35,8 +35,12 @@
 # With `slice` set (cloudbox), all containers also share machine-emci.slice,
 # which caps them together to a cpuset, a CPU quota and RAM, with no swap. Builds
 # that the host nix-daemon performs on a container's behalf run in nix-daemon's
-# cgroup and are NOT covered by these caps; they are bounded only by the host's
-# max-jobs/cores. Accepted risk: the closures substitute from public caches.
+# cgroup and are NOT covered by these caps, nor by the egress fence (a
+# fixed-output derivation runs in the host network namespace). So the host
+# daemon must carry no credential (flake.nix ci-runners-wiring asserts it on
+# cloudbox and devbox; the private cfp assets are seeded by modules/cfp-prefetch.nix
+# instead), and on cloudbox it is capped itself (CPUQuota 800%, MemoryMax 16G).
+# Accepted risk: the closures substitute from public caches.
 #
 # GC ROOTS. devenv registers indirect GC roots for its shell under the job's
 # workspace. Inside a container that path is not the host's path, so host GC
