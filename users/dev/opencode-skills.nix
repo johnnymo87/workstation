@@ -76,6 +76,7 @@ let
     "cleaning-disk"
     "escalating-azure-aks-rbac"
     "figma-mcp-setup"
+    "handing-over-a-program"
     "monitoring-deployments"
     "pagerduty-mcp-setup"
     "reading-jenkins-builds"
