@@ -125,6 +125,12 @@ fi
 # a dead host (e.g. its runners deleted by GitHub after 14 days).
 for p in $EM_CI_PRIMARY_PREFIX; do
   since=$(get "offline_since.$p" ""); alerted=$(get "offline_alerted.$p" 0)
+  # Migration (9zwwd): before per-prefix state, the first prefix (gamebox-)
+  # used offline_since / offline_alerted; carry them over once.
+  if [ "$p" = "${EM_CI_PRIMARY_PREFIX%% *}" ] && [ -e "$S/offline_since" ]; then
+    since=$(get offline_since ""); alerted=$(get offline_alerted 0)
+    rm -f "$S/offline_since" "$S/offline_alerted"
+  fi
   if jq -e --arg p "$p" --arg l "$EM_CI_LABEL" \
        'any(.runners[]; (.name | startswith($p)) and .status == "online" and ([.labels[].name] | index($l) != null))' >/dev/null <<<"$runners"; then
     since=""; alerted=0

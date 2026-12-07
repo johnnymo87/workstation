@@ -367,6 +367,10 @@ EM_CI_NOW=$((1000000 + 7*3600)) tick
 check "two primaries: per-host alert not repeated" '[ "$(grep -c "offline for" "$S/tg")" -eq 1 ]'
 pruns online false online false; EM_CI_NOW=$((1000000 + 8*3600)) tick
 check "two primaries: back online resets the latch" '[ "$(cat $STATE_DIRECTORY/offline_alerted.gamebox-)" = 0 ]'
+# Migration from the single-host state files: an already-alerted outage is not re-alerted.
+psetup; echo 999000 >"$STATE_DIRECTORY/offline_since"; echo 1 >"$STATE_DIRECTORY/offline_alerted"
+pruns offline false online false; : >"$S/tg"; EM_CI_NOW=$((1000000 + 20*3600)) tick
+check "two primaries: old latch carried to gamebox-, no duplicate alert" '[ ! -s "$S/tg" ] && [ "$(cat $STATE_DIRECTORY/offline_alerted.gamebox-)" = 1 ] && [ "$(cat $STATE_DIRECTORY/offline_since.gamebox-)" = 999000 ] && [ ! -e "$STATE_DIRECTORY/offline_since" ]'
 unset EM_CI_LIGHT_LABEL; export EM_CI_PRIMARY_PREFIX=gamebox-
 
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
