@@ -36,8 +36,11 @@ compacted away why it was scheduled. If you are waiting on something checkable
 `agent-wait add` instead of polling with wakes (it runs on cloudbox; devbox and
 macOS relay to it, and exit 6 there means "sent, do not re-run"). See
 `scheduling-wakes`.
-**A PR you opened is the exception:** no wake, no `--until` wait and no CI
-polling for it, because `lgtm-shepherd` wakes you when it needs work. See
+**A PR you opened is the exception:** no `swarm_schedule` wake, no CI polling,
+and for `agent-wait` use `--watch` (never `--until merged`, `closed`, or
+`feedback` — the only `--until` allowed on your own PR is `--until approved`,
+and only when your instructions explicitly require acting after approval
+arrives, because `lgtm-shepherd` sends `landable` to the human only). See
 `shepherding-pull-requests`.
 
 ## Superpowers Overrides
@@ -49,7 +52,7 @@ here rather than patched into their files:
 
 | Superpowers says | Do this instead |
 |---|---|
-| `finishing-a-development-branch` → run `gh pr create` with its own body template | Load `shepherding-pull-requests` **first** and follow it: its pre-PR checks (rebase, stowaway commits, adversarial review), its title/description format, and what it says to do after the PR opens (record ownership, one check, end the turn, act on shepherd wakes). There must be exactly one route to opening a PR, and this is it. |
+| `finishing-a-development-branch` → run `gh pr create` with its own body template | Load `shepherding-pull-requests` **first** and follow it: its pre-PR checks (rebase, stowaway commits, adversarial review), its title/description format, and what it says to do after the PR opens (record ownership, arm auto-merge if allowed, end the turn, act on shepherd wakes). There must be exactly one route to opening a PR, and this is it. |
 | `finishing-a-development-branch` Step 5 → `git worktree remove` after Option 2 (push + PR) | **Do not.** An open PR is not finished work — you still owe it the work each shepherd wake brings, and fixes have to land from somewhere. Removing the worktree you are sitting in kills this session silently (see `reviving-worktree-orphaned-sessions`) and any shepherd wake arrives in a corpse. Keep the worktree until the PR is merged or closed. Step 5 is correct for Options 1 and 4, which are terminal. |
 
 Two routes to `gh pr create` means two sets of pre-PR checks, one of which is

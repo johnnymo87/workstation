@@ -55,11 +55,10 @@ let
     "searching-reading-archive"
     "searching-sessions"
     # Cross, not work-only: PR shepherding applies to personal repos and this
-    # one too, and the skill already anticipates devbox/macOS (monitor-pr.py
-    # treats a PR as not lgtm-bound when lgtm-mono is not installed on the
-    # host). The work-only classification was stale, and it left devbox as the
-    # one host where agents invented their own PR-monitoring behavior per
-    # session.
+    # one too, and the skill already anticipates devbox/macOS (off cloudbox,
+    # agent-wait --watch relays to cloudbox's shepherd). The work-only
+    # classification was stale, and it left devbox as the one host where agents
+    # invented their own PR-monitoring behavior per session.
     "shepherding-pull-requests"
     "swarm-messaging"
     "swarm-shaped-work"
@@ -205,14 +204,10 @@ let
       "${assetsPath}/opencode/skills/reading-jsm-portal-requests/WRITING.md";
   };
 
-  # shepherding-pull-requests has an executable monitoring python script plus
-  # reference files. SKILL.md links to the references, so omitting one here
-  # ships a skill whose links dangle at runtime -- mkSkill deploys SKILL.md only.
+  # shepherding-pull-requests has linked reference files. SKILL.md links to
+  # them, so omitting one here ships a skill whose links dangle at runtime --
+  # mkSkill deploys SKILL.md only.
   shepherdingExtras = {
-    "${skillsDir}/shepherding-pull-requests/monitor-pr.py" = {
-      source = "${assetsPath}/opencode/skills/shepherding-pull-requests/monitor-pr.py";
-      executable = true;
-    };
     "${skillsDir}/shepherding-pull-requests/reference/lgtm-review-mechanics.md".source =
       "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/lgtm-review-mechanics.md";
     "${skillsDir}/shepherding-pull-requests/reference/retired-wake-scheduling.md".source =

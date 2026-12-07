@@ -5,17 +5,21 @@ Each of these has happened. `SKILL.md` sections are cited by name.
 ## Waiting
 
 - **Polling CI after opening the PR or after a wake's push.** `sleep 60` plus
-  `monitor-pr.py`, `gh pr checks --watch`, `gh run watch`, or re-running
-  `monitor-pr.py` until green. The shepherd already watches; a red CI wakes you.
-  Each pass also spends GitHub API quota every session shares (devbox's REST
-  quota hit 0/5000 on 2026-12-01 with agent polling a suspected consumer).
-- **Scheduling a wake, or `agent-wait add --until`, for your own PR.** Same
-  watch, paid twice. The only `agent-wait` for your own PR is `--watch`.
-- **`--loop` to watch, rather than because the next step depends on it.** It
-  exists for a push whose result decides what you build next, after you have
-  done the work that does not depend on it. Calling it to see green before
-  reporting is the CI poll again; the script stops sleeping after 10 minutes
-  per head.
+  `gh pr view`/`gh pr checks`, `gh pr checks --watch`, `gh run watch`, or
+  re-running checks until green. The shepherd already watches; a red CI wakes
+  you. Each pass also spends GitHub API quota every session shares (devbox's
+  REST quota hit 0/5000 on 2026-12-01 with agent polling a suspected consumer).
+- **Scheduling a wake, or using `agent-wait add --until` improperly, on your
+  own PR.** Same watch, paid twice — and `agent-wait` has no green-CI
+  condition. For your own PR use `--watch` (never `--until merged`, `closed`,
+  or `feedback`). The only `--until` allowed on your own PR is
+  `--until approved`, registered at PR open alongside `--watch`, and only when
+  your instructions explicitly require acting on approval (since
+  `lgtm-shepherd` sends `landable` to the human rather than waking the agent).
+- **Polling another PR instead of registering `agent-wait`.** When your work
+  waits on another PR merging or getting approved, register
+  `agent-wait add --pr <owner>/<repo>#<n> --until merged` (`scheduling-wakes`)
+  and end the turn.
 - **Ending the turn silently, or saying a daemon will "finish" the PR.** The
   report says what is pending on whom and what will wake whom (`SKILL.md`, "What
   happens after you stop"). The shepherd either hands the work back to you or
@@ -32,7 +36,7 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   `reviewDecision` is `REVIEW_REQUIRED`), **or not re-requesting it where it
   cannot** (`reviewDecision` empty or `CHANGES_REQUESTED`, or you replied
   without pushing). `js-repo#208` sat green and answered for days on the
-  second. When `monitor-pr.py` says re-request, it is right.
+  second; check `reviewDecision` and re-request when tier 0b cannot see you.
 - **Re-requesting after an APPROVED.** Approval survives pushes for inline-only
   fixes.
 - **Re-requesting the wrong login.** lgtm's pool rotates but pins to the prior
@@ -49,7 +53,8 @@ Each of these has happened. `SKILL.md` sections are cited by name.
 ## State you did not check
 
 - **Trusting a wake payload as current state.** It is what a sweep saw, possibly
-  a while ago. Run `monitor-pr.py` before acting.
+  a while ago. Run one `gh pr view` (plus the threads query in `threads.md` when
+  answering threads) before acting.
 - **Trusting a command's output instead of the resulting state.**
   `git push -q ... | tail -3` once swallowed a failed push (#4179, 2026-08-09:
   the branch was checked out in another worktree, the commit landed on a
