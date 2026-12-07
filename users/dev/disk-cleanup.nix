@@ -168,15 +168,57 @@ let
         print("error")
   '';
 
+  cleanupTmpGcRootsPy = pkgs.writeText "cleanup-tmp-gcroots.py" ''
+    import os, subprocess, time
+
+    now = time.time()
+    cutoff = now - 14 * 86400
+    uid = os.getuid()
+    try:
+        roots = subprocess.check_output(
+            ["nix-store", "--gc", "--print-roots"], text=True
+        ).splitlines()
+    except Exception:
+        roots = []
+
+    removed = 0
+    for line in roots:
+        if "/proc/" in line or " -> " not in line:
+            continue
+        lhs = line.split(" -> ", 1)[0].strip().strip('"')
+        if not lhs.startswith("/tmp/"):
+            continue
+        try:
+            st = os.lstat(lhs)
+        except OSError:
+            continue
+        if st.st_uid == uid and os.path.islink(lhs) and st.st_mtime < cutoff:
+            try:
+                os.unlink(lhs)
+                removed += 1
+            except OSError:
+                pass
+
+    if removed:
+        print(f"[disk-cleanup] Unlinked {removed} stale /tmp nix GC-root symlinks (>14d)")
+  '';
+
   tmpScratchSweepPy = ''
-    import os, shutil, sqlite3, subprocess, sys, time
+    import errno, os, shutil, sqlite3, stat, subprocess, sys, time
 
     ${pathsInUsePy}
 
     ${sessionOwnsPy}
 
     age_days, min_mb = int(sys.argv[1]), int(sys.argv[2])
-    cutoff = time.time() - age_days * 86400
+    now = time.time()
+    cutoff = now - age_days * 86400
+    # Timestamps further than 24h in the future are synthetic archive mtimes
+    # (e.g. Bazel's deterministic year-2036 zip timestamps, observed keeping
+    # /tmp/bazel-review and /tmp/opencode/{bbtest,bzlcheck,bzprobe.*} pinned
+    # forever with "touched -3591.4d ago"). Ignore them when computing newest
+    # real activity so they cannot make abandoned scratch immortal.
+    max_plausible_mtime = now + 86400
     roots = [r.rstrip("/") or "/" for r in sys.argv[3:]]
     # Test seam only; see paths_in_use.
     proc_dir = os.environ.get("TMP_SCRATCH_PROC") or "/proc"
@@ -215,18 +257,66 @@ let
         So "abandoned" has to mean "nothing ANYWHERE underneath has changed
         within the window". Walking is also cheaper than it looks -- it
         replaces the `du` subprocess rather than adding to it.
+
+        O_NOATIME IS LOAD-BEARING (bead workstation-cvau). Plain os.walk opens
+        every directory with normal flags, which under relatime bumps atime on
+        every skipped small directory once a day. systemd-tmpfiles-clean ages
+        /tmp on max(atime, mtime, ctime) with a 10-day window, so a nightly
+        walk that bumps atime permanently prevented tmpfiles from reaping
+        ~540,000 tiny /tmp/{lgtm,seam}-* test dirs (causing disk-cleanup to
+        take 18 min and peak at 10.3 GiB RAM). Opening with O_NOATIME walks
+        owned trees without touching atime or ctime.
         """
         total = 0
         newest = 0.0
-        for dirpath, dirnames, filenames in os.walk(p, onerror=lambda e: None):
-            try: newest = max(newest, os.lstat(dirpath).st_mtime)
-            except OSError: pass
-            for name in filenames + dirnames:
-                try: st = os.lstat(os.path.join(dirpath, name))
-                except OSError: continue
-                newest = max(newest, st.st_mtime)
-                if not os.path.islink(os.path.join(dirpath, name)):
-                    total += getattr(st, "st_blocks", 0) * 512
+        noatime_flag = getattr(os, "O_NOATIME", 0)
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+
+        def record_mtime(mt):
+            nonlocal newest
+            if mt <= max_plausible_mtime and mt > newest:
+                newest = mt
+
+        try:
+            rst = os.lstat(p)
+            record_mtime(rst.st_mtime)
+            total += getattr(rst, "st_blocks", 0) * 512
+        except OSError:
+            pass
+
+        stack = [p]
+        while stack:
+            dirpath = stack.pop()
+            fd = None
+            try:
+                fd = os.open(dirpath, dir_flags | noatime_flag)
+            except OSError as e:
+                if noatime_flag and e.errno == errno.EPERM:
+                    try:
+                        fd = os.open(dirpath, dir_flags)
+                    except OSError:
+                        continue
+                else:
+                    continue
+            try:
+                with os.scandir(fd) as it:
+                    for entry in it:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        record_mtime(st.st_mtime)
+                        if not stat.S_ISLNK(st.st_mode):
+                            total += getattr(st, "st_blocks", 0) * 512
+                            if stat.S_ISDIR(st.st_mode):
+                                stack.append(os.path.join(dirpath, entry.name))
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         return total // (1024 * 1024), newest
 
     def classify(p):
@@ -1604,6 +1694,7 @@ lib.mkMerge [
         pkgs.jq
         pkgs.nix
         pkgs.python3
+        pkgs.util-linux
       ]}:$PATH"
 
       PROJECTS="$HOME/projects"
@@ -1884,9 +1975,19 @@ lib.mkMerge [
         nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
           --profile "$HOME/.local/state/nix/profiles/home-manager" 2>&1 || true
 
+        # User nix profile generations (bead workstation-cvau: previously
+        # unpruned, accumulated 37 generations pinning 9.6 GiB beyond current)
+        nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
+          --profile "$HOME/.local/state/nix/profiles/profile" 2>&1 || true
+
         # System generations (requires sudo)
         sudo nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
           --profile /nix/var/nix/profiles/system 2>&1 || true
+
+        # Stale /tmp nix GC-root symlinks (>14d old, owned by this user):
+        # ad-hoc `nix build -o /tmp/...` symlinks otherwise pin entire old
+        # NixOS system closures indefinitely (measured 54 roots / 21.6 GiB).
+        python3 ${cleanupTmpGcRootsPy} 2>&1 || log "WARN: stale /tmp nix GC-root sweep failed"
 
         sudo nix-collect-garbage 2>&1 || true
         log "Nix GC complete"
@@ -2222,6 +2323,8 @@ lib.mkMerge [
           "$HOME/.cache/ms-playwright" \
           "$HOME/.cache/node-gyp" \
           "$HOME/.cache/electron" \
+          "$HOME/.cache/go-build" \
+          "$HOME/.bun/install/cache" \
           "$HOME/.npm/_cacache" \
         ; do
           if [ -d "$cache_dir" ]; then
@@ -2236,6 +2339,44 @@ lib.mkMerge [
         # of -- the Slack and nx MCP servers were observed running directly
         # from _npx binaries. Deleting it kills them mid-session. _cacache is
         # only the download cache and was measured at 35 GB.
+        #
+        # NB: $HOME/.bun/install/cache ONLY, NOT $HOME/.bun/install/global.
+        #
+        # NB: $HOME/.cache/uv is deliberately NOT cleared here and `uv cache
+        # prune` is NOT called: codex-lb executes directly out of
+        # ~/.cache/uv/archive-v0/ and holds the uv cache lock continuously
+        # (causing `uv cache prune` to block indefinitely).
+
+        # Prune unreferenced packages from the pnpm content-addressable store.
+        local pnpm_bin=""
+        pnpm_bin=$(command -v pnpm 2>/dev/null || true)
+        [ -n "$pnpm_bin" ] || { [ -x "$HOME/.local/bin/pnpm" ] && pnpm_bin="$HOME/.local/bin/pnpm"; }
+        if [ -n "$pnpm_bin" ]; then
+          timeout 120 "$pnpm_bin" store prune >/dev/null 2>&1 \
+            && log "Pruned pnpm store" \
+            || log "WARN: pnpm store prune failed or timed out"
+        fi
+
+        # Idle goose-upgrade-probe Rust target dir (bead workstation-cvau:
+        # outside ~/projects so cargo-reap never saw it; reached 37.7 GiB).
+        # Remove only when no probe holds its flock and nothing inside has been
+        # touched in the last 7 days.
+        local probe_target="$HOME/.cache/goose-upgrade-probe/honk-target"
+        local probe_lock="/run/user/$(id -u)/goose-upgrade-probe.lock"
+        if [ -d "$probe_target" ]; then
+          if flock -n "$probe_lock" true 2>/dev/null; then
+            if [ -z "$(find "$probe_target" -mtime -7 -print -quit 2>/dev/null)" ]; then
+              size=$(du -sh "$probe_target" 2>/dev/null | cut -f1)
+              rm -rf "$probe_target"
+              log "Removed idle $probe_target ($size)"
+            fi
+          else
+            log "Keeping $probe_target (goose-upgrade-probe lock held)"
+          fi
+        fi
+
+        # Stale /var/tmp/goose-probe.* scratch dirs (>7d, owned by this user)
+        find /var/tmp -maxdepth 1 -user "$(id -u)" -name "goose-probe.*" -mtime +7 -exec rm -rf {} + 2>/dev/null || true
 
         # Stale /tmp files
         sudo find /tmp -maxdepth 1 -name "nix-shell.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
@@ -2402,8 +2543,9 @@ lib.mkMerge [
       # obviously worth it; below it there is nothing to buy.
       DOCKER_TESTCONTAINER_AGE_HOURS=''${DOCKER_TESTCONTAINER_AGE_HOURS:-24}
       DOCKER_CONTAINER_AGE_HOURS=''${DOCKER_CONTAINER_AGE_HOURS:-168}
-      DOCKER_IMAGE_AGE_HOURS=''${DOCKER_IMAGE_AGE_HOURS:-336}
-      DOCKER_BUILD_CACHE_AGE_HOURS=''${DOCKER_BUILD_CACHE_AGE_HOURS:-168}
+      DOCKER_IMAGE_AGE_HOURS=''${DOCKER_IMAGE_AGE_HOURS:-168}
+      DOCKER_BUILD_CACHE_AGE_HOURS=''${DOCKER_BUILD_CACHE_AGE_HOURS:-72}
+      DOCKER_BUILD_CACHE_MAX_SPACE=''${DOCKER_BUILD_CACHE_MAX_SPACE:-8G}
       # Root-filesystem percentage at or above which the image prune escalates
       # from dangling-only to `-a`. The box was at 81% after the by-hand
       # reclaim and 87-99% on an ordinary working day, so 70 is a line it
@@ -2533,10 +2675,20 @@ lib.mkMerge [
             --filter 'label!=com.docker.compose.project'
         fi
 
-        # 4c-4. Build cache. Small here (51 MB) and cheap to lose.
+        # 4c-4. Build cache. `-a` is required for BuildKit regular cache layers
+        # (without `-a`, `builder prune` only reaps dangling build cache and
+        # left 39.5 GiB untouched while reporting 103 kB freed, bead
+        # workstation-cvau). Under disk pressure, also enforce a size cap so
+        # shared parent layers kept alive by recent builds cannot grow
+        # unboundedly.
         docker_prune_step "build cache" \
-          "$docker_bin" builder prune -f \
+          "$docker_bin" builder prune -af \
           --filter "until=''${DOCKER_BUILD_CACHE_AGE_HOURS}h"
+        if [ "$root_pct" -ge "$DOCKER_IMAGE_PRUNE_ALL_PCT" ]; then
+          docker_prune_step "build cache (cap ''${DOCKER_BUILD_CACHE_MAX_SPACE}, root at ''${root_pct}%)" \
+            "$docker_bin" builder prune -af \
+            --max-used-space "$DOCKER_BUILD_CACHE_MAX_SPACE"
+        fi
 
         # NO `docker volume prune`, and no `system prune --volumes`. See above.
         log "Docker reclamation complete"
@@ -2627,6 +2779,8 @@ lib.mkMerge [
       StandardError = "journal";
       Nice = 19;
       IOSchedulingClass = "idle";
+      MemoryMax = "2G";
+      MemorySwapMax = "0";
       Environment = [
         "HOME=%h"
         # /run/wrappers/bin must precede /run/current-system/sw/bin so `sudo`
@@ -3450,6 +3604,8 @@ lib.mkMerge [
       # full pass is a few tens of seconds of I/O.
       Nice = 19;
       IOSchedulingClass = "idle";
+      MemoryMax = "1G";
+      MemorySwapMax = "0";
       Environment = [
         "HOME=%h"
         "PATH=/run/current-system/sw/bin"
@@ -3554,6 +3710,8 @@ lib.mkMerge [
       StandardError = "journal";
       Nice = 19;
       IOSchedulingClass = "idle";
+      MemoryMax = "1G";
+      MemorySwapMax = "0";
       Environment = [
         "HOME=%h"
         "PATH=/run/current-system/sw/bin"

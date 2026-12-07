@@ -43,6 +43,9 @@
     sliceCpus = 6;
     sliceAllowedCPUs = "10-15";
     sliceMemoryMax = "10G";
+    # Stop runner containers before root gets critically tight (787 GiB root;
+    # default 10 GiB is too close to host-service failure).
+    watchdogMinFreeGiB = 20;
     tokenSecret = "pci_runner_token";
     externalInterface = "eth0";
   };

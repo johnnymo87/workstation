@@ -6610,6 +6610,12 @@ EOF
     extra-trusted-public-keys = [
       "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
     ];
+    # In-build reactive GC backstop (bead workstation-cvau): if a Nix build
+    # pushes root below 40 GiB free, nix-daemon collects dead paths up to
+    # 80 GiB free. Intraday GC between builds is handled by nix-gc-floor.nix
+    # (120 GiB trigger -> 160 GiB target).
+    min-free = 40 * 1024 * 1024 * 1024;   # 40 GiB
+    max-free = 80 * 1024 * 1024 * 1024;   # 80 GiB
   };
 
   # Nix daemon scheduling — treat builds as batch work so interactive
@@ -6661,6 +6667,15 @@ EOF
     automatic = true;
     dates = "weekly";
     options = "--delete-older-than 7d";
+  };
+
+  # Cap the default system/user journal (bead workstation-cvau). Without an
+  # explicit cap, systemd-journald defaulted to 4 GiB on this 787 GiB root.
+  # The pigeon journal namespace has its own separate config
+  # (journald@pigeon.conf, 2G / 90d) and is unaffected.
+  services.journald.settings.Journal = {
+    SystemMaxUse = "1G";
+    MaxRetentionSec = "14day";
   };
 
   # System packages

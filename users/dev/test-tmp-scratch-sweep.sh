@@ -397,6 +397,45 @@ assert_kept "$root/failsafe" "unreadable /proc keeps everything (fail safe)"
 # selecting anything would pass the line above while testing nothing.
 assert_log 'WARN: scratch sweep failed' "the failed sweep is reported, not swallowed" "$failsafe_log"
 
+# Synthetic future mtimes (>24h in the future, e.g. Bazel's deterministic
+# year-2036 zip timestamps) must NOT make an otherwise stale tree immortal
+# (bead workstation-cvau).
+big "$root/future-mtime"
+age "$root/future-mtime"
+python3 - "$root/future-mtime/payload" <<'PY'
+import os, sys, time
+fut = time.time() + 365 * 86400
+os.utime(sys.argv[1], (fut, fut))
+PY
+future_log="$tmpdir/future.log"
+TMP_SCRATCH_ROOTS="$root" TMP_SCRATCH_AGE_DAYS=7 TMP_SCRATCH_MIN_MB=1 \
+  "$script_src" > "$future_log" 2>&1 || fail "future-mtime sweep exited non-zero"
+assert_gone "$root/future-mtime" "synthetic future nested mtime does not pin stale scratch"
+
+# Walking a skipped small directory must NOT bump its atime (O_NOATIME):
+# otherwise nightly sweeps reset systemd-tmpfiles-clean's 10d clock on every
+# tiny /tmp dir and tmpfiles can never reap them (bead workstation-cvau).
+mkdir -p "$root/tiny-noatime/sub"
+printf 'x\n' > "$root/tiny-noatime/sub/f"
+old_epoch=$(($(date +%s) - 20 * 86400))
+python3 - "$root/tiny-noatime" "$old_epoch" <<'PY'
+import os, sys
+t = int(sys.argv[2])
+for dirpath, dirnames, filenames in os.walk(sys.argv[1], topdown=False):
+    for n in filenames + dirnames:
+        os.utime(os.path.join(dirpath, n), (t, t))
+    os.utime(dirpath, (t, t))
+PY
+noatime_log="$tmpdir/noatime.log"
+TMP_SCRATCH_ROOTS="$root" TMP_SCRATCH_AGE_DAYS=7 TMP_SCRATCH_MIN_MB=1 \
+  "$script_src" > "$noatime_log" 2>&1 || fail "noatime sweep exited non-zero"
+after_atime=$(stat -c %X "$root/tiny-noatime")
+if [ "$after_atime" -le "$((old_epoch + 60))" ]; then
+  pass "walking a skipped small directory does not bump its atime"
+else
+  fail "walking a skipped small directory does not bump its atime (before=$old_epoch after=$after_atime)"
+fi
+
 # --- tally -------------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$passes" "$failures"

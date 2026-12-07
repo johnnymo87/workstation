@@ -1545,15 +1545,15 @@
         cd ${self}
         export HOME="$TMPDIR"
         bash users/dev/test-disk-cleanup-docker.sh 2>&1 | tee "$TMPDIR/dcd.txt"
-        grep -q '^=== 30 passed, 0 failed ===' "$TMPDIR/dcd.txt" || {
-          echo "GATE FAILURE: disk-cleanup docker suite did not reach its 30/0 tally." >&2
+        grep -q '^=== 33 passed, 0 failed ===' "$TMPDIR/dcd.txt" || {
+          echo "GATE FAILURE: disk-cleanup docker suite did not reach its 33/0 tally." >&2
           exit 1
         }
         # Pinned, following checks.oc-auto-attach: the tally is printed by the
         # suite, so one gutted to three assertions still prints a truthful
         # "3 passed, 0 failed". The count is what makes deletion visible.
-        [ "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")" = 30 ] || {
-          echo "GATE FAILURE: expected 30 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")" = 33 ] || {
+          echo "GATE FAILURE: expected 33 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")." >&2
           exit 1
         }
@@ -1797,8 +1797,8 @@
           echo "GATE FAILURE: tmp-scratch-sweep suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")" = 34 ] || {
-          echo "GATE FAILURE: expected 34 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")" = 36 ] || {
+          echo "GATE FAILURE: expected 36 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")." >&2
           exit 1
         }
@@ -4300,6 +4300,7 @@
         ./hosts/cloudbox/lgtm-mono-network.nix
         ./hosts/cloudbox/lgtm-mono.nix
         ./hosts/cloudbox/private-ci.nix
+        ./hosts/cloudbox/nix-gc-floor.nix
       ];
     };
 
