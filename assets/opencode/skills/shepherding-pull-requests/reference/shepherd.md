@@ -46,7 +46,11 @@ woken only after 5 quiet minutes. Expect 10-20 minutes, not one sweep.
 | merged | a merge notice to the authoring session (or a rollout wake, where lgtm watches the rollout). It is your cue for post-merge work |
 
 Green CI never wakes you. Where the human allows auto-merge, the merge happens
-without anyone polling, and its notice brings you back.
+without anyone polling, and its notice brings you back. Approval (`landable`)
+also never wakes an agent; if your instructions explicitly require you to act
+after an approval arrives (for example, self-enqueueing a PR after lgtm
+approves), register `agent-wait add --pr <owner>/<repo>#<n> --until approved`
+alongside `--watch`.
 
 The wake payload describes what the sweep saw; re-read the PR before acting on
 it. It asks you to put `X-Shepherd-Wake: <owner>/<repo>#<n>` as the last line of

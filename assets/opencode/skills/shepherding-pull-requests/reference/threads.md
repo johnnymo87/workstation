@@ -56,7 +56,8 @@ gh api graphql -f query='
 ```
 
 `root_id` is the REST id of the thread's first comment; you reply to it.
-`monitor-pr.py` pages past 100 threads; this one-liner does not.
+This query fetches the first 100 threads; add `pageInfo { hasNextPage endCursor }`
+and paginate if a PR has more than 100 threads.
 
 ## Post a threaded reply
 

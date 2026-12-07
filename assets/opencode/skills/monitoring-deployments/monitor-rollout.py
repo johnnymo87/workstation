@@ -2,13 +2,13 @@
 """
 Rollout monitoring primitive for the monitoring-deployments skill.
 
-Companion to shepherding-pull-requests/monitor-pr.py, one lifecycle phase
-later: that script watches a PR from open to merged; this one watches a
+Companion to the shepherding-pull-requests skill, one lifecycle phase later:
+while lgtm-shepherd watches an open PR through merge, this script watches a
 *merged* commit roll out to one or more Kubernetes environments until the
 new image is live and healthy. "Merged" is not "deployed" -- a change can
 merge green and still fail to reach prod (image build fails, the GitOps
-trigger never fires, the new pods crashloop). This script holds the rollout
-the way monitor-pr.py holds the PR.
+trigger never fires, the new pods crashloop). This script checks the rollout
+state after merge.
 
 Each invocation is ONE PASS: it polls for up to --budget-seconds (default
 60), then returns. Do not wrap it in a loop. lgtm-shepherd's rollout sweep
@@ -87,7 +87,7 @@ import time
 # TTL (5 min) -- a single bash call that blocks the model longer than that
 # expires warm cache and costs full prompt input on the next turn. 60s gives
 # enough headroom to catch a fast state change without holding the model
-# captive. See monitor-pr.py for the same rationale.
+# captive.
 DEFAULT_BUDGET_SEC = 60
 
 # Time between polls within a single invocation. 15s yields ~4 samples per 60s

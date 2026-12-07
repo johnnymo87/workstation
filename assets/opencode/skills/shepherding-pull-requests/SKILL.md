@@ -11,11 +11,11 @@ session that opened one when it needs work. So the job is to open the PR well,
 leave it in a state where someone is on the hook, end the turn, and do the work
 each wake brings.
 
-**Do not poll your own PR.** No `sleep` loop around `monitor-pr.py` or
+**Do not poll your own PR.** No `sleep` loop around `gh pr view` or
 `gh pr checks`, no `gh pr checks --watch` or `gh run watch`, no `swarm_schedule`
-wake, no `agent-wait add --until` on it. A red CI, a reviewer's thread, a
-conflict or a moved base wakes you. Polling pays for a watch that already
-exists and spends the GitHub API quota every session shares.
+wake, and no `agent-wait add --until` for CI, threads, or conflicts. A red CI,
+a reviewer's thread, a conflict or a moved base wakes you. Polling pays for a
+watch that already exists and spends the GitHub API quota every session shares.
 
 ## Workflow
 
@@ -28,8 +28,7 @@ PR progress:
 - [ ] 3. gh pr create
 - [ ] 4. agent-wait add --pr <owner>/<repo>#<n> --watch
 - [ ] 5. Arm auto-merge, if the human has allowed it here
-- [ ] 6. One monitor-pr.py pass; act on anything it finds
-- [ ] 7. Someone is on the hook; report the state; END THE TURN
+- [ ] 6. Someone is on the hook; report the state; END THE TURN
 ```
 
 ### 1. Pre-PR checks
@@ -123,33 +122,13 @@ gh pr view <n> --repo <owner>/<repo> --json autoMergeRequest,state
 
 Where you may not arm it, leave merging to the human and say it is theirs.
 
-### 6. One pass
-
-```bash
-python ~/.agents/skills/shepherding-pull-requests/monitor-pr.py <n>
-```
-
-Run it in the PR's worktree (it finds the PR from the branch) or pass the
-number there. One evaluation, no sleeping (the default). Exit codes:
-
-| Exit | Meaning | Do |
-|---|---|---|
-| 0 | Landable, or merged | Report it |
-| 1 | Action needed: red CI, unresolved threads, or a reviewer to re-request | Do it (see "On a shepherd wake"), then one more pass |
-| 2 | Error, or closed without merging | Tell the user; do not retry in a loop |
-| 3 | Idle, CI green: waiting on a reviewer | Step 7 |
-| 4 | Idle, CI still running | Step 7. Do not wait for it |
-
-It also reports whether lgtm must approve the PR (`lgtm-bound`). Trust its
-`auto` value over your reading of the config:
-[reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
-
-### 7. Is anyone on the hook? Then end the turn
+### 6. Is anyone on the hook? Then end the turn
 
 A PR can be green, fully answered, and pending on nobody, and then it never
 moves again. Before stopping, one of these must be true: a human has a live
-review request, lgtm will review it (lgtm-bound), auto-merge is armed and only
-CI stands in its way, or the user knows it is theirs to merge.
+review request, lgtm will review it (`reference/lgtm-review-mechanics.md`),
+auto-merge is armed and only CI stands in its way, or the user knows it is
+theirs to merge.
 
 A **draft** gets no shepherd wakes and no lines to the human. Mark it ready
 (`gh pr ready <n>`), or say in your report that nothing watches it.
@@ -171,8 +150,14 @@ who is pending, whether auto-merge is armed, and what happens next (below).
 |---|---|
 | CI red on a new head, a thread waiting on your reply, a merge conflict, a moved base | **you**: a wake in this session, with what the sweep saw, usually 10-20 minutes after the event |
 | CI red again on a head it already woke you about (a re-run that failed) | **you** again, up to twice more per head; after that, **nobody** for 3 days |
-| Green, threads clear, and approved or needing no approval (`landable`); or no movement for hours (`idle`) | the human, one chat line |
+| Green, threads clear, and approved or needing no approval (`landable`); or no movement for hours (`idle`) | the human, one chat line (never wakes an agent) |
 | Merged | you: a merge notice, your cue for any post-merge step |
+
+Approval (`landable`) goes to the human, not to this session. If your task
+instructions explicitly require you to act once approval arrives (for example,
+self-enqueueing a PR after lgtm approves where you cannot arm `--auto` ahead of
+approval), register `agent-wait add --pr <owner>/<repo>#<n> --until approved --note "..."`
+alongside `--watch`.
 
 Say which applies; never that a daemon will finish the work. Coverage (which
 repos, which hosts), the wake budget, and how to check it is working:
@@ -183,7 +168,15 @@ repos, which hosts), the wake budget, and how to check it is working:
 1. Find the PR's worktree (often not this session's start directory; make one
    from the PR branch if it is gone; never work at a shared repo root). If the
    head has commits you do not recognise, stop and say so.
-2. Run one `monitor-pr.py` pass. The payload is what a sweep saw; this is now.
+2. **Check what is true now:** start from the wake payload and run at most one
+   one-shot `gh pr view` (plus the unresolved-threads query in
+   [reference/threads.md](reference/threads.md) when threads need replies):
+   ```bash
+   gh pr view <n> --repo <owner>/<repo> \
+     --json state,isDraft,headRefOid,mergeStateStatus,reviewDecision,reviewRequests,reviews,statusCheckRollup
+   ```
+   The payload is what a sweep saw; this confirms live state. If the PR is
+   already merged, closed, or superseded, report it and stop.
 3. Fix: real failures in your diff; a flake, re-run once rather than editing
    code, and end the turn. If a later wake says the re-run failed again on
    this commit, treat the failure as real: push a fix or tell the human (the
@@ -196,8 +189,9 @@ repos, which hosts), the wake budget, and how to check it is working:
    one needing a human decision stays open and goes in your report.
    Mechanics: [reference/threads.md](reference/threads.md).
 6. Re-request reviewers per the table below.
-7. One more pass, then step 7 of the workflow: report and end the turn. Do not
-   wait for the CI your push started: if it goes red, you will be woken.
+7. Step 6 of the workflow: confirm someone is on the hook (and arm auto-merge
+   if allowed and reviews are now in), report the state, and **end the turn**.
+   Do not wait for the CI your push started: if it goes red, you will be woken.
 
 ## Verify the push
 
@@ -212,21 +206,24 @@ gh pr view <n> --json headRefOid -q .headRefOid
 If they differ, push explicitly (`git push origin HEAD:refs/heads/<branch>`)
 without `-q` or `| tail`, and check again.
 
-## The one allowed wait
+## Waiting on CI or another PR
 
-Right after your own push, if your next step genuinely depends on that CI
-result (a check you cannot run locally decides what you build next), first do
-any work that does not depend on it. Then use `monitor-pr.py <n> --loop`: each
-call polls up to 60 seconds (`--budget-seconds` up to 240), and you may call it
-again only while that dependency still holds, until the head's 10-minute
-allowance is spent. Then the script stops sleeping: end the turn, saying what
-is paused on which result. A red result wakes you. A green result wakes
-nobody unless it merges (auto-merge) and the merge notice arrives, so say that
-paused work resumes when the human or a merge brings you back.
-
-Never use it to see a green tick before reporting. The exception is the human
-telling you, in this conversation, to stay until CI finishes: then `--loop` is
-how, and at the cap you report CI as still running.
+- **Waiting on CI on your own PR:** Do not wait in-turn (`sleep`, `gh pr checks --watch`,
+  `gh run watch`, repeated `gh pr view`), do not schedule a `swarm_schedule`
+  wake, and do not register `agent-wait` (it has no green-CI condition). Even if
+  your next step depends on that CI result, do any independent work first, then
+  **end the turn** and report plainly what is paused on which check: a red
+  result wakes you, and a merge notice arrives if auto-merge lands it, while
+  green CI alone wakes nobody.
+- **Waiting on another PR:** Do not poll it. Register it with `agent-wait` and
+  end the turn:
+  ```bash
+  agent-wait add --pr <owner>/<repo>#<n> --until merged --note "<self-contained next step>"
+  ```
+  `--until` accepts `merged` (default), `closed`, `approved`, or `feedback`
+  (see `scheduling-wakes`). Exception: if your own PR is stacked directly on
+  that PR as its base branch, `lgtm-shepherd`'s `base_merged` wake already
+  covers it.
 
 ## Re-requesting review
 
@@ -243,20 +240,23 @@ After you push fixes or answer threads:
 gh pr edit <n> --repo <owner>/<repo> --add-reviewer <login>
 ```
 
-Use the exact login from the most recent non-bot review. When `monitor-pr.py`
-says to re-request someone, it is right. The lgtm cases and their evidence:
-[reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
+Use the exact login from the most recent non-bot review
+(`gh pr view <n> --repo <owner>/<repo> --json reviews`). The lgtm cases and
+their evidence: [reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
 
 ## Red flags
 
 | Thought | Reality |
 |---|---|
-| "CI takes 15 minutes; I'll keep the loop going until it's green" | A red CI wakes you. Report CI as running and end the turn |
+| "CI takes 15 minutes; I'll keep polling until it's green" | A red CI wakes you. Report CI as running and end the turn |
+| "My next step depends on CI passing; I'll watch it for a few minutes" | Do not poll or wait in-turn. Report what is paused on CI and end the turn; red CI wakes you, green CI does not |
 | "The human wants it landed tonight, so I'll watch it through" | Landing is auto-merge's job where allowed, the human's otherwise. Watching lands nothing |
 | "The wake says work it to a stopping point; a push with unseen CI isn't one" | Pushed, threads answered and resolved, reviewers re-requested is the stopping point |
-| "Another `--loop`; I'd like to see it finish" | Only while your next step depends on it, and the script stops sleeping at 10 minutes per head |
+| "I'll wait on colleague PR #N in a short loop" | Register `agent-wait add --pr <owner>/<repo>#N --until merged` and end the turn |
+| "lgtm-shepherd will wake me once lgtm approves so I can enqueue" | `landable` goes to the human, not to you. Use `agent-wait add --pr <owner>/<repo>#N --until approved` if your instructions require acting on approval |
 | "A wake in 30 minutes, to be safe" | The shepherd is the safety net. No wakes for your own PR |
-| "Green and answered; done" | Check someone is on the hook (step 7) |
+| "I'll leave thread resolution to the reviewer" | Reply in-thread and resolve every thread yourself (only human-decision escalations stay open) |
+| "Green and answered; done" | Check someone is on the hook (step 6) |
 
 Waiting on something **outside** your PR (another PR merging that yours is not
 stacked on, a Slack reply, a date) is yours to register: `scheduling-wakes`.
