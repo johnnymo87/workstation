@@ -1518,7 +1518,8 @@ lib.mkIf isDarwin {
     # failed BOOTOUT pages as version drift, and a failed BOOTSTRAP pages as
     # installed-but-not-loaded. Activation treats neither as an error.
     opencode-frontdoor = {
-      enable = true;
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      enable = false;
       config = {
         ProgramArguments = [ "${opencode-frontdoor}/bin/opencode-frontdoor" ];
         EnvironmentVariables = {
@@ -1574,7 +1575,8 @@ lib.mkIf isDarwin {
     #    serves, or reset-workspace is ported. Port it WITH them; the failure
     #    mode is a canary restart stacked on top of a deliberate reset.
     opencode-frontdoor-canary = {
-      enable = true;
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      enable = false;
       config = {
         ProgramArguments = [
           "${pkgs.writeShellScript "opencode-frontdoor-canary" ''
@@ -1803,7 +1805,8 @@ EOF
   } // (builtins.listToAttrs (lib.imap0 (i: port: {
     name = "opencode-serve-${toString i}";
     value = {
-      enable = true;
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      enable = false;
       config = {
         ProgramArguments = [
           "${pkgs.writeShellScript "opencode-serve-start-${toString i}" ''

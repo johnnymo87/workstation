@@ -227,7 +227,8 @@ lib.mkIf isCloudbox {
       ];
     };
     Install = {
-      WantedBy = [ "default.target" ];
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      WantedBy = [ ];
     };
   };
 
@@ -257,7 +258,8 @@ lib.mkIf isCloudbox {
       RandomizedDelaySec = "30min";
     };
     Install = {
-      WantedBy = [ "timers.target" ];
+      # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
+      WantedBy = [ ];
     };
   };
 }
