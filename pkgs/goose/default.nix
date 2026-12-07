@@ -13,11 +13,11 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.61.1, on top of tag v1.61.1; all platforms):
+# THE PATCHES (fork branch patched/v1.62.0, on top of tag v1.62.0; all platforms):
 #
-# CARRIED / ADAPTED FOR v1.61.1 (oi-kit crate renames, in-band compaction #13575,
-# subdirectory hints split #13616, MCP move #13617-#13620, final_output move #13639,
-# unadvertised tool calls #13605, upstream ThinkingRecoveryOperation #12499):
+# CARRIED / ADAPTED FOR v1.62.0 (from v1.61.1 stack, no patches dropped; adapted
+# for upstream #13947 Google MAX_TOKENS output-token-limit handling, #13958 CLI
+# resume disabled extensions, and #12105 GCP ADC refresh test):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
@@ -87,8 +87,9 @@
 #      content-filter blocks (promptFeedback.blockReason or SAFETY/PROHIBITED_CONTENT/
 #      RECITATION/BLOCKLIST/SPII/IMAGE_SAFETY/IMAGE_PROHIBITED_CONTENT) log at warn,
 #      flush usage, and return ProviderError::Refusal -> ACP turn_failed (kind: refusal).
-#      Non-content-filter abnormal empty finishes (MALFORMED_FUNCTION_CALL, MAX_TOKENS,
-#      OTHER, etc.) log at warn and attach ABNORMAL_FINISH_REASON_NOTE in inference.rs
+#      Non-content-filter abnormal empty finishes (MALFORMED_FUNCTION_CALL,
+#      OTHER, etc.; MAX_TOKENS is now handled by upstream #13947's output-token-limit
+#      marker) log at warn and attach ABNORMAL_FINISH_REASON_NOTE in inference.rs
 #      so EmptyResponseOperation retries even after a successful tool call and names the
 #      finish reason if retries exhaust (positive abnormal list; normal provider finishes
 #      such as completed/stop_sequence/pause_turn stay untouched). Thinking-only turns
