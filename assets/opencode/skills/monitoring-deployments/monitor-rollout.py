@@ -869,7 +869,8 @@ def parse_args(argv=None):
 
 # Last line of every exit-3 run. It used to say "Re-invoke.", and agents re-ran
 # the script for as long as a deploy took (lgtm-0q1b.53). lgtm-shepherd's sweep
-# judges by exit code, but lgtm --rollout-check forwards the stdout tail to
+# judges by exit code, but shepherdCli.ts --rollout-check (eng-agent-platform
+# shepherd/) forwards the stdout tail to
 # eng-agent-platform's rollout lane, whose agent reads it too: so this says
 # only what is true for every caller.
 STILL_ROLLING_NEXT = (

@@ -508,7 +508,7 @@ class StillRollingMessage(unittest.TestCase):
     although lgtm-shepherd's rollout sweep already watches configured repos
     (lgtm-0q1b.53). The sweep judges by exit code; the text is for agents,
     including eng-agent-platform's rollout lane, which receives the stdout tail
-    through lgtm --rollout-check, so it points at the skill rather than
+    through shepherdCli.ts --rollout-check, so it points at the skill rather than
     telling any one caller to end its turn."""
 
     def run_main(self, argv, fake):
