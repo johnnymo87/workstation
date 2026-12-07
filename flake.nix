@@ -738,8 +738,8 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
-        grep -q '^ALL PASS (101 assertions)' "$TMPDIR/f.txt" || {
-          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (101 assertions)." >&2
+        grep -q '^ALL PASS (109 assertions)' "$TMPDIR/f.txt" || {
+          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (109 assertions)." >&2
           exit 1
         }
         touch $out
@@ -4308,6 +4308,11 @@
     # NixOS system configuration for GCP ARM devbox
     nixosConfigurations.cloudbox = nixpkgs.lib.nixosSystem {
       system = devboxSystem;  # aarch64-linux (same as devbox)
+      # em-ci.nix: as for devbox.
+      specialArgs = {
+        inherit (inputs) nixpkgs-unstable;
+        devenvPkg = devenv.packages.${devboxSystem}.devenv;
+      };
       modules = [
         disko.nixosModules.disko
         sops-nix.nixosModules.sops
@@ -4320,6 +4325,7 @@
         ./hosts/cloudbox/lgtm-mono.nix
         ./hosts/cloudbox/private-ci.nix
         ./hosts/cloudbox/nix-gc-floor.nix
+        ./hosts/cloudbox/em-ci.nix
       ];
     };
 

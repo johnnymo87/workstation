@@ -31,7 +31,9 @@
 #
 # RESOURCES. Each container is capped at `cpus` CPUs and `memoryMax` RAM, unless
 # the runner sets its own (devbox's control-only em-ci-3 does), and at
-# `memorySwapMax` swap where set (devbox: its swap is zram, i.e. host RAM). Builds
+# `memorySwapMax` swap where set (devbox: its swap is zram, i.e. host RAM).
+# With `slice` set (cloudbox), all containers also share machine-emci.slice,
+# which caps them together to a cpuset, a CPU quota and RAM, with no swap. Builds
 # that the host nix-daemon performs on a container's behalf run in nix-daemon's
 # cgroup and are NOT covered by these caps; they are bounded only by the host's
 # max-jobs/cores. Accepted risk: the closures substitute from public caches.
@@ -275,6 +277,17 @@ in
       default = null;
       description = "MemorySwapMax for every container, or null to leave swap uncapped. On a host whose swap is zram, swapped pages still occupy host RAM, so without this a container at MemoryMax keeps growing.";
     };
+    slice = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          cpus = mkOption { type = types.ints.positive; description = "CPUs for all containers together (machine-emci.slice CPUQuota)."; };
+          allowedCPUs = mkOption { type = types.str; description = "cpuset for all containers together (machine-emci.slice AllowedCPUs), e.g. \"6-13\"."; };
+          memoryMax = mkOption { type = types.str; description = "MemoryMax for all containers together (machine-emci.slice)."; };
+        };
+      });
+      default = null;
+      description = "Aggregate cap: put every container in machine-emci.slice, capped together (no swap). null leaves them in machine.slice with per-container caps only (devbox, gamebox).";
+    };
     stateDevice = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -339,6 +352,21 @@ in
       restartUnits = map (name: "container@${name}.service") (lib.attrNames cfg.runners);
     };
 
+    # Aggregate cap (cloudbox): whatever runs at once, CI as a whole stays inside
+    # these CPUs and this much RAM, with no swap (zram is host RAM), and loses
+    # CPU contention to the host's own work (CPUWeight 50).
+    systemd.slices.machine-emci = lib.mkIf (cfg.slice != null) {
+      description = "eternal-machinery em-ci runner containers (aggregate cap)";
+      sliceConfig = {
+        CPUQuota = "${toString (cfg.slice.cpus * 100)}%";
+        AllowedCPUs = cfg.slice.allowedCPUs;
+        MemoryMax = cfg.slice.memoryMax;
+        MemorySwapMax = "0";
+        CPUWeight = 50;
+        IOWeight = 20;
+      };
+    };
+
     networking.nat = {
       enable = true;
       internalInterfaces = map (name: "ve-${name}") (lib.attrNames cfg.runners);
@@ -378,6 +406,8 @@ in
         IOWeight = 20;
       } // lib.optionalAttrs (cfg.memorySwapMax != null) {
         MemorySwapMax = cfg.memorySwapMax;
+      } // lib.optionalAttrs (cfg.slice != null) {
+        Slice = lib.mkForce "machine-emci.slice";
       };
     }) cfg.runners) // {
       # EGRESS FENCE. NAT alone lets a container reach anything the host can

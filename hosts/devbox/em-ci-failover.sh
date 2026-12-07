@@ -68,7 +68,6 @@ put() { printf '%s\n' "$2" >"$S/$1.tmp" && mv -f "$S/$1.tmp" "$S/$1"; }
 
 desired=$(get desired present)
 on=$(get on 0); off=$(get off 0); errors=$(get errors 0)
-offline_since=$(get offline_since ""); offline_alerted=$(get offline_alerted 0)
 write_errors=$(get write_errors 0)
 overflow=$(get overflow 0); sat=$(get sat 0); unsat=$(get unsat 0)
 
@@ -84,43 +83,60 @@ put errors 0
 # Primary capacity = a primary runner that is online AND carries the label; an
 # online gamebox stripped of em-ci (e.g. a future demote-on-failures) takes no
 # jobs, so it must not keep devbox stripped too.
+# EM_CI_PRIMARY_PREFIX is a space-separated list (gamebox- cloudbox-, bead
+# eternal-machinery-9zwwd): every runner whose name starts with one of them is a
+# primary runner. ISP is prepended to each jq program that needs it.
+# shellcheck disable=SC2016  # jq program, not shell
+ISP='def isp($p): .name as $n | any($p | split(" ")[] | select(. != ""); . as $q | $n | startswith($q));'
 if jq -e --arg p "$EM_CI_PRIMARY_PREFIX" --arg l "$EM_CI_LABEL" \
-     'any(.runners[]; (.name | startswith($p)) and .status == "online" and ([.labels[].name] | index($l) != null))' >/dev/null <<<"$runners"; then
-  on=$((on + 1)); off=0; offline_since=""; offline_alerted=0
+     "$ISP"'any(.runners[]; isp($p) and .status == "online" and ([.labels[].name] | index($l) != null))' >/dev/null <<<"$runners"; then
+  on=$((on + 1)); off=0
 else
-  off=$((off + 1)); on=0; [ -n "$offline_since" ] || offline_since=$now
+  off=$((off + 1)); on=0
 fi
 
 # Saturated = at least one primary runner is capacity (online, labelled) and
 # every such runner is busy.
 if jq -e --arg p "$EM_CI_PRIMARY_PREFIX" --arg l "$EM_CI_LABEL" \
-     '[.runners[] | select((.name | startswith($p)) and .status == "online" and ([.labels[].name] | index($l) != null))]
+     "$ISP"'[.runners[] | select(isp($p) and .status == "online" and ([.labels[].name] | index($l) != null))]
       | length > 0 and all(.busy == true)' >/dev/null <<<"$runners"; then
   sat=$((sat + 1)); unsat=0
 else
   unsat=$((unsat + 1)); sat=0
 fi
 if [ "$overflow" = 0 ] && [ "$sat" -ge "$EM_CI_OVERFLOW_TICKS" ]; then
-  overflow=1; echo "em-ci overflow: every gamebox runner busy for $sat passes; devbox runners take overflow jobs too, as memory allows."
+  overflow=1; echo "em-ci overflow: every primary (gamebox/cloudbox) runner busy for $sat passes; devbox runners take overflow jobs too, as memory allows."
 elif [ "$overflow" = 1 ] && [ "$unsat" -ge "$EM_CI_TICKS" ]; then
-  overflow=0; echo "em-ci overflow: over; gamebox has had a free runner for $unsat passes."
+  overflow=0; echo "em-ci overflow: over; a primary runner has been free for $unsat passes."
 fi
 
 if [ "$desired" = present ] && [ "$on" -ge "$EM_CI_TICKS" ]; then
   desired=absent
-  send "em-ci failover: gamebox runners online; devbox runners stop taking em-ci jobs (label removed, in-flight jobs finish)." || true
+  send "em-ci failover: primary runners (gamebox/cloudbox) online; devbox runners stop taking em-ci jobs (label removed, in-flight jobs finish)." || true
 elif [ "$desired" = absent ] && [ "$off" -ge "$EM_CI_TICKS" ]; then
   desired=present
-  send "em-ci failover: gamebox runners offline; devbox runners now take em-ci jobs." || true
+  send "em-ci failover: every primary runner (gamebox/cloudbox) offline; devbox runners now take em-ci jobs." || true
 fi
 
-if [ -n "$offline_since" ] && [ "$offline_alerted" = 0 ] &&
-   [ $((now - offline_since)) -ge $((EM_CI_PRIMARY_OFFLINE_ALERT_H * 3600)) ]; then
-  # Latch only on a successful send: a lost one-shot alert is the only signal
-  # of a dead gamebox (e.g. its runners deleted by GitHub after 14 days).
-  send "em-ci failover: gamebox runners offline for $(( (now - offline_since) / 3600 )) h (longer than a streaming pause can last). devbox is carrying CI." &&
-    offline_alerted=1
-fi
+# Offline alert, per primary prefix (gamebox-, cloudbox-): one host's runners
+# offline longer than EM_CI_PRIMARY_OFFLINE_ALERT_H, whether or not the other
+# host is carrying CI. State: offline_since.<prefix>, offline_alerted.<prefix>.
+# Latch only on a successful send: a lost one-shot alert is the only signal of
+# a dead host (e.g. its runners deleted by GitHub after 14 days).
+for p in $EM_CI_PRIMARY_PREFIX; do
+  since=$(get "offline_since.$p" ""); alerted=$(get "offline_alerted.$p" 0)
+  if jq -e --arg p "$p" --arg l "$EM_CI_LABEL" \
+       'any(.runners[]; (.name | startswith($p)) and .status == "online" and ([.labels[].name] | index($l) != null))' >/dev/null <<<"$runners"; then
+    since=""; alerted=0
+  else
+    [ -n "$since" ] || since=$now
+    if [ "$alerted" = 0 ] && [ $((now - since)) -ge $((EM_CI_PRIMARY_OFFLINE_ALERT_H * 3600)) ]; then
+      send "em-ci failover: ${p%-} runners offline for $(( (now - since) / 3600 )) h (longer than a streaming pause can last)." &&
+        alerted=1
+    fi
+  fi
+  put "offline_since.$p" "$since"; put "offline_alerted.$p" "$alerted"
+done
 
 # OVERFLOW MEMORY GATE (eternal-machinery bead 3tv22). Overflow must not starve
 # devbox's own work (the live game stack, the agent pools, test VMs). Each
@@ -213,7 +229,7 @@ if [ -n "$control" ]; then
   while IFS= read -r name; do
     [ -z "$name" ] || reconcile "$name" "$control" present
   done < <(jq -r --arg p "$EM_CI_PRIMARY_PREFIX" \
-    '.runners[] | select((.name | startswith($p)) and .status == "online") | .name' <<<"$runners")
+    "$ISP"'.runners[] | select(isp($p) and .status == "online") | .name' <<<"$runners")
 fi
 
 # A failed write is retried next pass (drift is recomputed from the GET), but a
@@ -231,5 +247,4 @@ else
 fi
 
 put desired "$desired"; put on "$on"; put off "$off"; put write_errors "$write_errors"
-put offline_since "$offline_since"; put offline_alerted "$offline_alerted"
 put overflow "$overflow"; put sat "$sat"; put unsat "$unsat"
