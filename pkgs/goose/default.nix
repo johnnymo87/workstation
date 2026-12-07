@@ -13,11 +13,11 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.61.1, on top of tag v1.61.1; all platforms):
+# THE PATCHES (fork branch patched/v1.62.0, on top of tag v1.62.0; all platforms):
 #
-# CARRIED / ADAPTED FOR v1.61.1 (oi-kit crate renames, in-band compaction #13575,
-# subdirectory hints split #13616, MCP move #13617-#13620, final_output move #13639,
-# unadvertised tool calls #13605, upstream ThinkingRecoveryOperation #12499):
+# CARRIED / ADAPTED FOR v1.62.0 (from v1.61.1 stack, no patches dropped; adapted
+# for upstream #13947 Google MAX_TOKENS output-token-limit handling, #13958 CLI
+# resume disabled extensions, and #12105 GCP ADC refresh test):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
@@ -41,8 +41,11 @@
 #      and ends with stopReason `max_turn_requests` (R9, commits 9701f2b4b, 80ed74c8c).
 #  11. self_compact_and_resume: an agent compacts its own context and continues
 #      the same run with a resume prompt it wrote. Rewritten as a state-machine
-#      Operation (R11, commit 8feb5d158); GOOSE_SELF_COMPACT=false still read
-#      to opt out; never offered to recipe sessions or subagents.
+#      Operation (R11, commit 8feb5d158) and ported to in-band compaction on the
+#      session's warm cached prefix with standalone fallback on overflow/empty/
+#      tool-call/output-limit (johnnymo87/goose#55, patched-1.62.0.1; opt out
+#      with GOOSE_STANDALONE_COMPACTION=true). GOOSE_SELF_COMPACT=false still
+#      read to opt out; never offered to recipe sessions or subagents.
 #  12. Rolling memory (off unless configured per session or by env): folds
 #      older history into a first-person memory at turn start. Rewritten as a
 #      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd).
@@ -87,8 +90,9 @@
 #      content-filter blocks (promptFeedback.blockReason or SAFETY/PROHIBITED_CONTENT/
 #      RECITATION/BLOCKLIST/SPII/IMAGE_SAFETY/IMAGE_PROHIBITED_CONTENT) log at warn,
 #      flush usage, and return ProviderError::Refusal -> ACP turn_failed (kind: refusal).
-#      Non-content-filter abnormal empty finishes (MALFORMED_FUNCTION_CALL, MAX_TOKENS,
-#      OTHER, etc.) log at warn and attach ABNORMAL_FINISH_REASON_NOTE in inference.rs
+#      Non-content-filter abnormal empty finishes (MALFORMED_FUNCTION_CALL,
+#      OTHER, etc.; MAX_TOKENS is now handled by upstream #13947's output-token-limit
+#      marker) log at warn and attach ABNORMAL_FINISH_REASON_NOTE in inference.rs
 #      so EmptyResponseOperation retries even after a successful tool call and names the
 #      finish reason if retries exhaust (positive abnormal list; normal provider finishes
 #      such as completed/stop_sequence/pause_turn stay untouched). Thinking-only turns
@@ -207,23 +211,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.61.1-patched.5";
-  tag = "patched-1.61.1.5";
+  version = "1.62.0-patched.1";
+  tag = "patched-1.62.0.1";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-M3/VlZJKVrh+pMTgyHQy47nM2ww86p12mD8PTLNfRPU=";
+      hash = "sha256-0F5wcjNs/3dOKYbXaDPEX9UWMIL7VewD+BgJD8g7NjU=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-bVntJFGXINm+KWGmuPkOwhridvlOF6IvPA+Z2QNGI3I=";
+      hash = "sha256-ZXxBJReRDITrCzliz+YFooggspr/wx1okyUyFVeJ2QI=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-ETA4vVI90VT7YA0k7dVAwkzKX5r1dzTXxPXZDL5khIg=";
+      hash = "sha256-emRT49+MOYICga45x8PnEs77O5+Eh4G3rOPLZ0rYHDU=";
     };
   };
 
