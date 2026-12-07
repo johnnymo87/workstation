@@ -50,7 +50,8 @@ without anyone polling, and its notice brings you back. Approval (`landable`)
 also never wakes an agent; if your instructions explicitly require you to act
 after an approval arrives (for example, self-enqueueing a PR after lgtm
 approves), register `agent-wait add --pr <owner>/<repo>#<n> --until approved`
-alongside `--watch`.
+at PR open alongside `--watch` (`--until approved` only fires on approvals
+submitted after registration; if already approved, act now).
 
 The wake payload describes what the sweep saw; re-read the PR before acting on
 it. It asks you to put `X-Shepherd-Wake: <owner>/<repo>#<n>` as the last line of

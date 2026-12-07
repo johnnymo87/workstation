@@ -9,11 +9,13 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   re-running checks until green. The shepherd already watches; a red CI wakes
   you. Each pass also spends GitHub API quota every session shares (devbox's
   REST quota hit 0/5000 on 2026-12-01 with agent polling a suspected consumer).
-- **Scheduling a wake, or `agent-wait add --until`, for CI/threads/conflicts on
-  your own PR.** Same watch, paid twice — and `agent-wait` has no green-CI
-  condition. For your own PR use `--watch` (plus `--until approved` only when
-  your instructions explicitly require acting on approval, since `lgtm-shepherd`
-  sends `landable` to the human rather than waking the agent).
+- **Scheduling a wake, or using `agent-wait add --until` improperly, on your
+  own PR.** Same watch, paid twice — and `agent-wait` has no green-CI
+  condition. For your own PR use `--watch` (never `--until merged`, `closed`,
+  or `feedback`). The only `--until` allowed on your own PR is
+  `--until approved`, registered at PR open alongside `--watch`, and only when
+  your instructions explicitly require acting on approval (since
+  `lgtm-shepherd` sends `landable` to the human rather than waking the agent).
 - **Polling another PR instead of registering `agent-wait`.** When your work
   waits on another PR merging or getting approved, register
   `agent-wait add --pr <owner>/<repo>#<n> --until merged` (`scheduling-wakes`)

@@ -12,10 +12,13 @@ leave it in a state where someone is on the hook, end the turn, and do the work
 each wake brings.
 
 **Do not poll your own PR.** No `sleep` loop around `gh pr view` or
-`gh pr checks`, no `gh pr checks --watch` or `gh run watch`, no `swarm_schedule`
-wake, and no `agent-wait add --until` for CI, threads, or conflicts. A red CI,
-a reviewer's thread, a conflict or a moved base wakes you. Polling pays for a
-watch that already exists and spends the GitHub API quota every session shares.
+`gh pr checks`, no `gh pr checks --watch` or `gh run watch`, and no
+`swarm_schedule` wake. For `agent-wait`, use `--watch` (never `--until merged`,
+`closed`, or `feedback`; the only `--until` allowed on your own PR is
+`--until approved`, and only when your instructions explicitly require acting
+on approval). A red CI, a reviewer's thread, a conflict, a moved base, or a
+merge already wakes you. Polling pays for a watch that already exists and
+spends the GitHub API quota every session shares.
 
 ## Workflow
 
@@ -157,7 +160,9 @@ Approval (`landable`) goes to the human, not to this session. If your task
 instructions explicitly require you to act once approval arrives (for example,
 self-enqueueing a PR after lgtm approves where you cannot arm `--auto` ahead of
 approval), register `agent-wait add --pr <owner>/<repo>#<n> --until approved --note "..."`
-alongside `--watch`.
+right after `gh pr create`, alongside `--watch`. (`--until approved` only fires
+on approvals submitted *after* registration; if the PR is already approved, act
+now instead.)
 
 Say which applies; never that a daemon will finish the work. Coverage (which
 repos, which hosts), the wake budget, and how to check it is working:
@@ -168,12 +173,13 @@ repos, which hosts), the wake budget, and how to check it is working:
 1. Find the PR's worktree (often not this session's start directory; make one
    from the PR branch if it is gone; never work at a shared repo root). If the
    head has commits you do not recognise, stop and say so.
-2. **Check what is true now:** start from the wake payload and run at most one
-   one-shot `gh pr view` (plus the unresolved-threads query in
-   [reference/threads.md](reference/threads.md) when threads need replies):
+2. **Check what is true now:** start from the wake payload and run a single
+   one-shot `gh pr view` to confirm the wake's state (plus the
+   unresolved-threads query in [reference/threads.md](reference/threads.md)
+   when threads need replies):
    ```bash
    gh pr view <n> --repo <owner>/<repo> \
-     --json state,isDraft,headRefOid,mergeStateStatus,reviewDecision,reviewRequests,reviews,statusCheckRollup
+     --json state,isDraft,headRefOid,mergeStateStatus,reviewDecision,reviewRequests,statusCheckRollup
    ```
    The payload is what a sweep saw; this confirms live state. If the PR is
    already merged, closed, or superseded, report it and stop.
@@ -237,12 +243,16 @@ After you push fixes or answer threads:
 | lgtm's dispatched reviewer | **Once**, unless you pushed and `reviewDecision` is `REVIEW_REQUIRED` (then it returns by itself) |
 
 ```bash
+gh api repos/<owner>/<repo>/pulls/<n>/reviews \
+  --jq '.[] | {login: .user.login, type: .user.type, state, commit_id, submitted_at}'
 gh pr edit <n> --repo <owner>/<repo> --add-reviewer <login>
 ```
 
-Use the exact login from the most recent non-bot review
-(`gh pr view <n> --repo <owner>/<repo> --json reviews`). The lgtm cases and
-their evidence: [reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
+Use the exact login from the most recent non-bot review (`type == "User"`, not
+`"Bot"` — `gh pr view --json reviews` omits `user.type` and drops `[bot]`, so
+use the REST endpoint above to distinguish bots from humans and check
+`commit_id` against current HEAD). The lgtm cases and their evidence:
+[reference/lgtm-review-mechanics.md](reference/lgtm-review-mechanics.md).
 
 ## Red flags
 
