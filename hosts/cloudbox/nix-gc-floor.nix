@@ -15,7 +15,8 @@
 #   160 GiB  target (~79% used): room for another heavy CI / flake-check burst
 #   120 GiB  trigger (~84% used): acts right around disk-watch's 85% warn line
 #    40 GiB  nix.settings.min-free (in-build backstop)
-#    20 GiB  pci-disk-watchdog stops CI runner containers
+#    25 GiB  em-ci-disk-watchdog stops em-ci runner containers
+#    20 GiB  pci-disk-watchdog stops private-ci runner containers
 { config, pkgs, lib, ... }:
 
 let

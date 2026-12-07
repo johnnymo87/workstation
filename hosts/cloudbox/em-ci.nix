@@ -45,9 +45,11 @@
 # gamebox's x86 (em-ci-failover.sh, LIGHT LABEL); cloudbox's cores are
 # untested.
 #
-# HOST NIX-DAEMON. The containers reach it (devenv). It carries no credential
-# and is capped at 8 CPUs / 16 GiB (hosts/cloudbox/configuration.nix); builds it
-# does for a job count there, not in machine-emci.slice.
+# HOST NIX-DAEMON. The containers reach it (devenv). It carries no credential,
+# its build users cannot reach the host's own services, loopback, metadata or
+# private ranges (fenceBuilders), and it is capped at 8 CPUs / 16 GiB
+# (hosts/cloudbox/configuration.nix); builds it does for a job count there, not
+# in machine-emci.slice.
 #
 # REGISTRATION. Reuses the github_api_token value (johnnymo87's PAT, repo
 # scope, which includes runner registration on his repos), as its own root-only
@@ -77,6 +79,7 @@
     slice = { cpus = 6; allowedCPUs = "4-9"; memoryMax = "12G"; };
     stateDevice = null;
     externalInterface = "eth0";
+    fenceBuilders = true;   # FODs from jobs cannot reach host-local services (modules/em-ci-runners.nix)
     patSecret = "em_ci_runner_token";
     watchdogMinFreeGiB = 25;
   };

@@ -5,6 +5,7 @@
   imports = [ ../../modules/em-ci-runners.nix ];
 
   services.em-ci-runners = {
+    fenceBuilders = true;   # FODs from jobs cannot reach host-local services (modules/em-ci-runners.nix)
     enable = true;
     namePrefix = "devbox";
     # One /30 per container: host side .1/.5/.9, container side .2/.6/.10.

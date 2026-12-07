@@ -986,7 +986,17 @@
           && !(lib.hasInfix "access-tokens" extra) && !(lib.hasInfix "netrc-file" extra)
           && !(lib.hasInfix "impure-env" extra) && !(lib.hasInfix "include" extra)
           && !(c.environment.etc ? "nix/netrc")
-          && !(c.sops.templates ? "nix-daemon-github-token");
+          && !(c.sops.templates ? "nix-daemon-github-token")
+          # Other ways a reachable daemon hands out power: no sandbox, host paths
+          # mounted into builds, hooks running as root, signing keys, remote
+          # builders (root's SSH key), or everyone trusted.
+          && (c.nix.settings.sandbox or true) == true
+          && (c.nix.settings.extra-sandbox-paths or [ ]) == [ ]
+          && !(c.nix.settings ? sandbox-paths)
+          && !(c.nix.settings ? post-build-hook) && !(c.nix.settings ? pre-build-hook)
+          && !(c.nix.settings ? secret-key-files)
+          && c.nix.buildMachines == [ ]
+          && !(builtins.elem "*" c.nix.settings.trusted-users);
         daemonSvc = cfg.systemd.services.nix-daemon.serviceConfig;
         checks = {
           "cloudbox: nix-daemon carries no credential (runners reach it)" = daemonClean cfg;
@@ -1049,6 +1059,10 @@
           "${host}: egress fence drops link-local (metadata) and private ranges" =
             lib.hasInfix "169.254.0.0/16" (c.systemd.services.em-ci-egress-fence.script or "")
             && lib.hasInfix "10.0.0.0/8" (c.systemd.services.em-ci-egress-fence.script or "");
+          "${host}: nixbld egress fence on (FODs from jobs cannot reach host-local services)" =
+            em.fenceBuilders && (c.systemd.services ? nixbld-egress-fence)
+            && builtins.all (x: lib.hasInfix x c.systemd.services.nixbld-egress-fence.script)
+              [ "--gid-owner nixbld" "127.0.0.0/8" "169.254.0.0/16" "10.0.0.0/8" "--dst-type LOCAL" "::1/128" ];
           "${host}: em-ci PAT root-only" = let sec = c.sops.secrets.${em.patSecret}; in sec.owner == "root" && sec.mode == "0400";
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
