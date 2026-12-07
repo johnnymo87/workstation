@@ -136,8 +136,9 @@ fi
 # and with the game window up devbox never has room for two, so in practice
 # overflow is one devbox runner at a time. Busy runners lose the label; that
 # never touches a running job, and a runner that finishes is re-judged on the
-# next pass. Measured on 12-07 (cgroup anon+shmem): Conformance 2.8 GiB, Agno
-# 1.4, Linters under 1 (gamebox), Elixir 3.2 (gamebox). The old single gate
+# next pass. Measured on 12-07 (cgroup anon+shmem, peak per job): Conformance
+# 2.8 GiB on devbox, 4.2 on gamebox; Agno 1.4; Linters 1.5 (gamebox); Elixir
+# 3.2 (gamebox). Light jobs fit the 6 GiB budget. The old single gate
 # (14 GB, for two runners at once) held light overflow back for hours at
 # ~13.5 GB with the game window up; at that level this one admits one job.
 # Failover ignores the gate (gamebox is down).
