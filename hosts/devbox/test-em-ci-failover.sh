@@ -329,8 +329,8 @@ gsetup 13540956; gruns online false '[]' false '[]'
 check "gate: the pass logs the decision" '"$bin" >/dev/null && "$bin" | grep -q "room for 1 job(s) of 6 GiB above the 6 GiB floor, 0 devbox runner(s) busy; overflow label on: devbox-em-ci-1\.$"'
 gsetup 20000000; rm -f "$S/meminfo"; gruns online false '["em-ci-light"]' false '[]'; tick; tick
 check "gate: unreadable MemAvailable fails closed" 'lightdel 11 && ! lightpost 12 && [ "$(cat $STATE_DIRECTORY/overflow)" = 1 ]'
-gsetup 20000000; gruns online false '[]' true '["em-ci-control"]'; tick; tick
-check "gate: a runner busy with any job (e.g. control) is charged a full job" 'lightpost 11 && ! lightpost 12'
+gsetup 13540956; gruns online false '[]' true '["em-ci-control"]'; tick; tick
+check "gate: a runner busy with any job (e.g. control) is charged a full job" '! lightpost 11 && ! lightpost 12'
 # Failover ignores the gate and busy-ness: both labels on both runners.
 setup; export EM_CI_LIGHT_LABEL=em-ci-light; echo "MemAvailable:   1000000 kB" >"$S/meminfo"
 jq -n '{runners:[{id:1,name:"gamebox-em-ci-1",status:"offline",busy:false,labels:[{name:"em-ci"}]},

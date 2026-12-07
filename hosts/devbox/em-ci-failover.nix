@@ -49,8 +49,8 @@ in
       EM_CI_OVERFLOW_TICKS = "2";   # kdubj.102: every gamebox runner busy this many passes -> devbox helps
       # Overflow memory gate (eternal-machinery bead 3tv22; em-ci-failover.sh): a
       # new overflow job needs its container's MemoryMax free above the floor.
-      # Units are GiB. With swap capped at 1G (em-ci.nix) and zram's ~4:1, the
-      # real per-container ceiling is ~6.25 GiB; the floor absorbs the 0.25.
+      # Units are GiB. With swap capped at 1G (em-ci.nix) on zram (2-4:1), the
+      # real per-container ceiling is at most ~6.5 GiB; the floor absorbs the rest.
       EM_CI_OVERFLOW_FLOOR_GB = "6";
       EM_CI_OVERFLOW_JOB_GB = toString overflowJobGb;
       EM_CI_ERROR_ALERT = "10";
