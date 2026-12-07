@@ -19,7 +19,7 @@ setup() { # fresh sandbox per case
   echo tok >"$CREDENTIALS_DIRECTORY/gh_token"; echo https://hooks.slack.com/services/T0/B0/x >"$CREDENTIALS_DIRECTORY/slack_webhook"
   export EM_CI_REPO=o/r EM_CI_PRIMARY_PREFIX=gamebox- EM_CI_FALLBACK_RUNNERS="devbox-em-ci-1 devbox-em-ci-2" \
          EM_CI_LABEL=em-ci EM_CI_TICKS=3 EM_CI_ERROR_ALERT=10 EM_CI_PRIMARY_OFFLINE_ALERT_H=6 EM_CI_NOW=1000000 \
-         EM_CI_OVERFLOW_TICKS=2 EM_CI_OVERFLOW_MIN_MEM_GB=14 EM_CI_MEMINFO=$S/meminfo
+         EM_CI_OVERFLOW_TICKS=2 EM_CI_OVERFLOW_FLOOR_GB=6 EM_CI_OVERFLOW_JOB_GB=6 EM_CI_MEMINFO=$S/meminfo
   echo "MemAvailable:   20000000 kB" >"$S/meminfo"
   # Stub: GET answers from $S/runners.json (or fails if $S/api_down exists);
   # writes are appended to $S/writes.
@@ -290,6 +290,50 @@ check "control-only: failed write is counted" '[ "$(cat $STATE_DIRECTORY/write_e
 rm -f "$S/write_down"; tick
 check "control-only: failed write is retried next pass" 'c3post em-ci-control'
 unset EM_CI_LIGHT_LABEL EM_CI_CONTROL_LABEL EM_CI_CONTROL_ONLY_RUNNERS
+
+# 23. Per-runner overflow memory gate (eternal-machinery bead 3tv22): with floor 6 GB and 6 GB a job,
+#     room = (MemAvailable - 6 GB) / 6 GB, minus busy devbox runners; the label goes to that many IDLE
+#     runners in EM_CI_FALLBACK_RUNNERS order. 13540956 kB (12-07, game window up) = room for 1.
+# $1 dev1 status, $2 dev1 busy, $3 dev1 labels, $4 dev2 busy, $5 dev2 labels; gamebox is always busy+online
+gruns() {
+  jq -n --arg s1 "$1" --argjson b1 "$2" --argjson l1 "$3" --argjson b2 "$4" --argjson l2 "$5" '{runners:[
+    {id:1,name:"gamebox-em-ci-1",status:"online",busy:true,labels:[{name:"em-ci"}]},
+    {id:11,name:"devbox-em-ci-1",status:$s1,busy:$b1,labels:($l1|map({name:.}))},
+    {id:12,name:"devbox-em-ci-2",status:"online",busy:$b2,labels:($l2|map({name:.}))}]}' >"$S/runners.json"
+}
+lightdel() { grep -q "DELETE /repos/o/r/actions/runners/$1/labels/em-ci-light$" <<<"$(writes)"; }
+gsetup() { # normal mode converged (labels stripped), then $1 kB MemAvailable
+  setup; export EM_CI_LIGHT_LABEL=em-ci-light; runners online '[]'; tick; tick; tick; : >"$S/writes"
+  echo "MemAvailable:   $1 kB" >"$S/meminfo"
+}
+gsetup 13540956; gruns online false '[]' false '[]'; tick; tick
+check "gate: room for one -> light label on the first idle runner only" 'lightpost 11 && ! lightpost 12'
+check "gate: never em-ci in light overflow" '! heavypost 11 && ! heavypost 12'
+check "gate: overflow state is on" '[ "$(cat $STATE_DIRECTORY/overflow)" = 1 ]'
+: >"$S/writes"; gruns online true '["em-ci-light"]' false '[]'; tick
+check "gate: a busy runner counts against room; nothing new granted" '! lightpost 12'
+check "gate: the busy runner loses the label (its job is untouched)" 'lightdel 11'
+: >"$S/writes"; gruns online false '[]' false '[]'; tick
+check "gate: it finishes -> re-granted next pass" 'lightpost 11 && ! lightpost 12'
+gsetup 20000000; gruns online false '[]' false '[]'; tick; tick
+check "gate: room for two -> both idle runners" 'lightpost 11 && lightpost 12'
+gsetup 20000000; gruns online true '[]' false '[]'; tick; tick
+check "gate: room 2, one busy -> the idle one only" 'lightpost 12 && ! lightpost 11'
+gsetup 13540956; gruns offline false '[]' false '[]'; tick; tick
+check "gate: an offline runner is skipped; the next idle one gets it" 'lightpost 12 && ! lightpost 11'
+gsetup 12000000; gruns online false '[]' false '[]'; tick; tick
+check "gate: under floor + one job -> nothing" '[ -z "$(writes)" ] && [ "$(cat $STATE_DIRECTORY/overflow)" = 1 ]'
+gsetup 4000000; gruns online false '["em-ci-light"]' false '["em-ci-light"]'; tick; tick
+check "gate: under the floor -> stray light labels stripped" 'lightdel 11 && lightdel 12'
+gsetup 13540956; gruns online false '[]' false '[]'
+check "gate: the pass logs the decision" '"$bin" >/dev/null && "$bin" | grep -q "room for 1 job(s) of 6 GB above the 6 GB floor, 0 devbox runner(s) busy; overflow label on: devbox-em-ci-1\.$"'
+# Failover ignores the gate and busy-ness: both labels on both runners.
+setup; export EM_CI_LIGHT_LABEL=em-ci-light; echo "MemAvailable:   1000000 kB" >"$S/meminfo"
+jq -n '{runners:[{id:1,name:"gamebox-em-ci-1",status:"offline",busy:false,labels:[{name:"em-ci"}]},
+  {id:11,name:"devbox-em-ci-1",status:"online",busy:true,labels:[]},
+  {id:12,name:"devbox-em-ci-2",status:"online",busy:false,labels:[]}]}' >"$S/runners.json"; tick
+check "gate: failover ignores memory and busy" 'heavypost 11 && lightpost 11 && heavypost 12 && lightpost 12'
+unset EM_CI_LIGHT_LABEL
 
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
 setup; unset EM_CI_SLACK_STUB; export EM_SLACK_OWNER_ID=U0OWNER1
