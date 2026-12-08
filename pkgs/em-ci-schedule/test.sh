@@ -193,6 +193,11 @@ grep -q 'em-ci-off-why-pressure' "$tmp/log" && ok || bad "old two-field decision
 quiet; STUB_VAR=auto pass_at "2026-12-08 12:30"
 grep -q 'em-ci-on-until' "$tmp/log" && [ "$(cat "$tmp/state/decision")" = "on $(t '2026-12-08 12:00')" ] &&
   ok || bad "back on: no why in the decision ($(cat "$tmp/state/decision"))"
+# A toggle off that lapses into a pressure off: why becomes the signal.
+rm -f "$tmp/state/"*; echo "off 0 toggle" >"$tmp/state/decision"
+runners "cloudbox-em-ci-1:em-ci-off-until-never,em-ci-off-why-toggle"
+busy; STUB_VAR=auto pass_at "2026-12-09 00:01"
+grep -q 'em-ci-off-why-mem' "$tmp/log" && ok || bad "lapsed toggle held off by pressure: why mem ($(cat "$tmp/log"))"
 
 rm -f "$tmp/state/"*; runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control
 busy; STUB_VAR="on" STUB_VAR_CODE=403 pass_at "2026-12-08 12:00"; rc=$?

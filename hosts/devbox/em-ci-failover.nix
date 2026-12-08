@@ -61,6 +61,7 @@ in
       EM_CI_OFFLINE_ALERT_MIN = "gamebox-:540 cloudbox-:30";
       EM_CI_SCHEDULE_GRACE_S = "900";   # a marker this far past its epoch = cloudbox's controller stopped
       EM_CI_SWITCH_TICKS = "2";   # stue2: cloudbox CI off/on must hold this many passes before #em-alerts hears of it
+      EM_CI_SWITCH_OFF_TICKS = "30";   # a pressure off is news only once it has lasted 30 min (busy hours cross a high mark often)
     } // config.devbox.emAlerts.env;   # alerts go to #em-alerts (em-alerts.nix)
     serviceConfig = {
       Type = "oneshot";

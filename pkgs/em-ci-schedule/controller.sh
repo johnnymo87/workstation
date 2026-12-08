@@ -84,7 +84,8 @@ if [ "$state" = auto ]; then
   # does not churn as signals cross), for devbox's #em-alerts post.
   why=""
   if [ "$state" = off ]; then
-    if [ "$prev" = off ] && [ -n "${pwhy:-}" ]; then why=$pwhy
+    # (not toggle: a lapsed toggle that pressure now holds off is pressure)
+    if [ "$prev" = off ] && [ -n "${pwhy:-}" ] && [ "$pwhy" != toggle ]; then why=$pwhy
     elif [[ $preason == "pressure: "* ]]; then why=${preason#pressure: }; why=${why%%>=*}; why=${why//_/-}
     else why=pressure; fi
   fi

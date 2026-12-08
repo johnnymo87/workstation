@@ -141,11 +141,11 @@ controller turns it off again.
   stopped) for **30 min**; a scheduled off does not count;
 - gamebox runners down for **9 h** (its runners stop during game streaming);
 - GitHub API or label writes failing for 10 passes;
-- cloudbox CI switching off (with why, and the earliest it can come back) and
-  on again (with how long it was off), once per switch, for pressure and
-  toggles alike. devbox reads the switch from cloudbox's markers, so it
-  posts within ~2 minutes; it needs 2 passes in the new state, so a runner
-  re-registering with its on labels for a minute is not a switch.
+- cloudbox CI off for **30 min** under pressure (with the signal that turned
+  it off and the earliest it can come back), or turned off by toggle (within
+  ~2 min); then back on (with how long it was off), once per switch. A
+  shorter pressure off posts nothing, nor does the on after it. devbox reads
+  the switch from cloudbox's markers.
 
 ## Deploying
 
