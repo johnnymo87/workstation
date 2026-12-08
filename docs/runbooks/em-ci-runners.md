@@ -24,9 +24,9 @@ off finishes. Changes take effect within a minute.
 
 | Signal (measured on cloudbox every minute) | Off at | On again when under, for 15 min |
 |---|---|---|
-| CPU used by everything except em-ci, cores (of 16) | 8 | 5 |
+| CPU used outside `machine.slice` (both CI tenants), cores (of 16) | 8 | 5 |
 | memory in use by everything except em-ci, GiB (of 62) | 30 | 26 |
-| `user.slice` CPU stall (`cpu.pressure` some avg60), % | 20 | 10 |
+| CPU stall of the agents' tool commands and builds (`user.slice` `cpu.pressure` some avg60), % | 20 | 10 |
 | host memory stall (`/proc/pressure/memory` some avg60), % | 5 | 1 |
 
 Off as soon as any one signal reaches its mark; on again only once every
@@ -87,12 +87,19 @@ custom labels:
 
 The journal line of every pass names the signals and the reason, e.g.
 `auto: cloudbox yields to pressure: pressure: cores>=8 (others 9.1 cores, ...)`.
-"Others" is the whole host less `machine.slice/machine-emci.slice` (its CPU
-time, and its anon+shmem memory), so CI's own load never switches CI off. Two
-caveats: builds the nix-daemon runs *for* a CI job count as others (rare once
-the devenv closure is in the store), and the CPU stall of `user.slice` includes
-stall CI causes, which the CPU weights (machine.slice 20 vs 100) keep small; at
-its mark it means the agents are waiting regardless of why.
+CPU is counted outside `machine.slice`: em-ci's own load never switches em-ci
+off, and private-ci (pinned to CPUs 10-15, which em-ci never uses) is load
+em-ci yielding could not relieve. Memory is counted outside em-ci's anon+shmem,
+private-ci included, since memory is shared. Caveats: builds the nix-daemon
+runs *for* a CI job count against CI; the `user.slice` stall includes stall CI
+causes, which the CPU weights (machine.slice 20 vs 100) keep small, and at its
+mark the agents are waiting whatever the cause; the serves themselves are not
+in `user.slice` and count only through the CPU and memory signals.
+
+A signal that cannot be read has no say (cloudbox keeps taking CI rather than
+being held off for good) and fails the unit, as does a missing
+`machine-emci.slice`: `systemctl status em-ci-schedule` shows
+`cannot measure: <signals>`.
 
 The containers keep running either way. devbox's `em-ci-failover` reads the
 markers: an off cloudbox is neither capacity (with gamebox down, devbox fails

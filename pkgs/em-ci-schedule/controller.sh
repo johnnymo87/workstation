@@ -64,8 +64,18 @@ read -r state marker reason < <(emci_sched_eval "$value" "$now")
 sd=${EMCI_STATE_DIR:-${STATE_DIRECTORY:?}}
 prev=on; last=0
 read -r prev last 2>/dev/null <"$sd/decision" || true
+had_usage=0; [ ! -s "$sd/usage" ] || had_usage=1
 read -r cores mem cpsi mpsi < <(emci_measure "$sd/usage") || true
 cores=${cores:-NA}; mem=${mem:-NA}; cpsi=${cpsi:-NA}; mpsi=${mpsi:-NA}
+# A signal that cannot be read has no say in the decision (it fails open to
+# on); the unit fails so it is seen. Cores are NA on a first pass by design.
+measure_fault=""
+[ -d "${EMCI_CGROOT:-/sys/fs/cgroup}/${EMCI_CI_CGROUP:-machine.slice/machine-emci.slice}" ] ||
+  measure_fault="$measure_fault no CI cgroup ${EMCI_CI_CGROUP:-machine.slice/machine-emci.slice};"
+{ [ "$cores" != NA ] || [ "$had_usage" = 0 ]; } || measure_fault="$measure_fault cores;"
+for v in mem:"$mem" cpu_psi:"$cpsi" mem_psi:"$mpsi"; do
+  [ "${v#*:}" != NA ] || measure_fault="$measure_fault ${v%%:*};"
+done
 if [ "$state" = auto ]; then
   read -r state marker last preason < <(emci_pressure_decide "$now" "$prev" "${last:-0}" "$cores" "$mem" "$cpsi" "$mpsi")
   reason="$reason: $preason"
@@ -103,4 +113,7 @@ else
   echo "em-ci schedule: $state ($reason); no change"
 fi
 [ "$var_failed" = 0 ] || failed=1
+if [ -n "$measure_fault" ]; then
+  echo "em-ci schedule: cannot measure:$measure_fault those signals had no say" >&2; failed=1
+fi
 exit "$failed"

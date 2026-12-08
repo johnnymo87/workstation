@@ -68,10 +68,14 @@ emci_sched_eval() { # $1 value, $2 now
 # Thresholds (env, set by modules/em-ci-runners.nix from `schedule.pressure`).
 # "Others" is everything on the host except the CI slice: Jonathan's agent
 # sessions and their builds, private-ci, the nix-daemon, system services.
-#   EMCI_P_CORES_HI/LO   others' CPU use, cores, over the last pass
+#   EMCI_P_CORES_HI/LO   CPU use outside EMCI_CPU_EXCLUDE_CGROUP (machine.slice:
+#                        both CI tenants; private-ci is pinned to CPUs em-ci
+#                        never uses, so its load is not one em-ci can relieve),
+#                        cores, over the last pass
 #   EMCI_P_MEM_HI/LO     others' memory in use, GiB (MemTotal - MemAvailable,
 #                        less the CI slice's anon+shmem)
-#   EMCI_P_CPU_PSI_HI/LO the agents' (EMCI_AGENTS_CGROUP) cpu.pressure some avg60, %
+#   EMCI_P_CPU_PSI_HI/LO EMCI_AGENTS_CGROUP's cpu.pressure some avg60, %
+#                        (user.slice: the agents' tool commands and builds)
 #   EMCI_P_MEM_PSI_HI/LO the host's memory pressure some avg60, %
 #   EMCI_P_COOLDOWN_S    how long every signal must stay under its LO before
 #                        CI is taken again
@@ -94,7 +98,8 @@ emci_ceil() { echo $(( ($1 + $2 - 1) / $2 * $2 )); } # $1 up to a multiple of $2
 # emci_pressure_decide now prev_state last_loud cores mem_gib cpu_psi mem_psi
 #   prev_state: on|off as last applied (anything else: on); last_loud: epoch
 #   of the last pass that kept CI off (0 = never). A signal may be NA (not
-#   measured yet): it is neither high nor low, so the state holds.
+#   measured): it has no say, so a signal that cannot be read fails open to
+#   on rather than holding CI off for good; the controller fails the unit.
 # OUTPUT: <on|off> <marker> <last_loud> <reason...>
 #   off marker: when the cooldown would end, rounded up to 5 min (so the
 #   label changes at most every 5 min while pressure lasts);
@@ -105,7 +110,7 @@ emci_pressure_decide() {
   cool=$(emci_p COOLDOWN_S)
   for name in CORES:"$cores" MEM:"$mem" CPU_PSI:"$cpsi" MEM_PSI:"$mpsi"; do
     val=${name#*:}; name=${name%%:*}
-    if [ "$val" = NA ]; then lo=0; continue; fi
+    [ "$val" != NA ] || continue   # unmeasured: no say (the controller flags it)
     h=$(emci_p "${name}_HI"); l=$(emci_p "${name}_LO")
     if awk -v v="$val" -v h="$h" 'BEGIN { exit !(v >= h) }'; then hi="$hi ${name,,}>=$h"; fi
     awk -v v="$val" -v l="$l" 'BEGIN { exit !(v < l) }' || lo=0
@@ -126,27 +131,36 @@ emci_pressure_decide() {
 }
 
 # emci_measure <state-file>: one line "cores mem_gib cpu_psi mem_psi" for the
-# host as seen at EMCI_CGROOT (/sys/fs/cgroup) and EMCI_PROC (/proc); the CI
-# slice is EMCI_CI_CGROUP, the agents EMCI_AGENTS_CGROUP (relative to the
-# root). Cores need the previous pass's counters, kept in <state-file>
-# (written each call); NA on the first pass or after a counter reset.
+# host as seen at EMCI_CGROOT (/sys/fs/cgroup) and EMCI_PROC (/proc). Cores:
+# the root's CPU time less EMCI_CPU_EXCLUDE_CGROUP's (machine.slice); memory:
+# in use less EMCI_CI_CGROUP's anon+shmem (machine.slice/machine-emci.slice);
+# CPU stall: EMCI_AGENTS_CGROUP's (user.slice). Paths are relative to the
+# root. Cores need the previous pass's counters, kept in <state-file>
+# (written each call); NA on the first pass or after a counter reset. Any
+# other NA, or a missing EMCI_CI_CGROUP, is a measurement fault: the controller
+# fails the unit for it. Fails when the root's counters cannot be read.
 emci_measure() {
   local sf=$1 cg=${EMCI_CGROOT:-/sys/fs/cgroup} pr=${EMCI_PROC:-/proc}
   local ci=$cg/${EMCI_CI_CGROUP:-machine.slice/machine-emci.slice} ag=$cg/${EMCI_AGENTS_CGROUP:-user.slice}
-  local now root ciu cores=NA p_ts p_root p_ci mem cpsi mpsi ci_mem
+  local ex=$cg/${EMCI_CPU_EXCLUDE_CGROUP:-machine.slice}
+  local now root exu cores=NA p_ts p_root p_ex mem cpsi mpsi ci_mem
   now=${EMCI_NOW:-$(date +%s)}
-  root=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
-  ciu=$(awk '$1 == "usage_usec" { print $2 }' "$ci/cpu.stat" 2>/dev/null || echo 0); ciu=${ciu:-0}
-  if read -r _ p_ts p_root p_ci 2>/dev/null <"$sf" &&
-     [ "$now" -gt "$p_ts" ] && [ "$root" -ge "$p_root" ] && [ "$ciu" -ge "$p_ci" ]; then
-    cores=$(awk -v r=$((root - p_root)) -v c=$((ciu - p_ci)) -v t=$((now - p_ts)) \
+  root=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat" 2>/dev/null || true)
+  [[ $root =~ ^[0-9]+$ ]] || { echo "em-ci schedule: cannot read $cg/cpu.stat" >&2; return 1; }
+  exu=$(awk '$1 == "usage_usec" { print $2 }' "$ex/cpu.stat" 2>/dev/null || true)
+  [[ $exu =~ ^[0-9]+$ ]] || exu=0
+  if read -r _ p_ts p_root p_ex 2>/dev/null <"$sf" &&
+     [ "$now" -gt "$p_ts" ] && [ "$root" -ge "$p_root" ] && [ "$exu" -ge "$p_ex" ]; then
+    cores=$(awk -v r=$((root - p_root)) -v c=$((exu - p_ex)) -v t=$((now - p_ts)) \
       'BEGIN { v = (r - c) / (t * 1e6); if (v < 0) v = 0; printf "%.1f", v }')
   fi
   ci_mem=$(awk '$1 == "anon" || $1 == "shmem" { s += $2 } END { print s + 0 }' "$ci/memory.stat" 2>/dev/null || echo 0)
   mem=$(awk -v ci="${ci_mem:-0}" '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
-    END { v = (t - a) / 1048576 - ci / 1073741824; if (v < 0) v = 0; printf "%.1f", v }' "$pr/meminfo")
+    END { if (t == "" || a == "") { print "NA"; exit }
+          v = (t - a) / 1048576 - ci / 1073741824; if (v < 0) v = 0; printf "%.1f", v }' "$pr/meminfo" 2>/dev/null || true)
+  mem=${mem:-NA}
   cpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$ag/cpu.pressure" 2>/dev/null || true); cpsi=${cpsi:-NA}
   mpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$pr/pressure/memory" 2>/dev/null || true); mpsi=${mpsi:-NA}
-  printf 'usage %s %s %s\n' "$now" "$root" "$ciu" >"$sf"
+  printf 'usage %s %s %s\n' "$now" "$root" "$exu" >"$sf"
   echo "$cores $mem $cpsi $mpsi"
 }

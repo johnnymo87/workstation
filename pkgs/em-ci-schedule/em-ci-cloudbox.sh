@@ -53,7 +53,8 @@ status() {
   echo "variable:  $var = ${value:-<unset, i.e. auto>}"
   read -r st _ reason < <(emci_sched_eval "$value" "$now")
   if [ "$st" = auto ]; then
-    echo "now:       $reason; cloudbox's controller decides (the labels below show what it chose)"
+    echo "now:       $reason; cloudbox's controller decides (the labels below show what it chose;"
+    echo "           why: journalctl -u em-ci-schedule -n 1 on cloudbox)"
   else
     echo "now:       $st -- $reason"
   fi

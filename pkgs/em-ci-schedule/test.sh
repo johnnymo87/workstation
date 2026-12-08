@@ -70,16 +70,17 @@ decide off $((N - 600)) 2.0 12.0 1.00 0.00; dexpect off $((N + 300)) $((N - 600)
 decide off $((N - 900)) 2.0 12.0 1.00 0.00; dexpect on $((N + 1800)) $((N - 900)) "room" "off, quiet 15 min: on"
 decide off $((N - 610)) 2.0 12.0 1.00 0.00; dexpect off $((N + 300)) $((N - 610)) "quiet" "off marker rounds up to 5 min"
 decide on 0 NA 12.0 1.00 0.00;   dexpect on $((N + 1800)) 0 "room" "first pass (no cores yet), quiet: on"
-decide off $((N - 900)) NA 12.0 1.00 0.00; dexpect off $((N + 900)) $N "easing" "unmeasured while off: holds off"
+decide off $((N - 900)) NA NA NA NA; dexpect on $((N + 1800)) $((N - 900)) "room" "unmeasured signals have no say: fails open to on"
+decide on 0 NA 31.0 NA NA;       dexpect off $((N + 900)) $N "mem>=30" "a measured high still counts beside unmeasured ones"
 EMCI_P_CORES_HI=12 decide on 0 9.0 12.0 1.00 0.00; dexpect on $((N + 1800)) 0 "room" "thresholds come from the environment"
 EMCI_P_COOLDOWN_S=300 decide off $((N - 300)) 2.0 12.0 1.00 0.00; dexpect on $((N + 1800)) $((N - 300)) "room" "cooldown from the environment"
 
 # ---- measuring the host --------------------------------------------------
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-fake_host() { # $1 root usage_usec, $2 ci usage_usec, $3 MemAvailable kB, $4 ci anon bytes, $5 agents cpu avg60, $6 mem avg60
+fake_host() { # $1 root usage_usec, $2 machine.slice (both CI tenants) usage_usec, $3 MemAvailable kB, $4 ci anon bytes, $5 agents cpu avg60, $6 mem avg60
   mkdir -p "$tmp/cg/machine.slice/machine-emci.slice" "$tmp/cg/user.slice" "$tmp/proc/pressure"
   printf 'usage_usec %s\nuser_usec 1\n' "$1" >"$tmp/cg/cpu.stat"
-  printf 'usage_usec %s\n' "$2" >"$tmp/cg/machine.slice/machine-emci.slice/cpu.stat"
+  printf 'usage_usec %s\n' "$2" >"$tmp/cg/machine.slice/cpu.stat"
   printf 'anon %s\nfile 999999999\nshmem 0\n' "$4" >"$tmp/cg/machine.slice/machine-emci.slice/memory.stat"
   printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n' "$5" >"$tmp/cg/user.slice/cpu.pressure"
   printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n' "$6" >"$tmp/proc/pressure/memory"
@@ -90,11 +91,13 @@ rm -f "$tmp/usage"
 fake_host 1000000000 400000000 33554432 2147483648 3.50 0.25
 [ "$(measure 1000)" = "NA 28.0 3.50 0.25" ] && ok || bad "first pass: cores NA; 62-32-2 = 28.0 GiB others ($(measure 1000))"
 fake_host 1600000000 640000000 33554432 2147483648 3.50 0.25
-[ "$(measure 1060)" = "6.0 28.0 3.50 0.25" ] && ok || bad "60 s later: (600-240) s of CPU / 60 s = 6.0 cores others ($(measure 1060))"
+[ "$(measure 1060)" = "6.0 28.0 3.50 0.25" ] && ok || bad "60 s later: (600-240) s of CPU outside machine.slice / 60 s = 6.0 cores ($(measure 1060))"
 fake_host 100 0 33554432 0 3.50 0.25
 [ "$(measure 1120 | cut -d' ' -f1)" = NA ] && ok || bad "a counter reset gives NA, not a negative"
 rm -rf "$tmp/cg/machine.slice" "$tmp/cg/user.slice"
-[ "$(measure 1180)" = "0.0 30.0 NA 0.25" ] && ok || bad "no CI slice, no agents cgroup: CI counts 0, agents' psi NA ($(measure 1180))"
+[ "$(measure 1180)" = "0.0 30.0 NA 0.25" ] && ok || bad "no CI slices, no agents cgroup: CI counts 0, agents' psi NA ($(measure 1180))"
+rm -f "$tmp/cg/cpu.stat"
+measure 1240 >/dev/null 2>&1 && bad "an unreadable root cpu.stat fails the measurement" || ok
 
 # ---- controller pass against a stub -------------------------------------
 # Absolute shebang: the flake-check sandbox has no /usr/bin/env.
@@ -127,7 +130,13 @@ pass_at() { # $1 now string; rest env via caller
     EMCI_REPO=o/r EMCI_VARIABLE=CLOUDBOX_CI EMCI_RUNNER_PREFIX=cloudbox-em-ci- \
     EMCI_ON_LABELS="em-ci em-ci-light em-ci-control" \
     EMCI_STATE_DIR="$tmp/state" EMCI_CGROOT="$tmp/cg" EMCI_PROC="$tmp/proc" \
-    bash -c "set -euo pipefail; . '$here/lib.sh'; . '$here/controller.sh'" >"$tmp/out" 2>&1
+    run_controller >"$tmp/out" 2>&1
+}
+# EMCI_CONTROLLER_BIN (the flake check sets it): the packaged controller, run
+# with PATH emptied, so a tool missing from its runtimeInputs fails here.
+run_controller() {
+  if [ -n "${EMCI_CONTROLLER_BIN:-}" ]; then PATH=/var/empty "$EMCI_CONTROLLER_BIN"
+  else bash -c "set -euo pipefail; . '$here/lib.sh'; . '$here/controller.sh'"; fi
 }
 puts() { grep -c '^PUT' "$tmp/log" || true; }
 quiet() { fake_host 1000000000 0 50331648 0 1.00 0.00; }   # others: 14 GiB, psi low
@@ -175,6 +184,15 @@ quiet; STUB_VAR=auto STUB_PUT_FAIL=1 pass_at "2026-12-08 13:00"; rc=$?
 [ "$rc" != 0 ] && ok || bad "failed PUT exits non-zero"
 rm -f "$tmp/state/"*; unset STUB_VAR; quiet; pass_at "2026-12-08 12:00"; rc=$?
 [ "$rc" = 0 ] && ok || bad "unset variable (404) is not a failure ($(cat "$tmp/out"))"
+
+runners cloudbox-em-ci-1:em-ci-off-until-never
+rm -f "$tmp/state/"*; echo "off 0" >"$tmp/state/decision"; quiet; rm "$tmp/cg/user.slice/cpu.pressure"
+STUB_VAR=auto pass_at "2026-12-08 12:00"; rc=$?
+[ "$rc" != 0 ] && grep -q 'cannot measure: cpu_psi;' "$tmp/out" && grep -q 'em-ci-on-until' "$tmp/log" &&
+  ok || bad "an unreadable signal fails the unit and has no say: on ($rc $(cat "$tmp/out"))"
+quiet; rm -rf "$tmp/cg/machine.slice"
+STUB_VAR=auto pass_at "2026-12-08 12:01"; rc=$?
+[ "$rc" != 0 ] && grep -q 'no CI cgroup machine.slice/machine-emci.slice' "$tmp/out" && ok || bad "a missing CI cgroup fails the unit ($(cat "$tmp/out"))"
 
 echo "em-ci-schedule tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

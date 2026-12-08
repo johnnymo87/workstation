@@ -341,8 +341,9 @@ in
         options = {
           variable = mkOption { type = types.str; default = "CLOUDBOX_CI"; description = "Repo variable holding auto | on | off [until <time>]."; };
           timeZone = mkOption { type = types.str; default = "America/New_York"; description = "Time zone the controller's log and the CLI show times in."; };
-          ciCgroup = mkOption { type = types.str; default = "machine.slice/machine-emci.slice"; description = "These runners' cgroup (relative to /sys/fs/cgroup): what is NOT counted as pressure."; };
-          agentsCgroup = mkOption { type = types.str; default = "user.slice"; description = "The cgroup whose CPU pressure (stall) is a signal: Jonathan's sessions."; };
+          ciCgroup = mkOption { type = types.str; default = "machine.slice/machine-emci.slice"; description = "These runners' cgroup (relative to /sys/fs/cgroup): its memory is not counted as pressure. Must be where the containers run (asserted)."; };
+          cpuExcludeCgroup = mkOption { type = types.str; default = "machine.slice"; description = "Cgroup whose CPU time is not counted as pressure: both CI tenants (private-ci is pinned to CPUs em-ci never uses, so em-ci yielding cannot relieve it)."; };
+          agentsCgroup = mkOption { type = types.str; default = "user.slice"; description = "The cgroup whose CPU stall is a signal: the agents' tool commands and builds (user.slice; the serves themselves are elsewhere and count through the core signal)."; };
           pressure = mkOption {
             default = { };
             description = "High/low marks. `cores`/`memGiB`: everything outside ciCgroup; `cpuPsi`: agentsCgroup's cpu.pressure some avg60 (%); `memPsi`: the host's memory pressure some avg60 (%).";
@@ -372,6 +373,13 @@ in
       {
         assertion = cfg.schedule == null || lib.length (lib.unique (map (r: r.extraLabels) (lib.attrValues cfg.runners))) == 1;
         message = "em-ci-runners.schedule: every runner must have the same extraLabels (they are its 'on' set).";
+      }
+      {
+        # The controller subtracts this cgroup's memory as CI's own; a wrong
+        # path would read 0 and count CI against itself (stue2).
+        assertion = cfg.schedule == null
+          || cfg.schedule.ciCgroup == (if cfg.slice != null then "machine.slice/machine-emci.slice" else "machine.slice");
+        message = "em-ci-runners.schedule.ciCgroup must be the cgroup the containers run in.";
       }
       {
         assertion = cfg.runners != { };
@@ -604,6 +612,7 @@ in
           EMCI_TZ = cfg.schedule.timeZone;
           EMCI_CI_CGROUP = cfg.schedule.ciCgroup;
           EMCI_AGENTS_CGROUP = cfg.schedule.agentsCgroup;
+          EMCI_CPU_EXCLUDE_CGROUP = cfg.schedule.cpuExcludeCgroup;
           EMCI_P_CORES_HI = toString p.coresHigh;   EMCI_P_CORES_LO = toString p.coresLow;
           EMCI_P_MEM_HI = toString p.memGiBHigh;    EMCI_P_MEM_LO = toString p.memGiBLow;
           EMCI_P_CPU_PSI_HI = toString p.cpuPsiHigh; EMCI_P_CPU_PSI_LO = toString p.cpuPsiLow;
