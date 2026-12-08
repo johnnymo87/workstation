@@ -9,7 +9,8 @@
 # emci_pressure_decide choose. Then sets the custom labels of every runner
 # named EMCI_RUNNER_PREFIX* (cloudbox-em-ci-) to
 #   on:  EMCI_ON_LABELS + em-ci-on-until-<lease|never>
-#   off: em-ci-off-until-<marker>        (no job asks for it)
+#   off: em-ci-off-until-<marker> + em-ci-off-why-<signal|toggle>
+#        (no job asks for either)
 # with one PUT per runner whose labels differ. Taking a label away never
 # touches a running job: the runner finishes it and then matches nothing.
 # A container restart re-registers its runner with the configured (on) labels;
@@ -62,8 +63,8 @@ fi
 read -r state marker reason < <(emci_sched_eval "$value" "$now")
 
 sd=${EMCI_STATE_DIR:-${STATE_DIRECTORY:?}}
-prev=on; last=0
-read -r prev last 2>/dev/null <"$sd/decision" || true
+prev=on; last=0; pwhy=""
+read -r prev last pwhy 2>/dev/null <"$sd/decision" || true
 had_usage=0; [ ! -s "$sd/usage" ] || had_usage=1
 read -r cores mem cpsi mpsi < <(emci_measure "$sd/usage") || true
 cores=${cores:-NA}; mem=${mem:-NA}; cpsi=${cpsi:-NA}; mpsi=${mpsi:-NA}
@@ -79,19 +80,29 @@ done
 if [ "$state" = auto ]; then
   read -r state marker last preason < <(emci_pressure_decide "$now" "$prev" "${last:-0}" "$cores" "$mem" "$cpsi" "$mpsi")
   reason="$reason: $preason"
+  # why: the signal that turned CI off, kept while it stays off (so the label
+  # does not churn as signals cross), for devbox's #em-alerts post.
+  why=""
+  if [ "$state" = off ]; then
+    if [ "$prev" = off ] && [ -n "${pwhy:-}" ]; then why=$pwhy
+    elif [[ $preason == "pressure: "* ]]; then why=${preason#pressure: }; why=${why%%>=*}; why=${why//_/-}
+    else why=pressure; fi
+  fi
 else
   # Forced: the pressure memory restarts from now, so auto after a forced on
   # does not inherit an old high, and after a forced off waits a cooldown
   # only if the box is busy then.
-  last=0
+  last=0; why=""; [ "$state" != off ] || why=toggle
   reason="$reason (others ${cores} cores, ${mem} GiB; agents cpu psi ${cpsi}%, host mem psi ${mpsi}%)"
 fi
-echo "$state $last" >"$sd/decision"
+echo "$state $last${why:+ $why}" >"$sd/decision"
 
 if [ "$state" = on ]; then
   want=$(jq -cn --arg l "$EMCI_ON_LABELS em-ci-on-until-$marker" '$l | split(" ") | map(select(. != "")) | sort')
 else
-  want=$(jq -cn --arg m "em-ci-off-until-$marker" '[$m]')
+  # em-ci-off-why-<cores|mem|cpu-psi|mem-psi|toggle>: what turned CI off;
+  # devbox's failover names it when it posts the switch to #em-alerts.
+  want=$(jq -cn --arg m "em-ci-off-until-$marker" --arg w "em-ci-off-why-$why" '[$m, $w] | sort')
 fi
 
 runners=$(gh_api GET "/repos/$EMCI_REPO/actions/runners?per_page=100")

@@ -429,6 +429,44 @@ ssetup; sruns online false online "[\"em-ci\",\"em-ci-light\",\"em-ci-on-until-9
 check "schedule: stale on-marker (controller stopped) alerts at 30 min" 'grep -q "cloudbox runners offline for 31 min.*schedule controller has stopped" "$S/tg"'
 ssetup; sruns offline false online "[\"em-ci\",\"em-ci-light\",\"em-ci-on-until-999000\"]"; tick; tick; tick; tick
 check "schedule: a stale on-marker runner is still capacity (no devbox failover)" '[ "$(cat $STATE_DIRECTORY/desired)" = absent ]'
+# 26. Switch posts (bead stue2): cloudbox's CI turning off and on is posted
+# once per switch, after it holds 2 passes; the first pass records silently.
+on_m() { echo "[\"em-ci\",\"em-ci-light\",\"em-ci-control\",\"em-ci-on-until-$((1000000 + 3600))\"]"; }
+off_m() { echo "[\"em-ci-off-until-$1\",\"em-ci-off-why-$2\"]"; }
+ssetup; sruns online false online "$(on_m)"; tick; : >"$S/tg"
+check "switch: first pass records silently" '[ ! -s "$S/tg" ] && [ "$(cat $STATE_DIRECTORY/switch.cloudbox-)" = on ]'
+sruns online false online "$(off_m $((1000000 + 1200)) cpu-psi)"; EM_CI_NOW=1000060 tick
+check "switch: one off pass is not yet a switch" '[ ! -s "$S/tg" ]'
+EM_CI_NOW=1000120 tick
+check "switch: off for 2 passes is posted once, with the reason and the earliest return" \
+  'grep -q "em-ci: cloudbox CI is off: the agents are waiting for CPU; back on no earlier than $(date -d @1001200 "+%H:%M %Z")" "$S/tg" && [ "$(grep -c "cloudbox CI" "$S/tg")" = 1 ]'
+EM_CI_NOW=1000180 tick; EM_CI_NOW=1000240 tick
+check "switch: and not again while it stays off" '[ "$(grep -c "cloudbox CI" "$S/tg")" = 1 ]'
+check "switch: gamebox (no markers) never posts" '! grep -q "gamebox CI" "$S/tg" && [ ! -e $STATE_DIRECTORY/switch.gamebox- ]'
+sruns online false online "$(on_m)"; EM_CI_NOW=$((1000120 + 1800)) tick; EM_CI_NOW=$((1000120 + 1860)) tick
+check "switch: back on is posted with how long it was off" 'grep -q "em-ci: cloudbox CI is back on after 31 min off\.$" "$S/tg" && [ "$(grep -c "cloudbox CI" "$S/tg")" = 2 ]'
+# A single runner re-registering with its on labels (container restart) while the others are off: still off.
+ssetup; jq -n --argjson o "$(off_m $((1000000 + 1200)) mem)" '{runners:[
+  {id:1,name:"gamebox-em-ci-1",status:"online",busy:false,labels:[{name:"em-ci"}]},
+  {id:21,name:"cloudbox-em-ci-1",status:"online",busy:false,labels:($o|map({name:.}))},
+  {id:22,name:"cloudbox-em-ci-2",status:"online",busy:false,labels:[{name:"em-ci"},{name:"em-ci-light"},{name:"em-ci-control"}]}]}' >"$S/runners.json"
+echo off >"$STATE_DIRECTORY/switch.cloudbox-"; tick; tick; tick
+check "switch: a restarted runner without a marker does not flip it" '! grep -qs "cloudbox CI" "$S/tg"'
+# Toggle off with no end; and a lost post is retried.
+ssetup; sruns online false online "$(on_m)"; tick; touch "$S/tg_down"
+sruns online false online '["em-ci-off-until-never","em-ci-off-why-toggle"]'; tick; tick
+check "switch: a failed post does not latch" '[ "$(cat $STATE_DIRECTORY/switch.cloudbox-)" = on ] && ! grep -qs "cloudbox CI" "$S/tg"'
+rm "$S/tg_down"; tick
+check "switch: retried next pass; toggle with no end" 'grep -q "cloudbox CI is off: turned off by toggle (em-ci-cloudbox); until it is turned back on\." "$S/tg"'
+# A controller from before em-ci-off-why (marker only): generic reason.
+ssetup; sruns online false online "$(on_m)"; tick
+sruns online false online "$(off_until $((1000000 + 600)))"; tick; tick
+check "switch: no why label -> pressure on cloudbox" 'grep -q "cloudbox CI is off: pressure on cloudbox;" "$S/tg"'
+# A stale off marker (controller stopped) has no say: no switch post, the offline alert covers it.
+ssetup; sruns online false online "$(on_m)"; tick
+sruns online false online "$(off_until 999000)"; tick; tick
+check "switch: a stale marker is not a switch" '! grep -qs "cloudbox CI" "$S/tg"'
+unset -f on_m off_m
 unset EM_CI_LIGHT_LABEL EM_CI_OFFLINE_ALERT_MIN EM_CI_SCHEDULE_GRACE_S; export EM_CI_PRIMARY_PREFIX=gamebox-
 
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
