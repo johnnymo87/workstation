@@ -31,10 +31,19 @@
 #
 # RESOURCES. Each container is capped at `cpus` CPUs and `memoryMax` RAM, unless
 # the runner sets its own (devbox's control-only em-ci-3 does), and at
-# `memorySwapMax` swap where set (devbox: its swap is zram, i.e. host RAM). Builds
+# `memorySwapMax` swap where set (devbox: its swap is zram, i.e. host RAM).
+# With `slice` set (cloudbox), all containers also share machine-emci.slice,
+# which caps them together to a cpuset, a CPU quota and RAM, with no swap. Builds
 # that the host nix-daemon performs on a container's behalf run in nix-daemon's
-# cgroup and are NOT covered by these caps; they are bounded only by the host's
-# max-jobs/cores. Accepted risk: the closures substitute from public caches.
+# cgroup and are NOT covered by these caps, nor by the container egress fence
+# (a fixed-output derivation runs in the host network namespace as a nixbld
+# user). So, on cloudbox and devbox (flake.nix ci-runners-wiring asserts all
+# three): the daemon carries no credential (the private cfp assets are seeded by
+# modules/cfp-prefetch.nix instead); nixbld-egress-fence (fenceBuilders) keeps
+# builds off the host's own services, loopback, link-local and private ranges;
+# and on cloudbox the daemon is capped itself (CPUQuota 800%, MemoryMax 16G).
+# gamebox has neither the fence nor the daemon assertions yet.
+# Accepted risk: the closures substitute from public caches.
 #
 # GC ROOTS. devenv registers indirect GC roots for its shell under the job's
 # workspace. Inside a container that path is not the host's path, so host GC
@@ -275,6 +284,17 @@ in
       default = null;
       description = "MemorySwapMax for every container, or null to leave swap uncapped. On a host whose swap is zram, swapped pages still occupy host RAM, so without this a container at MemoryMax keeps growing.";
     };
+    slice = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          cpus = mkOption { type = types.ints.positive; description = "CPUs for all containers together (machine-emci.slice CPUQuota)."; };
+          allowedCPUs = mkOption { type = types.str; description = "cpuset for all containers together (machine-emci.slice AllowedCPUs), e.g. \"6-13\"."; };
+          memoryMax = mkOption { type = types.str; description = "MemoryMax for all containers together (machine-emci.slice)."; };
+        };
+      });
+      default = null;
+      description = "Aggregate cap: put every container in machine-emci.slice, capped together (no swap). null leaves them in machine.slice with per-container caps only (devbox, gamebox).";
+    };
     stateDevice = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -299,6 +319,11 @@ in
       type = types.ints.positive;
       default = 10;
       description = "Minimum free GiB on the host root filesystem before the disk watchdog stops all runner containers.";
+    };
+    fenceBuilders = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Install nixbld-egress-fence: the host nix-daemon's build users (group nixbld) may not reach the host itself, loopback, link-local (cloud metadata) or private ranges, DNS excepted. See the BUILDER FENCE comment.";
     };
     pauseFlag = mkOption {
       type = types.nullOr types.str;
@@ -337,6 +362,21 @@ in
       group = "root";
       mode = "0400";
       restartUnits = map (name: "container@${name}.service") (lib.attrNames cfg.runners);
+    };
+
+    # Aggregate cap (cloudbox): whatever runs at once, CI as a whole stays inside
+    # these CPUs and this much RAM, with no swap (zram is host RAM), and loses
+    # CPU contention to the host's own work (CPUWeight 50).
+    systemd.slices.machine-emci = lib.mkIf (cfg.slice != null) {
+      description = "eternal-machinery em-ci runner containers (aggregate cap)";
+      sliceConfig = {
+        CPUQuota = "${toString (cfg.slice.cpus * 100)}%";
+        AllowedCPUs = cfg.slice.allowedCPUs;
+        MemoryMax = cfg.slice.memoryMax;
+        MemorySwapMax = "0";
+        CPUWeight = 50;
+        IOWeight = 20;
+      };
     };
 
     networking.nat = {
@@ -378,6 +418,8 @@ in
         IOWeight = 20;
       } // lib.optionalAttrs (cfg.memorySwapMax != null) {
         MemorySwapMax = cfg.memorySwapMax;
+      } // lib.optionalAttrs (cfg.slice != null) {
+        Slice = lib.mkForce "machine-emci.slice";
       };
     }) cfg.runners) // {
       # EGRESS FENCE. NAT alone lets a container reach anything the host can
@@ -441,6 +483,67 @@ in
           ipt -C "''${hook[@]}"
           ipt -D "''${blanket[@]}"
           echo "em-ci egress fence installed"
+        '';
+      };
+
+      # BUILDER FENCE (fenceBuilders; bead eternal-machinery-9zwwd). The
+      # containers reach the host nix-daemon (devenv). A fixed-output derivation
+      # a job submits is built by a nixbld user in the HOST network namespace:
+      # outside the container's fence, with the host's loopback and link-local
+      # in reach (on cloudbox: the opencode front door and serves, which run
+      # anything as dev; GCE metadata tokens; cfp, aigateway, goose, pigeon).
+      # Taking credentials out of the daemon does not close that. This does:
+      # in filter OUTPUT, traffic from group nixbld to any local address,
+      # 127/8, 169.254/16, RFC1918, CGNAT (and v6 loopback/ULA/link-local) is
+      # rejected; DNS (port 53) is let through, since the build's resolv.conf
+      # may point at a local or link-local resolver (GCE: 169.254.169.254).
+      # Public internet stays open: FODs fetch from GitHub, crates, npm.
+      # Substitution is done by the daemon itself (root), not nixbld, so caches
+      # are unaffected whatever their address.
+      #
+      # Fail-closed like the container fence: a blanket REJECT for nixbld goes
+      # in first and comes out only after the chain is built, hooked and
+      # verified, so a failure leaves FODs with no network rather than an open
+      # one. PartOf/WantedBy firewall.service re-applies it after a firewall
+      # restart. Verify after a switch:
+      #   sudo iptables -S OUTPUT | grep nixbld
+      #   nix build --impure --expr 'with import <nixpkgs> {}; runCommand "probe-$RANDOM" { outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = lib.fakeSha256; nativeBuildInputs = [ curl ]; } "curl -sm3 http://127.0.0.1:4731/ && echo REACHED; exit 1"'
+      #   # the log must not say REACHED
+      nixbld-egress-fence = mkIf cfg.fenceBuilders {
+        description = "Egress fence for nix-daemon build users (FODs from em-ci jobs)";
+        wantedBy = [ "multi-user.target" "firewall.service" ];
+        partOf = [ "firewall.service" ];
+        after = [ "firewall.service" ];
+        path = [ pkgs.iptables ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          set -euo pipefail
+          blanket=(OUTPUT -m owner --gid-owner nixbld -j REJECT)
+          hook=(OUTPUT -m owner --gid-owner nixbld -j nixbld-egress)
+          for t in iptables ip6tables; do
+            ipt() { "$t" -w "$@"; }
+            ipt -C "''${blanket[@]}" 2>/dev/null || ipt -I "''${blanket[@]:0:1}" 1 "''${blanket[@]:1}"
+            ipt -N nixbld-egress 2>/dev/null || true
+            ipt -F nixbld-egress
+            ipt -A nixbld-egress -p udp --dport 53 -j RETURN
+            ipt -A nixbld-egress -p tcp --dport 53 -j RETURN
+            ipt -A nixbld-egress -m addrtype --dst-type LOCAL -j REJECT
+            if [ "$t" = iptables ]; then
+              nets="127.0.0.0/8 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
+            else
+              nets="::1/128 fe80::/10 fc00::/7"
+            fi
+            for net in $nets; do ipt -A nixbld-egress -d "$net" -j REJECT; done
+            ipt -C "''${hook[@]}" 2>/dev/null || ipt -I "''${hook[@]:0:1}" 2 "''${hook[@]:1}"
+            rules=$(ipt -S nixbld-egress)
+            [ "$(grep -c -- '-j REJECT' <<<"$rules")" -ge 4 ]
+            ipt -C "''${hook[@]}"
+            ipt -D "''${blanket[@]}"
+          done
+          echo "nixbld egress fence installed"
         '';
       };
 

@@ -117,7 +117,7 @@ check "write alert not repeated" '[ "$(grep -c "label writes" "$S/tg")" -eq 1 ]'
 # 13. A failed send of the offline alert is retried next pass, not lost.
 setup; runners offline '["em-ci"]'; tick; touch "$S/tg_down"
 EM_CI_NOW=$((1000000 + 6*3600)) tick
-check "offline alert not latched when send fails" '[ "$(cat $STATE_DIRECTORY/offline_alerted)" = 0 ]'
+check "offline alert not latched when send fails" '[ "$(cat $STATE_DIRECTORY/offline_alerted.gamebox-)" = 0 ]'
 rm -f "$S/tg_down"; EM_CI_NOW=$((1000000 + 6*3600 + 60)) tick
 check "offline alert sent on retry" '[ "$(grep -c "offline for" "$S/tg")" -eq 1 ]'
 
@@ -338,6 +338,40 @@ jq -n '{runners:[{id:1,name:"gamebox-em-ci-1",status:"offline",busy:false,labels
   {id:12,name:"devbox-em-ci-2",status:"online",busy:false,labels:[]}]}' >"$S/runners.json"; tick
 check "gate: failover ignores memory and busy" 'heavypost 11 && lightpost 11 && heavypost 12 && lightpost 12'
 unset EM_CI_LIGHT_LABEL
+
+# 24. Two primary hosts (bead eternal-machinery-9zwwd): EM_CI_PRIMARY_PREFIX="gamebox- cloudbox-".
+# $1 gamebox status, $2 gamebox busy, $3 cloudbox status, $4 cloudbox busy
+pruns() {
+  jq -n --arg g "$1" --argjson gb "$2" --arg c "$3" --argjson cb "$4" '{runners:[
+    {id:1,name:"gamebox-em-ci-1",status:$g,busy:$gb,labels:[{name:"em-ci"},{name:"em-ci-light"}]},
+    {id:21,name:"cloudbox-em-ci-1",status:$c,busy:$cb,labels:[{name:"em-ci"},{name:"em-ci-light"}]},
+    {id:11,name:"devbox-em-ci-1",status:"online",busy:false,labels:[]},
+    {id:12,name:"devbox-em-ci-2",status:"online",busy:false,labels:[]}]}' >"$S/runners.json"
+}
+psetup() { setup; export EM_CI_LIGHT_LABEL=em-ci-light EM_CI_PRIMARY_PREFIX="gamebox- cloudbox-"; }
+psetup; pruns offline false online false; tick; tick; tick; : >"$S/writes"; tick; tick; tick
+check "two primaries: gamebox offline, cloudbox online -> devbox stays out of failover" '[ "$(cat $STATE_DIRECTORY/desired)" = absent ] && [ -z "$(writes)" ]'
+psetup; pruns online false online false; tick; tick; tick; : >"$S/writes"; pruns online true online false; tick; tick; tick
+check "two primaries: gamebox busy, cloudbox idle -> no overflow" '[ "$(cat $STATE_DIRECTORY/overflow)" = 0 ] && [ -z "$(writes)" ]'
+pruns online true online true; tick; tick
+check "two primaries: both busy -> overflow, light only" 'lightpost 11 && ! heavypost 11'
+psetup; pruns offline false offline false; tick; tick; tick
+check "two primaries: both offline -> failover" '[ "$(cat $STATE_DIRECTORY/desired)" = present ] && heavypost 11'
+psetup; export EM_CI_CONTROL_LABEL=em-ci-control; pruns online false online false; tick
+check "two primaries: control label added on both hosts' online runners" 'ctlpost 1 && ctlpost 21'
+unset EM_CI_CONTROL_LABEL
+psetup; pruns offline false online false; tick; : >"$S/tg"
+EM_CI_NOW=$((1000000 + 6*3600)) tick
+check "two primaries: gamebox alone offline 6 h still alerts, naming it" '[ "$(grep -c "gamebox runners offline for" "$S/tg")" -eq 1 ] && ! grep -q cloudbox "$S/tg"'
+EM_CI_NOW=$((1000000 + 7*3600)) tick
+check "two primaries: per-host alert not repeated" '[ "$(grep -c "offline for" "$S/tg")" -eq 1 ]'
+pruns online false online false; EM_CI_NOW=$((1000000 + 8*3600)) tick
+check "two primaries: back online resets the latch" '[ "$(cat $STATE_DIRECTORY/offline_alerted.gamebox-)" = 0 ]'
+# Migration from the single-host state files: an already-alerted outage is not re-alerted.
+psetup; echo 999000 >"$STATE_DIRECTORY/offline_since"; echo 1 >"$STATE_DIRECTORY/offline_alerted"
+pruns offline false online false; : >"$S/tg"; EM_CI_NOW=$((1000000 + 20*3600)) tick
+check "two primaries: old latch carried to gamebox-, no duplicate alert" '[ ! -s "$S/tg" ] && [ "$(cat $STATE_DIRECTORY/offline_alerted.gamebox-)" = 1 ] && [ "$(cat $STATE_DIRECTORY/offline_since.gamebox-)" = 999000 ] && [ ! -e "$STATE_DIRECTORY/offline_since" ]'
+unset EM_CI_LIGHT_LABEL; export EM_CI_PRIMARY_PREFIX=gamebox-
 
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).
 setup; unset EM_CI_SLACK_STUB; export EM_SLACK_OWNER_ID=U0OWNER1

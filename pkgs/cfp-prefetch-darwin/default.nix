@@ -2,10 +2,10 @@
 # into the Nix store BEFORE a darwin-rebuild tries to fetch it.
 #
 # == Why this exists ==
-# pkgs/claude-failover-proxy fetches a binary from a PRIVATE GitHub repo. On
-# cloudbox that works unattended: the nix-daemon carries a GITHUB_TOKEN via a
-# sops EnvironmentFile, and the fetchurl forwards it through
-# `netrcImpureEnvVars`. On this Mac nothing supplies such a token --
+# pkgs/claude-failover-proxy fetches a binary from a PRIVATE GitHub repo. The
+# fetchurl can forward a builder's GITHUB_TOKEN through `netrcImpureEnvVars`,
+# but no builder of ours carries one (the NixOS hosts dropped theirs in 2026-12
+# and seed with pkgs/cfp-prefetch instead). On this Mac --
 #
 #   - the nix-daemon LaunchDaemon plist has no environment, and putting a PAT
 #     there would make it world-readable;

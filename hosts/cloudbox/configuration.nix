@@ -6623,44 +6623,39 @@ EOF
   nix.daemonCPUSchedPolicy = "batch";
   nix.daemonIOSchedClass = "idle";
 
-  # Feed a GitHub token into the nix-daemon's environment so fixed-output
-  # derivations that fetch PRIVATE GitHub release assets can authenticate
-  # (pkgs/claude-failover-proxy uses netrcImpureEnvVars = [ "GITHUB_TOKEN" ]).
-  # A FOD's impureEnvVars are read from the environment of WHATEVER PROCESS
-  # performs the build (see the NIX_REMOTE=daemon block just below for why that
-  # matters). We REUSE the existing github_api_token secret (verified: it reads
-  # the private cfp release asset, HTTP 200) rather than minting a second PAT; a
-  # sops template wraps its raw value in the KEY=VALUE form EnvironmentFile
-  # requires. The '-' prefix makes the file optional so the daemon still starts
-  # if sops hasn't rendered it yet (early boot); restartUnits bounces the daemon
-  # once it's (re)rendered.
-  sops.templates."nix-daemon-github-token" = {
-    content = "GITHUB_TOKEN=${config.sops.placeholder.github_api_token}";
-    restartUnits = [ "nix-daemon.service" ];
-  };
-  systemd.services.nix-daemon.serviceConfig.EnvironmentFile =
-    [ "-${config.sops.templates."nix-daemon-github-token".path}" ];
-
-  # ...but putting the token in the DAEMON env is only HALF the fix: it reaches
-  # the FOD build sandbox only when the DAEMON is the builder. `dev` (non-root)
-  # can't write the store, so its builds are delegated to the daemon -> token
-  # applies. ROOT, however, OWNS the store, so `sudo nixos-rebuild` builds the
-  # FOD LOCALLY in the root process, whose env (sudo strips it) carries NO
-  # GITHUB_TOKEN -> empty netrc password -> GitHub 404 on the private asset.
-  # (Root cause proven end-to-end 2026-06-24, bead workstation-306j. This is NOT
-  # the daemon-token-absence / "switch builds before it activates" bootstrap
-  # story previously believed here; `systemctl restart nix-daemon` and
-  # `nix-store --add-fixed` do NOT fix it.) Fix: force root's nix builds through
-  # the daemon too by exporting NIX_REMOTE=daemon for every sudo command, so the
-  # repo-documented `sudo nixos-rebuild switch` self-serves the private fetch.
-  # env_file is global to sudo, which is harmless: NIX_REMOTE only affects nix
-  # tools, and routing root's nix ops through the daemon is the normal
-  # multi-user behavior. (Any other host that fetches private-asset FODs would
-  # need both this and the EnvironmentFile token above.)
+  # NO CREDENTIAL IN THE NIX-DAEMON (bead eternal-machinery-9zwwd, 2026-12).
+  # The daemon used to carry GITHUB_TOKEN (the all-repos github_api_token PAT)
+  # through a sops EnvironmentFile so the private claude-failover-proxy assets
+  # could be fetched by a FOD. Any FOD naming GITHUB_TOKEN in impureEnvVars
+  # could read it, including one submitted through the daemon socket by an em-ci
+  # runner container, in the host network namespace. The assets are now seeded
+  # into the store by the dev user instead (modules/cfp-prefetch.nix,
+  # pkgs/cfp-prefetch). flake.nix's ci-runners-wiring check fails if a token
+  # comes back here.
+  #
+  # Root's nix still goes through the daemon (NIX_REMOTE=daemon for every sudo
+  # command), originally so `sudo nixos-rebuild` would get the daemon's token;
+  # now so that one builder, under the caps below, does every build.
   environment.etc."nix-remote-daemon.env".text = "NIX_REMOTE=daemon\n";
   security.sudo.extraConfig = ''
     Defaults env_file = /etc/nix-remote-daemon.env
   '';
+
+  # Cap the daemon. em-ci runner containers (hosts/cloudbox/em-ci.nix) build
+  # their devenv shells through it, outside their own cgroup caps, and every
+  # agent's `nix flake check` lands here too. Half the CPUs and a quarter of the
+  # RAM; no swap, so a runaway build is OOM-killed rather than pushed into zram.
+  # A big local rebuild that hits this can lift it for the one run:
+  #   sudo systemctl set-property --runtime nix-daemon MemoryMax=infinity CPUQuota=
+  systemd.services.nix-daemon.serviceConfig = {
+    CPUQuota = "800%";
+    MemoryMax = "16G";
+    MemorySwapMax = "0";
+    # An OOM inside the cap kills that one build, not the daemon. This is the
+    # default for a Delegate=yes unit today; pinned so it cannot flip to "stop"
+    # and take every in-flight build (agents, em-ci, rebuilds) down with it.
+    OOMPolicy = "continue";
+  };
 
   # Garbage collection
   nix.gc = {

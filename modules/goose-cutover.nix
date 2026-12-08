@@ -6,6 +6,7 @@ let
   driftAlert = pkgs.callPackage ../pkgs/opencode-drift-alert { };
   goose-cutover = pkgs.callPackage ../pkgs/goose-cutover {
     inherit goose-link driftAlert;
+    cfp-prefetch = pkgs.callPackage ../pkgs/cfp-prefetch { };
   };
 in
 {
