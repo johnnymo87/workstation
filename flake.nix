@@ -1067,7 +1067,12 @@
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
             builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;
-          "cloudbox: 4 em-ci runners (Jonathan 2026-12-08)" = builtins.length ems == 4;
+          # The slice must hold every runner at its cap, with >= 2 CPUs each.
+          "cloudbox: machine-emci.slice fits all runners (6G and 2 CPUs each)" = let
+              gb = x: lib.toInt (lib.removeSuffix "G" x);
+              n = builtins.length ems;
+            in gb (eslice.MemoryMax or "0G") >= n * gb em.memoryMax
+              && em.slice.cpus >= 2 * n;
           "cloudbox: em-ci and private-ci cpusets disjoint, CPUs 0-1 run no CI" = let
               cpus = str: lib.concatMap (r: let b = map lib.toInt (lib.splitString "-" r); in
                 lib.range (builtins.head b) (lib.last b)) (lib.splitString "," str);

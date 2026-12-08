@@ -26,10 +26,15 @@
 #   RAM and 14 CPUs; with the nix-daemon's own 16 GiB cap the worst case
 #   leaves the agents ~12 GiB of 62, but that needs four jobs at their 6 GiB
 #   caps at once (the largest measured peak is 4.2 GiB; typical 1.5-3).
-# - Why 8 CPUs and not 6: a busy gamebox runner averages 0.9 cores, but the
-#   Elixir job is CPU-bound in bursts and took ~38 min on devbox's aarch64 at
-#   4 CPUs against a 55-min timeout. Four of them squeezed into 6 CPUs (1.5
-#   each) would time out; 8 gives 2 each in the worst case.
+# - Why 8 CPUs and not 6: the Elixir job took ~38 min on devbox's aarch64 at
+#   4 CPUs against a 55-min timeout and is CPU-bound in bursts, so four of
+#   them at once on 6 CPUs looked too tight. 8 is a guess, not a measurement:
+#   four concurrent Elixir jobs on cloudbox are untested, agents outweigh CI
+#   5:1 on 2-9 under contention, and builds the nix-daemon runs for jobs are
+#   outside this slice (unpinned, 8-CPU cap). If Elixir times out here, send it
+#   to fewer cloudbox runners (drop em-ci from some) rather than add CPUs.
+# - Every em-ci container runs at OOMScoreAdjust 800: when the host runs out
+#   of memory, CI is killed before agent work.
 # - machine.slice CPUWeight 20 (set here; it holds both CI slices): under
 #   contention the agents (user.slice) and system services (100 each) get
 #   ~5x CI's share on every CPU, including 2-9. A CI slice's own CPUWeight

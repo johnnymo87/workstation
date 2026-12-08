@@ -416,6 +416,11 @@ in
         MemoryMax = memoryMaxOf r;
         CPUWeight = 50;
         IOWeight = 20;
+        # When the HOST runs out of memory, kill CI first: a job can be re-run,
+        # an agent turn or the live game cannot. Inherited by nspawn's payload
+        # (no --oom-score-adjust is passed). cloudbox's earlyoom ranks agent
+        # spawned work at 500-800; this puts CI above the bulk of it.
+        OOMScoreAdjust = 800;
       } // lib.optionalAttrs (cfg.memorySwapMax != null) {
         MemorySwapMax = cfg.memorySwapMax;
       } // lib.optionalAttrs (cfg.slice != null) {
