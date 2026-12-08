@@ -6,8 +6,8 @@
 # gets 4 CPUs (a 4-CPU cpuset inside CPUs 10-15) / 6 GiB, and machine-pci.slice
 # caps all of them together at 6 CPUs (10-15) / 10 GiB, so CI can never take
 # more than 3/8 of the CPUs or ~1/6 of the RAM whatever runs at once (CPUs
-# 0-9 never run private-ci; em-ci, hosts/cloudbox/em-ci.nix, has 4-9, so
-# CPUs 0-3 never run any CI). machine.slice has CPUWeight 20 (em-ci.nix).
+# 0-9 never run private-ci; em-ci, hosts/cloudbox/em-ci.nix, has 2-9, so
+# CPUs 0-1 never run any CI). machine.slice has CPUWeight 20 (em-ci.nix).
 # Disk IO is not capped (see the module).
 # Measured before choosing: eng-agent-platform's suites ran in a few minutes
 # on the host.

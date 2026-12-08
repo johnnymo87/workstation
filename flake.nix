@@ -1067,6 +1067,14 @@
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
             builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;
+          "cloudbox: 4 em-ci runners (Jonathan 2026-12-08)" = builtins.length ems == 4;
+          "cloudbox: em-ci and private-ci cpusets disjoint, CPUs 0-1 run no CI" = let
+              cpus = str: lib.concatMap (r: let b = map lib.toInt (lib.splitString "-" r); in
+                lib.range (builtins.head b) (lib.last b)) (lib.splitString "," str);
+              e = cpus (eslice.AllowedCPUs or "0");
+              p = cpus (c.systemd.slices.machine-pci.sliceConfig.AllowedCPUs or "0");
+            in !(builtins.any (x: builtins.elem x p) e)
+              && !(builtins.any (x: x < 2) (e ++ p));
           "cloudbox: machine-emci.slice cpuset-pinned, CPU- and memory-capped, no swap" =
             eslice ? AllowedCPUs && eslice ? CPUQuota && eslice ? MemoryMax && (eslice.MemorySwapMax or null) == "0";
         }) { cloudbox = cfg; devbox = devboxCfg; };

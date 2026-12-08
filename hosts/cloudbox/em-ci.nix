@@ -19,18 +19,23 @@
 #   jobs heavy and light in failover. Measured peaks (container anon+shmem,
 #   bead eternal-machinery-3tv22): Conformance 4.2 GiB, Elixir 3.2, Agno 1.4,
 #   Linters 1.5 (gamebox's lint job has reached 2.9).
-# - machine-emci.slice caps both together at 6 CPUs on cpuset 4-9 and
-#   12 GiB with no swap. private-ci has 10-15, so the two CI tenants never
-#   share a CPU, and CPUs 0-3 never run CI. CI as a whole (both slices) can
-#   hold at most 22 GiB of RAM (40 GiB left to the agents) and 12 CPUs.
+# - machine-emci.slice caps all four together at 8 CPUs on cpuset 2-9 and
+#   24 GiB with no swap (Jonathan 2026-12-08: "3-4 runners would be nice").
+#   private-ci has 10-15, so the two CI tenants never share a CPU, and CPUs
+#   0-1 never run CI. CI as a whole (both slices) can hold at most 34 GiB of
+#   RAM and 14 CPUs; with the nix-daemon's own 16 GiB cap the worst case
+#   leaves the agents ~12 GiB of 62, but that needs four jobs at their 6 GiB
+#   caps at once (the largest measured peak is 4.2 GiB; typical 1.5-3).
+# - Why 8 CPUs and not 6: a busy gamebox runner averages 0.9 cores, but the
+#   Elixir job is CPU-bound in bursts and took ~38 min on devbox's aarch64 at
+#   4 CPUs against a 55-min timeout. Four of them squeezed into 6 CPUs (1.5
+#   each) would time out; 8 gives 2 each in the worst case.
 # - machine.slice CPUWeight 20 (set here; it holds both CI slices): under
 #   contention the agents (user.slice) and system services (100 each) get
-#   ~5x CI's share on every CPU. A CI slice's own CPUWeight only competes with
-#   its siblings under machine.slice.
-# - GROWTH: the slice is sized for 2 runners at their caps. gamebox measured a
-#   busy runner averaging 0.9 cores, so 3-4 runners fit the same 6-CPU slice;
-#   raise the slice's memoryMax by 6G per runner past 2 (each runner needs a
-#   /30 below). Disk is the real limit (next).
+#   ~5x CI's share on every CPU, including 2-9. A CI slice's own CPUWeight
+#   only competes with its siblings under machine.slice.
+# - GROWTH: 4 is the ceiling here without taking CPUs 0-1 or private-ci's
+#   10-15; a fifth runner would need +6G memoryMax and another /30.
 #
 # DISK. No stateDevice: container roots share cloudbox's root filesystem. Per
 # runner, measured on devbox's identical containers: 3.2-3.7 GiB (checkout and
@@ -55,7 +60,7 @@
 # scope, which includes runner registration on his repos), as its own root-only
 # file, the way private-ci.nix registers cloudbox's other runners.
 #
-# Adding a runner: next free /30 is 10.233.71.9/.10; names must match em-ci-*
+# Adding a runner: next free /30 is 10.233.71.17/.18; names must match em-ci-*
 # (egress fence) and stay <= 11 chars. Postgres on 127.0.0.1:5434 is per
 # container (private network namespace), so it can never meet the host's.
 { ... }:
@@ -73,10 +78,12 @@
     runners = {
       em-ci-1 = { n = 1; hostAddress = "10.233.71.1"; localAddress = "10.233.71.2"; extraLabels = [ "em-ci" "em-ci-light" "em-ci-control" ]; };
       em-ci-2 = { n = 2; hostAddress = "10.233.71.5"; localAddress = "10.233.71.6"; extraLabels = [ "em-ci" "em-ci-light" "em-ci-control" ]; };
+      em-ci-3 = { n = 3; hostAddress = "10.233.71.9"; localAddress = "10.233.71.10"; extraLabels = [ "em-ci" "em-ci-light" "em-ci-control" ]; };
+      em-ci-4 = { n = 4; hostAddress = "10.233.71.13"; localAddress = "10.233.71.14"; extraLabels = [ "em-ci" "em-ci-light" "em-ci-control" ]; };
     };
     cpus = 4;
     memoryMax = "6G";
-    slice = { cpus = 6; allowedCPUs = "4-9"; memoryMax = "12G"; };
+    slice = { cpus = 8; allowedCPUs = "2-9"; memoryMax = "24G"; };
     stateDevice = null;
     externalInterface = "eth0";
     fenceBuilders = true;   # FODs from jobs cannot reach host-local services (modules/em-ci-runners.nix)
