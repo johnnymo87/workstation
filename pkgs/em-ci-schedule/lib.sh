@@ -1,65 +1,23 @@
 # shellcheck shell=bash
-# em-ci schedule evaluator (eternal-machinery bead evos1). Sourced by the
+# em-ci cloudbox switch (eternal-machinery beads evos1, stue2). Sourced by the
 # cloudbox controller (controller.sh) and the toggle CLI (em-ci-cloudbox.sh);
-# tested by test.sh. Pure: no network, no state; GNU date required.
+# tested by test.sh. GNU date required.
 #
-# INPUT
-#   $1  the repo variable's value (CLOUDBOX_CI); empty = unset = auto:
-#         auto | on | off | on until <time> | off until <time>
-#       <time> is anything GNU `date -d` reads; the CLI writes ISO 8601 with an
-#       offset. An `until` in the past means auto. Anything unparseable means
-#       auto too, and the reason says so (the CLI refuses to write one).
-#   $2  now, epoch seconds
-#   EMCI_TZ (America/New_York), EMCI_WORK_DAYS (1-5, ISO weekday, Mon=1),
-#   EMCI_WORK_START (08:00), EMCI_WORK_END (18:00): the working hours, during
-#   which auto means OFF (Jonathan's agents get the CPU) and outside which it
-#   means ON.
+# Two layers:
+#   1. the repo variable CLOUDBOX_CI, Jonathan's override (emci_sched_eval):
+#        auto | on | off | on until <time> | off until <time>
+#   2. under auto, PRESSURE from everything on cloudbox that is not this CI
+#      (emci_pressure_decide, fed by emci_measure on cloudbox): cloudbox takes
+#      CI while the rest of the box leaves room for it, and stops taking new
+#      jobs when the rest of the box needs the CPU or memory. Not the clock.
 #
-# OUTPUT (one line on stdout)
-#   <on|off> <marker> <reason...>
-#   marker (meaningful for off): epoch when this OFF is next re-evaluated to ON
-#   at the earliest -- the end of today's working window for auto, the `until`
-#   for a timed off, `never` for a plain off. The controller publishes it as the
-#   label em-ci-off-until-<marker>, so devbox's failover can tell a scheduled
-#   off (online, marker in the future) from a stuck controller (marker past).
-#   For on it is the epoch when this ON next turns OFF at the earliest -- the
-#   start of the next working window for auto, the `until` for a timed on,
-#   `never` for a plain on. The controller publishes it as em-ci-on-until-<x>
-#   next to the work labels; a marker of either kind well past its epoch tells
-#   devbox's failover that the controller has stopped.
+# Markers (the controller publishes them as runner labels; devbox's failover
+# reads them, hosts/devbox/em-ci-failover.sh):
+#   off: em-ci-off-until-<epoch|never>  the earliest this off turns on again
+#   on:  em-ci-on-until-<epoch|never>   a lease: the controller renews it while
+#        it runs, so a marker well past its epoch means it has stopped.
 
 emci_tz() { echo "${EMCI_TZ:-America/New_York}"; }
-
-# Epoch of HH:MM on the local (EMCI_TZ) calendar day containing $1.
-emci_at() { # $1 epoch, $2 HH:MM
-  local day
-  day=$(TZ=$(emci_tz) date -d "@$1" +%F)
-  TZ=$(emci_tz) date -d "$day $2" +%s
-}
-
-# 0 when $1 (epoch) falls inside the working window.
-emci_working() { # $1 epoch
-  local dow lo hi d start end
-  dow=$(TZ=$(emci_tz) date -d "@$1" +%u)
-  d=${EMCI_WORK_DAYS:-1-5}; lo=${d%-*}; hi=${d#*-}
-  [ "$dow" -ge "$lo" ] && [ "$dow" -le "$hi" ] || return 1
-  start=$(emci_at "$1" "${EMCI_WORK_START:-08:00}")
-  end=$(emci_at "$1" "${EMCI_WORK_END:-18:00}")
-  [ "$1" -ge "$start" ] && [ "$1" -lt "$end" ]
-}
-
-# Epoch of the next working-window start after $1 (within 8 days; days with
-# no working window are skipped).
-emci_next_start() { # $1 epoch
-  local i t d lo hi dow
-  d=${EMCI_WORK_DAYS:-1-5}; lo=${d%-*}; hi=${d#*-}
-  for i in 0 1 2 3 4 5 6 7 8; do
-    t=$(emci_at "$(( $1 + i * 86400 ))" "${EMCI_WORK_START:-08:00}")
-    dow=$(TZ=$(emci_tz) date -d "@$t" +%u)
-    if [ "$dow" -ge "$lo" ] && [ "$dow" -le "$hi" ] && [ "$t" -gt "$1" ]; then echo "$t"; return; fi
-  done
-  echo never
-}
 
 # Fail loudly when the zone is unknown: glibc silently falls back to UTC.
 emci_check_tz() {
@@ -67,17 +25,11 @@ emci_check_tz() {
     echo "em-ci schedule: time zone $(emci_tz) not found under ${TZDIR:-/usr/share/zoneinfo}" >&2; return 1; }
 }
 
-emci_auto() { # $1 now; $2 reason prefix
-  if emci_working "$1"; then
-    echo "off $(emci_at "$1" "${EMCI_WORK_END:-18:00}") ${2}working hours ($(emci_hours))"
-  else
-    echo "on $(emci_next_start "$1") ${2}outside working hours ($(emci_hours))"
-  fi
-}
-
-emci_hours() {
-  echo "days ${EMCI_WORK_DAYS:-1-5} ${EMCI_WORK_START:-08:00}-${EMCI_WORK_END:-18:00} $(emci_tz)"
-}
+# OUTPUT of emci_sched_eval (one line): <on|off|auto> <marker|-> <reason...>
+#   on/off: forced by the variable; marker = its `until`, or never.
+#   auto:   pressure decides (marker -); also for an unset, lapsed or
+#           unreadable value, and the reason says which.
+emci_auto() { echo "auto - ${1}cloudbox yields to pressure"; }
 
 emci_sched_eval() { # $1 value, $2 now
   local v mode rest t
@@ -86,10 +38,10 @@ emci_sched_eval() { # $1 value, $2 now
   [ "$mode" = "$v" ] || rest=${v#* }
   case "$mode" in
     ""|auto)
-      [ -z "$rest" ] || { emci_auto "$2" "unrecognised value '$v', auto: "; return; }
-      emci_auto "$2" "auto: "; return ;;
+      [ -z "$rest" ] || { emci_auto "unrecognised value '$v', auto: "; return; }
+      emci_auto "auto: "; return ;;
     on|off) ;;
-    *) emci_auto "$2" "unrecognised value '$v', auto: "; return ;;
+    *) emci_auto "unrecognised value '$v', auto: "; return ;;
   esac
   if [ -z "$rest" ]; then
     echo "$mode never forced $mode (no end)"
@@ -97,17 +49,118 @@ emci_sched_eval() { # $1 value, $2 now
   fi
   case "$rest" in
     "until "*) ;;
-    *) emci_auto "$2" "unrecognised value '$v', auto: "; return ;;
+    *) emci_auto "unrecognised value '$v', auto: "; return ;;
   esac
   t=${rest#until }
   if [[ $t =~ ^@[0-9]+$ ]]; then t=${t#@}
   elif [[ $t =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:?[0-9]{2})$ ]] &&
        t=$(date -d "$t" +%s 2>/dev/null); then :
   else
-    emci_auto "$2" "until needs ISO 8601 with an offset or @epoch in '$v', auto: "; return
+    emci_auto "until needs ISO 8601 with an offset or @epoch in '$v', auto: "; return
   fi
   if [ "$2" -ge "$t" ]; then
-    emci_auto "$2" "'$v' has lapsed, auto: "; return
+    emci_auto "'$v' has lapsed, auto: "; return
   fi
   echo "$mode $t forced $mode until $(TZ=$(emci_tz) date -d "@$t" '+%a %F %H:%M %Z')"
+}
+
+# ---- pressure ---------------------------------------------------------------
+# Thresholds (env, set by modules/em-ci-runners.nix from `schedule.pressure`).
+# "Others" is everything on the host except the CI slice: Jonathan's agent
+# sessions and their builds, private-ci, the nix-daemon, system services.
+#   EMCI_P_CORES_HI/LO   CPU use outside EMCI_CPU_EXCLUDE_CGROUP (machine.slice:
+#                        both CI tenants; private-ci is pinned to CPUs em-ci
+#                        never uses, so its load is not one em-ci can relieve),
+#                        cores, over the last pass
+#   EMCI_P_MEM_HI/LO     others' memory in use, GiB (MemTotal - MemAvailable,
+#                        less the CI slice's anon+shmem)
+#   EMCI_P_CPU_PSI_HI/LO EMCI_AGENTS_CGROUP's cpu.pressure some avg60, %
+#                        (user.slice: the agents' tool commands and builds)
+#   EMCI_P_MEM_PSI_HI/LO the host's memory pressure some avg60, %
+#   EMCI_P_COOLDOWN_S    how long every signal must stay under its LO before
+#                        CI is taken again
+# Off as soon as any signal reaches its HI. On again only after all of them
+# have been under their LO for the cooldown; between LO and HI the state holds
+# (on stays on; off restarts its cooldown).
+emci_p() { # $1 name -> threshold (env or default)
+  local v="EMCI_P_$1"
+  case "$1" in
+    CORES_HI) echo "${!v:-8}" ;;    CORES_LO) echo "${!v:-6}" ;;
+    MEM_HI) echo "${!v:-30}" ;;     MEM_LO) echo "${!v:-26}" ;;
+    CPU_PSI_HI) echo "${!v:-20}" ;; CPU_PSI_LO) echo "${!v:-10}" ;;
+    MEM_PSI_HI) echo "${!v:-10}" ;; MEM_PSI_LO) echo "${!v:-5}" ;;
+    COOLDOWN_S) echo "${!v:-900}" ;;
+  esac
+}
+
+emci_ceil() { echo $(( ($1 + $2 - 1) / $2 * $2 )); } # $1 up to a multiple of $2
+
+# emci_pressure_decide now prev_state last_loud cores mem_gib cpu_psi mem_psi
+#   prev_state: on|off as last applied (anything else: on); last_loud: epoch
+#   of the last pass that kept CI off (0 = never). A signal may be NA (not
+#   measured): it has no say, so a signal that cannot be read fails open to
+#   on rather than holding CI off for good; the controller fails the unit.
+# OUTPUT: <on|off> <marker> <last_loud> <reason...>
+#   off marker: when the cooldown would end, rounded up to 5 min (so the
+#   label changes at most every 5 min while pressure lasts);
+#   on marker: a lease to the next half hour boundary at least 30 min away.
+emci_pressure_decide() {
+  local now=$1 prev=$2 last=$3 cores=$4 mem=$5 cpsi=$6 mpsi=$7
+  local hi="" lo=1 name val h l state marker cool
+  cool=$(emci_p COOLDOWN_S)
+  for name in CORES:"$cores" MEM:"$mem" CPU_PSI:"$cpsi" MEM_PSI:"$mpsi"; do
+    val=${name#*:}; name=${name%%:*}
+    [ "$val" != NA ] || continue   # unmeasured: no say (the controller flags it)
+    h=$(emci_p "${name}_HI"); l=$(emci_p "${name}_LO")
+    if awk -v v="$val" -v h="$h" 'BEGIN { exit !(v >= h) }'; then hi="$hi ${name,,}>=$h"; fi
+    awk -v v="$val" -v l="$l" 'BEGIN { exit !(v < l) }' || lo=0
+  done
+  local sig="others ${cores} cores, ${mem} GiB; agents cpu psi ${cpsi}%, host mem psi ${mpsi}%"
+  if [ -n "$hi" ]; then
+    last=$now; state=off; sig="pressure:${hi} ($sig)"
+  elif [ "$prev" = off ] && [ "$lo" = 0 ]; then
+    last=$now; state=off; sig="easing, not yet under every low mark ($sig)"
+  elif [ "$prev" = off ] && [ $((now - last)) -lt "$cool" ]; then
+    state=off; sig="quiet for $(( (now - last) / 60 )) of $((cool / 60)) min ($sig)"
+  else
+    state=on; sig="room ($sig)"
+  fi
+  if [ "$state" = off ]; then marker=$(emci_ceil $((last + cool)) 300)
+  else marker=$(emci_ceil $((now + 1800)) 1800); fi
+  echo "$state $marker $last $sig"
+}
+
+# emci_measure <state-file>: one line "cores mem_gib cpu_psi mem_psi" for the
+# host as seen at EMCI_CGROOT (/sys/fs/cgroup) and EMCI_PROC (/proc). Cores:
+# the root's CPU time less EMCI_CPU_EXCLUDE_CGROUP's (machine.slice); memory:
+# in use less EMCI_CI_CGROUP's anon+shmem (machine.slice/machine-emci.slice);
+# CPU stall: EMCI_AGENTS_CGROUP's (user.slice). Paths are relative to the
+# root. Cores need the previous pass's counters, kept in <state-file>
+# (written each call); NA on the first pass or after a counter reset. Any
+# other NA, or a missing EMCI_CI_CGROUP, is a measurement fault: the controller
+# fails the unit for it. Fails when the root's counters cannot be read.
+emci_measure() {
+  local sf=$1 cg=${EMCI_CGROOT:-/sys/fs/cgroup} pr=${EMCI_PROC:-/proc}
+  local ci=$cg/${EMCI_CI_CGROUP:-machine.slice/machine-emci.slice} ag=$cg/${EMCI_AGENTS_CGROUP:-user.slice}
+  local ex=$cg/${EMCI_CPU_EXCLUDE_CGROUP:-machine.slice}
+  local now root exu cores=NA p_ts p_root p_ex mem cpsi mpsi ci_mem
+  now=${EMCI_NOW:-$(date +%s)}
+  root=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat" 2>/dev/null || true)
+  [[ $root =~ ^[0-9]+$ ]] || { echo "em-ci schedule: cannot read $cg/cpu.stat" >&2; return 1; }
+  exu=$(awk '$1 == "usage_usec" { print $2 }' "$ex/cpu.stat" 2>/dev/null || true)
+  [[ $exu =~ ^[0-9]+$ ]] || exu=0
+  if read -r _ p_ts p_root p_ex 2>/dev/null <"$sf" &&
+     [ "$now" -gt "$p_ts" ] && [ "$root" -ge "$p_root" ] && [ "$exu" -ge "$p_ex" ]; then
+    cores=$(awk -v r=$((root - p_root)) -v c=$((exu - p_ex)) -v t=$((now - p_ts)) \
+      'BEGIN { v = (r - c) / (t * 1e6); if (v < 0) v = 0; printf "%.1f", v }')
+  fi
+  ci_mem=$(awk '$1 == "anon" || $1 == "shmem" { s += $2 } END { print s + 0 }' "$ci/memory.stat" 2>/dev/null || echo 0)
+  mem=$(awk -v ci="${ci_mem:-0}" '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
+    END { if (t == "" || a == "") { print "NA"; exit }
+          v = (t - a) / 1048576 - ci / 1073741824; if (v < 0) v = 0; printf "%.1f", v }' "$pr/meminfo" 2>/dev/null || true)
+  mem=${mem:-NA}
+  cpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$ag/cpu.pressure" 2>/dev/null || true); cpsi=${cpsi:-NA}
+  mpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$pr/pressure/memory" 2>/dev/null || true); mpsi=${mpsi:-NA}
+  printf 'usage %s %s %s\n' "$now" "$root" "$exu" >"$sf"
+  echo "$cores $mem $cpsi $mpsi"
 }

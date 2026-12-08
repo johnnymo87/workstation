@@ -56,18 +56,22 @@
 # gamebox's x86 (em-ci-failover.sh, LIGHT LABEL); cloudbox's cores are
 # untested.
 #
-# SCHEDULE (bead eternal-machinery-evos1). Jonathan 2026-12-08: "by default,
-# Cloudbox is available for Eternal Machinery CI outside of working hours, and
-# also there's a way for me to toggle it". em-ci-schedule.timer (every minute)
-# keeps the runners' labels at em-ci/em-ci-light/em-ci-control outside Mon-Fri
-# 08:00-18:00 America/New_York and at a lone em-ci-off-until-<epoch> marker
-# inside it, so no job matches while he works; a job already running finishes.
-# The containers stay up either way (idle runners cost ~0.1 GiB each).
-# Runbook (toggle, variable forms, holidays): docs/runbooks/em-ci-runners.md.
+# SWITCH (beads eternal-machinery-evos1, stue2). Jonathan 2026-12-08: "make
+# this smarter and it only switches off based on pressure from other things on
+# cloudbox, not based on time". em-ci-schedule.timer (every minute) keeps the
+# runners' labels at em-ci/em-ci-light/em-ci-control while everything on
+# cloudbox outside machine-emci.slice (his sessions, their builds, private-ci,
+# the nix-daemon) leaves room, and at a lone em-ci-off-until-<epoch> marker
+# once it does not, so no new job matches; a job already running finishes.
+# Signals, marks and their measurement: `schedule.pressure` (module defaults)
+# and pkgs/em-ci-schedule/lib.sh; the marks' calibration (a 90-min sample of
+# cloudbox in working hours, 12-08) is in the runbook. The containers stay up either way (idle runners
+# cost ~0.1 GiB each).
+# Runbook (toggle, variable forms): docs/runbooks/em-ci-runners.md.
 # Toggle, from any host with gh: em-ci-cloudbox status | on | off | auto
 # (on/off lapse at midnight unless --until/--forever; pkgs/em-ci-schedule).
-# devbox's failover reads the marker: a scheduled-off cloudbox is neither
-# capacity nor an outage.
+# devbox's failover reads the marker: a yielding cloudbox is neither capacity
+# nor an outage.
 #
 # HOST NIX-DAEMON. The containers reach it (devenv). It carries no credential,
 # its build users cannot reach the host's own services, loopback, metadata or
@@ -108,8 +112,8 @@
     fenceBuilders = true;   # FODs from jobs cannot reach host-local services (modules/em-ci-runners.nix)
     patSecret = "em_ci_runner_token";
     watchdogMinFreeGiB = 25;
-    # Off during Jonathan's working hours (his agents get the CPU), on otherwise;
-    # toggle with em-ci-cloudbox (bead eternal-machinery-evos1). See SCHEDULE above.
+    # Yields to pressure from the rest of cloudbox; toggle with em-ci-cloudbox
+    # (beads eternal-machinery-evos1, stue2). See SWITCH above.
     schedule = { };
   };
 }

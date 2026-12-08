@@ -126,12 +126,13 @@ fi
 #
 # "Up" = online AND (carrying EM_CI_LABEL OR scheduled off). Scheduled off
 # (bead eternal-machinery-evos1) is a custom label em-ci-off-until-<epoch|never>
-# that cloudbox's em-ci-schedule controller puts on its runners during working
-# hours instead of their work labels; <epoch> is when it next turns them on.
-# While on, the controller also sets em-ci-on-until-<epoch|never> (when it next
-# turns them off). A marker of either kind more than EM_CI_SCHEDULE_GRACE_S
-# past its epoch means the controller has stopped -- off and stuck, or on and
-# about to take CI through working hours -- and counts as down. So a
+# that cloudbox's em-ci-schedule controller puts on its runners instead of
+# their work labels while the rest of cloudbox is under pressure (stue2) or
+# Jonathan has turned it off; <epoch> is the earliest it turns them on again.
+# While on, the controller also sets em-ci-on-until-<epoch|never>: a lease it
+# renews every half hour (or a forced on's end). A marker of either kind more
+# than EM_CI_SCHEDULE_GRACE_S past its epoch means the controller has stopped
+# -- off and stuck, or on and no longer yielding -- and counts as down. So a
 # scheduled-off cloudbox is neither capacity (no em-ci label: the checks
 # above) nor an outage (this one).
 #

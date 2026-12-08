@@ -745,16 +745,19 @@
         touch $out
       '';
 
-      # em-ci schedule (cloudbox working hours + toggle, bead eternal-machinery-evos1).
+      # em-ci cloudbox switch (pressure + toggle, beads eternal-machinery-evos1, stue2).
       # Pinned count; see pkgs/em-ci-schedule/test.sh.
       em-ci-schedule-tests = devboxPkgs.runCommand "em-ci-schedule-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.tzdata ];
       } ''
         cd ${self}
         export TZDIR=${devboxPkgs.tzdata}/share/zoneinfo
+        # The controller passes run the packaged binary with PATH emptied, so a
+        # tool missing from its runtimeInputs (awk, once) fails here.
+        export EMCI_CONTROLLER_BIN=${devboxPkgs.lib.getExe (devboxPkgs.callPackage ./pkgs/em-ci-schedule { }).controller}
         bash pkgs/em-ci-schedule/test.sh 2>&1 | tee "$TMPDIR/s.txt"
-        grep -q '^em-ci-schedule tests: 39 passed, 0 failed$' "$TMPDIR/s.txt" || {
-          echo "GATE FAILURE: em-ci-schedule suite did not report 39 passed, 0 failed." >&2
+        grep -q '^em-ci-schedule tests: 57 passed, 0 failed$' "$TMPDIR/s.txt" || {
+          echo "GATE FAILURE: em-ci-schedule suite did not report 57 passed, 0 failed." >&2
           exit 1
         }
         touch $out
@@ -1096,7 +1099,7 @@
               p = cpus (c.systemd.slices.machine-pci.sliceConfig.AllowedCPUs or "0");
             in !(builtins.any (x: builtins.elem x p) e)
               && !(builtins.any (x: x < 2) (e ++ p));
-          "cloudbox: em-ci runners follow the working-hours schedule (evos1)" =
+          "cloudbox: em-ci runners yield to host pressure, with a toggle (evos1, stue2)" =
             em.schedule != null && c.systemd.timers ? em-ci-schedule
             && c.systemd.services.em-ci-schedule.environment.EMCI_RUNNER_PREFIX == "cloudbox-em-ci-";
           "cloudbox: machine-emci.slice cpuset-pinned, CPU- and memory-capped, no swap" =

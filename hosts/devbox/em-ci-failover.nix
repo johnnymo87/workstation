@@ -39,7 +39,7 @@ in
     wants = [ "network-online.target" ];
     environment = {
       EM_CI_REPO = "johnnymo87/eternal-machinery";
-      EM_CI_PRIMARY_PREFIX = "gamebox- cloudbox-";  # primary hosts (9zwwd: cloudbox, hosts/cloudbox/em-ci.nix); cloudbox's labels follow its working-hours schedule (evos1)
+      EM_CI_PRIMARY_PREFIX = "gamebox- cloudbox-";  # primary hosts (9zwwd: cloudbox, hosts/cloudbox/em-ci.nix); cloudbox's labels follow its pressure switch (evos1, stue2)
       EM_CI_FALLBACK_RUNNERS = lib.concatMapStringsSep " " ghName fallback;  # devbox-em-ci-1 devbox-em-ci-2
       EM_CI_CONTROL_ONLY_RUNNERS = lib.concatStringsSep " " controlOnly;  # devbox-em-ci-3: control label only, in every mode: never em-ci or em-ci-light (em-ci.nix)
       EM_CI_LABEL = "em-ci";
