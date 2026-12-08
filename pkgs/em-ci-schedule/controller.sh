@@ -14,9 +14,11 @@
 # A container restart re-registers its runner with the configured (on) labels;
 # the next pass, within a minute, puts the schedule back.
 #
-# Fails safe towards OFF only for a reason it can see: if the variable cannot
-# be read (API down) it evaluates as unset, i.e. auto -- the working-hours
-# default -- rather than freezing whatever the last override was.
+# On (work labels) also carries em-ci-on-until-<epoch|never>: when this on
+# next turns off at the earliest. devbox's failover alerts when a marker of
+# either kind is well past its epoch, i.e. this controller has stopped.
+# An unreadable variable (not 404) applies auto -- the working-hours default --
+# rather than freezing the last override, and fails the unit.
 
 cred() { cat "${CREDENTIALS_DIRECTORY:?}/$1"; }
 now=${EMCI_NOW:-$(date +%s)}
@@ -31,14 +33,36 @@ gh_api() { # $1 method, $2 path, [$3 json body]; prints body; non-zero on HTTP e
       "${body[@]}" -K - "https://api.github.com$2"
 }
 
-value=""
-if var=$(gh_api GET "/repos/$EMCI_REPO/actions/variables/$EMCI_VARIABLE" 2>/dev/null); then
+emci_check_tz
+# Unset (404) means auto. Any other failure also applies auto, so a broken
+# token cannot freeze an override, but the pass exits non-zero so the unit
+# shows failed (journalctl -u em-ci-schedule).
+value=""; var_failed=0
+var_get() { # $1 path -> line 1: HTTP status (000 = no answer), rest: body
+  if [ -n "${EMCI_GH_API_STUB:-}" ]; then "$EMCI_GH_API_STUB" GETCODE "$1"; return; fi
+  local f; f=$(mktemp)
+  printf 'header = "Authorization: Bearer %s"\n' "$(cred gh_token)" |
+    curl -sS -m 30 --retry 2 -o "$f" -w '%{http_code}\n' \
+      -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+      -K - "https://api.github.com$1" || echo 000
+  cat "$f"; rm -f "$f"
+}
+resp=$(var_get "/repos/$EMCI_REPO/actions/variables/$EMCI_VARIABLE")
+code=$(head -n1 <<<"$resp")
+case "$code" in
+  200) var=$(tail -n +2 <<<"$resp") ;;
+  404) var="" ;;
+  *) var=""; var_failed=1 ;;
+esac
+if [ "$var_failed" = 1 ]; then
+  echo "em-ci schedule: cannot read variable $EMCI_VARIABLE (HTTP $code); applying auto" >&2
+elif [ -n "${var:-}" ]; then
   value=$(jq -r '.value // ""' <<<"$var")
 fi
 read -r state marker reason < <(emci_sched_eval "$value" "$now")
 
 if [ "$state" = on ]; then
-  want=$(jq -cn --arg l "$EMCI_ON_LABELS" '$l | split(" ") | map(select(. != "")) | sort')
+  want=$(jq -cn --arg l "$EMCI_ON_LABELS em-ci-on-until-$marker" '$l | split(" ") | map(select(. != "")) | sort')
 else
   want=$(jq -cn --arg m "em-ci-off-until-$marker" '[$m]')
 fi
@@ -61,4 +85,5 @@ if [ -n "$changed" ]; then
 else
   echo "em-ci schedule: $state ($reason); no change"
 fi
+[ "$var_failed" = 0 ] || failed=1
 exit "$failed"

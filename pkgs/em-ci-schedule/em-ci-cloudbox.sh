@@ -5,7 +5,9 @@
 # The switch is the repo variable CLOUDBOX_CI in johnnymo87/eternal-machinery;
 # cloudbox's em-ci-schedule timer reads it every minute. So this works from any
 # machine with `gh` logged in as johnnymo87 (or from the GitHub web UI:
-# Settings > Secrets and variables > Actions > Variables).
+# Settings > Secrets and variables > Actions > Variables; there, write an
+# `until` as ISO 8601 with an offset, e.g. off until 2026-12-08T18:00:00-05:00 --
+# anything relative such as "tomorrow" is refused and means auto).
 
 repo=${EMCI_REPO:-johnnymo87/eternal-machinery}
 var=${EMCI_VARIABLE:-CLOUDBOX_CI}
@@ -45,7 +47,7 @@ status() {
   local value now
   value=$(gh variable get "$var" --repo "$repo" 2>/dev/null || true)
   now=$(date +%s)
-  echo "variable:  ${value:-<unset>} (auto)"
+  echo "variable:  $var = ${value:-<unset, i.e. auto>}"
   read -r st _ reason < <(emci_sched_eval "$value" "$now")
   echo "now:       $st -- $reason"
   echo "runners (labels change within a minute of a toggle):"
@@ -61,6 +63,7 @@ until_iso() { # $1 date string in EMCI_TZ -> ISO 8601 with offset, in the future
   TZ=$(emci_tz) date -d "@$t" --iso-8601=seconds
 }
 
+emci_check_tz
 cmd=${1:-status}; shift || true
 case "$cmd" in
   status) status ;;

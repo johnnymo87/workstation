@@ -128,18 +128,24 @@ fi
 # (bead eternal-machinery-evos1) is a custom label em-ci-off-until-<epoch|never>
 # that cloudbox's em-ci-schedule controller puts on its runners during working
 # hours instead of their work labels; <epoch> is when it next turns them on.
-# A marker more than EM_CI_SCHEDULE_GRACE_S past its epoch means the controller
-# has stopped, and counts as down. So a scheduled-off cloudbox is neither
-# capacity (no em-ci label: the checks above) nor an outage (this one).
+# While on, the controller also sets em-ci-on-until-<epoch|never> (when it next
+# turns them off). A marker of either kind more than EM_CI_SCHEDULE_GRACE_S
+# past its epoch means the controller has stopped -- off and stuck, or on and
+# about to take CI through working hours -- and counts as down. So a
+# scheduled-off cloudbox is neither capacity (no em-ci label: the checks
+# above) nor an outage (this one).
 #
 # Thresholds (bead eternal-machinery-cdufi): EM_CI_OFFLINE_ALERT_MIN maps
 # prefix:minutes ("gamebox-:540 cloudbox-:30"); a prefix not listed uses
 # EM_CI_PRIMARY_OFFLINE_ALERT_H. gamebox's is above its 8 h streaming pause;
 # cloudbox has no pause, so half an hour down is news.
 # shellcheck disable=SC2016  # jq program, not shell
-UP='def up($p; $l; $now; $grace): (.name | startswith($p)) and .status == "online" and
-  ([.labels[].name] | (index($l) != null) or any(.[]; startswith("em-ci-off-until-") and
-    (ltrimstr("em-ci-off-until-") as $u | $u == "never" or ((($u | tonumber?) // 0) + $grace > $now))));'
+UP='def live($now; $grace): ([.labels[].name][] | select(test("^em-ci-(on|off)-until-"))
+      | sub("^em-ci-(on|off)-until-"; "")) as $u | $u == "never" or ((($u | tonumber?) // 0) + $grace > $now);
+  def stale($now; $grace): [.labels[].name | select(test("^em-ci-(on|off)-until-"))] as $m
+      | ($m | length) > 0 and ([live($now; $grace)] | all | not);
+  def up($p; $l; $now; $grace): (.name | startswith($p)) and .status == "online" and (stale($now; $grace) | not) and
+    ([.labels[].name] | (index($l) != null) or any(.[]; startswith("em-ci-off-until-")));'
 alert_min() { # $1 prefix -> minutes
   local kv
   for kv in ${EM_CI_OFFLINE_ALERT_MIN:-}; do
@@ -163,7 +169,7 @@ for p in $EM_CI_PRIMARY_PREFIX; do
     lim=$(alert_min "$p")
     if [ "$alerted" = 0 ] && [ $((now - since)) -ge $((lim * 60)) ]; then
       d=$((now - since)); if [ "$d" -ge 7200 ]; then d="$((d / 3600)) h"; else d="$((d / 60)) min"; fi
-      send "em-ci failover: ${p%-} runners offline for $d, or online without work labels (alert at $lim min; a scheduled off does not count)." &&
+      send "em-ci failover: ${p%-} runners offline for $d, or online without work labels, or their schedule controller has stopped (alert at $lim min; a scheduled off does not count)." &&
         alerted=1
     fi
   fi

@@ -421,6 +421,14 @@ check "thresholds: gamebox alerts at 9 h, in hours" 'grep -q "gamebox runners of
 # Offline with a live marker is still an outage (containers should always run).
 ssetup; sruns online false offline "$(off_until $((1000000 + 10*3600)))"; tick; : >"$S/tg"; EM_CI_NOW=$((1000000 + 31*60)) tick
 check "schedule: offline counts even when scheduled off" 'grep -q "cloudbox runners offline" "$S/tg"'
+# On, with a live on-marker: up; a stale on-marker (controller stopped while on,
+# so cloudbox would take CI through working hours): down -> alert at 30 min.
+ssetup; sruns online false online "[\"em-ci\",\"em-ci-light\",\"em-ci-on-until-$((1000000 + 3600))\"]"; tick; : >"$S/tg"; EM_CI_NOW=$((1000000 + 1800)) tick
+check "schedule: on with a live on-marker is up" '[ ! -s "$S/tg" ] && [ -z "$(cat $STATE_DIRECTORY/offline_since.cloudbox- 2>/dev/null)" ]'
+ssetup; sruns online false online "[\"em-ci\",\"em-ci-light\",\"em-ci-on-until-999000\"]"; tick; : >"$S/tg"; EM_CI_NOW=$((1000000 + 31*60)) tick
+check "schedule: stale on-marker (controller stopped) alerts at 30 min" 'grep -q "cloudbox runners offline for 31 min.*schedule controller has stopped" "$S/tg"'
+ssetup; sruns offline false online "[\"em-ci\",\"em-ci-light\",\"em-ci-on-until-999000\"]"; tick; tick; tick; tick
+check "schedule: a stale on-marker runner is still capacity (no devbox failover)" '[ "$(cat $STATE_DIRECTORY/desired)" = absent ]'
 unset EM_CI_LIGHT_LABEL EM_CI_OFFLINE_ALERT_MIN EM_CI_SCHEDULE_GRACE_S; export EM_CI_PRIMARY_PREFIX=gamebox-
 
 # 19. Without the stub, an alert goes through em-slack.sh's slack_send (fake curl).

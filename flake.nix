@@ -738,8 +738,8 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
-        grep -q '^ALL PASS (122 assertions)' "$TMPDIR/f.txt" || {
-          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (122 assertions)." >&2
+        grep -q '^ALL PASS (125 assertions)' "$TMPDIR/f.txt" || {
+          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (125 assertions)." >&2
           exit 1
         }
         touch $out
@@ -753,8 +753,8 @@
         cd ${self}
         export TZDIR=${devboxPkgs.tzdata}/share/zoneinfo
         bash pkgs/em-ci-schedule/test.sh 2>&1 | tee "$TMPDIR/s.txt"
-        grep -q '^em-ci-schedule tests: 32 passed, 0 failed$' "$TMPDIR/s.txt" || {
-          echo "GATE FAILURE: em-ci-schedule suite did not report 32 passed, 0 failed." >&2
+        grep -q '^em-ci-schedule tests: 39 passed, 0 failed$' "$TMPDIR/s.txt" || {
+          echo "GATE FAILURE: em-ci-schedule suite did not report 39 passed, 0 failed." >&2
           exit 1
         }
         touch $out
