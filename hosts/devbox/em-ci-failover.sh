@@ -177,6 +177,75 @@ for p in $EM_CI_PRIMARY_PREFIX; do
   put "offline_since.$p" "$since"; put "offline_alerted.$p" "$alerted"
 done
 
+# SWITCH POSTS (bead eternal-machinery-stue2): when a scheduled primary
+# (cloudbox) turns its CI off -- its controller yielding to pressure from the
+# rest of the box, or Jonathan's toggle -- and on again, say so in #em-alerts,
+# once per switch, as devbox's own failover switches are. Read from the
+# markers its controller publishes (em-ci-schedule): off if any of its online
+# runners carries a live em-ci-off-until-*, on if one carries a live
+# em-ci-on-until-*, otherwise no say (a host without a controller, or one that
+# is down: the offline alert above covers that; a runner re-registered with
+# its configured labels carries no marker, so it has no say either).
+# A new state must hold EM_CI_SWITCH_TICKS passes (a toggle undone within a
+# minute is not a switch). A pressure off must hold EM_CI_SWITCH_OFF_TICKS
+# passes: the controller's own minimum off is its 15-min cooldown and busy
+# hours can cross a high mark often, so only an off that lasts is news; an
+# off never posted makes the on after it no switch either. A toggle off posts
+# after EM_CI_SWITCH_TICKS.
+# The first pass with no remembered state records it silently.
+# State: switch.<prefix> (on|off),
+# switch_cand.<prefix> ("<state> <passes> <first seen>"), switch_since.<prefix>
+# (when the state last posted was first seen).
+dur() { if [ "$1" -ge 7200 ]; then echo "$(($1 / 3600)) h"; else echo "$(($1 / 60)) min"; fi; }
+switch_why() { # $1: the em-ci-off-why-* suffix -> words
+  case "$1" in
+    cores) echo "CPU use on the rest of the host is high" ;;
+    mem) echo "memory use on the rest of the host is high" ;;
+    cpu-psi) echo "the agents are waiting for CPU" ;;
+    mem-psi) echo "the host is stalling for memory" ;;
+    toggle) echo "turned off by toggle (em-ci-cloudbox)" ;;
+    *) echo "pressure on the rest of the host" ;;
+  esac
+}
+for p in $EM_CI_PRIMARY_PREFIX; do
+  sw=$(jq -r --arg p "$p" --argjson now "$now" --argjson grace "${EM_CI_SCHEDULE_GRACE_S:-900}" \
+    "$UP"'[.runners[] | select((.name | startswith($p)) and .status == "online") | [.labels[].name] as $n
+       | {off: ($n | map(select(startswith("em-ci-off-until-")))), on: ($n | map(select(startswith("em-ci-on-until-")))),
+          why: ($n | map(select(startswith("em-ci-off-why-")) | sub("^em-ci-off-why-"; ""))), live: live($now; $grace)}
+       | select(.live)] as $r
+     | if ($r | any(.off | length > 0)) then
+         "off \([$r[] | .off[] | sub("^em-ci-off-until-"; "")] | sort | last) \([$r[] | .why[]] | first // "-")"
+       elif ($r | any(.on | length > 0)) then "on - -" else "- - -" end' <<<"$runners" 2>/dev/null || echo "- - -")
+  read -r st until why <<<"$sw"
+  [ "$st" != - ] || { put "switch_cand.$p" ""; continue; }
+  cur=$(get "switch.$p" "")
+  if [ -z "$cur" ]; then put "switch.$p" "$st"; put "switch_since.$p" ""; continue; fi
+  if [ "$st" = "$cur" ]; then put "switch_cand.$p" ""; continue; fi
+  read -r cst cn first <<<"$(get "switch_cand.$p" "- 0 0")"
+  if [ "$cst" = "$st" ]; then cn=$((cn + 1)); else cn=1; first=$now; fi
+  need=${EM_CI_SWITCH_TICKS:-2}
+  [ "$st" != off ] || [ "$why" = toggle ] || need=${EM_CI_SWITCH_OFF_TICKS:-$need}
+  if [ "$cn" -lt "$need" ]; then put "switch_cand.$p" "$st $cn $first"; continue; fi
+  # Durations from when each state was first seen, not when it was posted.
+  since=$(get "switch_since.$p" "")
+  if [ "$st" = off ]; then
+    if [ "$until" = never ]; then back="until it is turned back on"
+    elif [[ $until =~ ^[0-9]+$ ]]; then back="back on no earlier than $(date -d "@$until" '+%H:%M %Z')"
+    else back="back on when the pressure eases"; fi
+    lead="is off"; [ "$why" = toggle ] || lead="has been off for $(dur $((now - first)))"
+    prior=""; [ -z "$since" ] || prior=" (on for $(dur $((first - since))) before that)"
+    msg="em-ci: ${p%-} CI $lead$prior: $(switch_why "$why"); $back. Running jobs finish; it takes no new ones. Why, in numbers: journalctl -u em-ci-schedule -n 5 on ${p%-}."
+  else
+    msg="em-ci: ${p%-} CI is back on${since:+ after $(dur $((first - since))) off}."
+  fi
+  # Latch only on a successful send, so a lost post is retried next pass.
+  if send "$msg"; then
+    put "switch.$p" "$st"; put "switch_since.$p" "$first"; put "switch_cand.$p" ""
+  else
+    put "switch_cand.$p" "$st $cn $first"
+  fi
+done
+
 # OVERFLOW MEMORY GATE (eternal-machinery bead 3tv22). Overflow must not starve
 # devbox's own work (the live game stack, the agent pools, test VMs). Each
 # overflow job is budgeted at EM_CI_OVERFLOW_JOB_GB GiB, its container's

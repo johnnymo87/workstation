@@ -61,8 +61,9 @@
 # cloudbox, not based on time". em-ci-schedule.timer (every minute) keeps the
 # runners' labels at em-ci/em-ci-light/em-ci-control while everything on
 # cloudbox outside machine-emci.slice (his sessions, their builds, private-ci,
-# the nix-daemon) leaves room, and at a lone em-ci-off-until-<epoch> marker
-# once it does not, so no new job matches; a job already running finishes.
+# the nix-daemon) leaves room, and at em-ci-off-until-<epoch> + em-ci-off-why-<signal>
+# markers once it does not, so no new job matches; a job already running
+# finishes. devbox's em-ci-failover posts each switch to #em-alerts.
 # Signals, marks and their measurement: `schedule.pressure` (module defaults)
 # and pkgs/em-ci-schedule/lib.sh; the marks' calibration (a 90-min sample of
 # cloudbox in working hours, 12-08) is in the runbook. The containers stay up either way (idle runners

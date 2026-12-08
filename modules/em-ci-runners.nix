@@ -333,7 +333,8 @@ in
         (auto | on | off [until T]; toggle: em-ci-cloudbox, pkgs/em-ci-schedule)
         and, under auto, measures the host. These runners carry their
         configured labels (on) while everything else on the host leaves room,
-        and a lone em-ci-off-until-<epoch|never> marker (off) once any
+        and em-ci-off-until-<epoch|never> + em-ci-off-why-<signal|toggle>
+        markers (off; devbox posts the switch to #em-alerts) once any
         `pressure` signal reaches its high mark, until every signal has been
         under its low mark for `pressure.cooldownSec`.
       '';

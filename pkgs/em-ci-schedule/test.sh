@@ -161,9 +161,11 @@ quiet; STUB_VAR=auto pass_at "2026-12-08 12:29"
 busy; STUB_VAR=auto pass_at "2026-12-08 12:02"
 grep -q "\"em-ci-off-until-$(t '2026-12-08 12:20')\"" "$tmp/log" && grep -q 'mem>=30' "$tmp/out" &&
   ok || bad "others at 46 GiB: off until the cooldown ends, reason logged ($(cat "$tmp/log") $(cat "$tmp/out"))"
-[ "$(cat "$tmp/state/decision")" = "off $(t '2026-12-08 12:02')" ] && ok || bad "off remembered with its last loud pass"
+grep -q "\"em-ci-off-until-$(t '2026-12-08 12:20')\",\"em-ci-off-why-mem\"" "$tmp/log" &&
+  ok || bad "off names the signal that turned it off ($(cat "$tmp/log"))"
+[ "$(cat "$tmp/state/decision")" = "off $(t '2026-12-08 12:02') mem" ] && ok || bad "off remembered with its last loud pass and why ($(cat "$tmp/state/decision"))"
 
-runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-08 12:20')"
+runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-08 12:20'),em-ci-off-why-mem"
 quiet; STUB_VAR=auto pass_at "2026-12-08 12:10"
 [ "$(puts)" = 0 ] && grep -q 'quiet for 8 of 15 min' "$tmp/out" && ok || bad "quiet 8 min: stays off, same marker ($(cat "$tmp/log") $(cat "$tmp/out"))"
 quiet; STUB_VAR=auto pass_at "2026-12-08 12:17"
@@ -175,7 +177,27 @@ grep -q "em-ci-on-until-$(t '2026-12-08 23:59:59')" "$tmp/log" && grep -q 'other
 [ "$(cat "$tmp/state/decision")" = "on 0" ] && ok || bad "a forced pass resets the pressure memory"
 
 quiet; STUB_VAR="off" pass_at "2026-12-12 12:00"
-grep -q 'em-ci-off-until-never' "$tmp/log" && ok || bad "forced off -> marker never ($(cat "$tmp/log"))"
+grep -q '"em-ci-off-until-never","em-ci-off-why-toggle"' "$tmp/log" && ok || bad "forced off -> marker never, why toggle ($(cat "$tmp/log"))"
+
+# why is sticky while off: a different signal crossing later does not relabel.
+rm -f "$tmp/state/"*; echo "off $(t '2026-12-08 12:00') cpu-psi" >"$tmp/state/decision"
+runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-08 12:20'),em-ci-off-why-cpu-psi"
+busy; STUB_VAR=auto pass_at "2026-12-08 12:05"
+[ "$(puts)" = 0 ] && grep -q 'mem>=30' "$tmp/out" &&
+  [ "$(cat "$tmp/state/decision")" = "off $(t '2026-12-08 12:05') cpu-psi" ] &&
+  ok || bad "why sticks while off ($(cat "$tmp/log") $(cat "$tmp/state/decision"))"
+# A decision file from before why existed (two fields) still reads.
+echo "off $(t '2026-12-08 12:00')" >"$tmp/state/decision"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:06"
+grep -q 'em-ci-off-why-pressure' "$tmp/log" && ok || bad "old two-field decision, still off: why pressure ($(cat "$tmp/log") $(cat "$tmp/out"))"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:30"
+grep -q 'em-ci-on-until' "$tmp/log" && [ "$(cat "$tmp/state/decision")" = "on $(t '2026-12-08 12:00')" ] &&
+  ok || bad "back on: no why in the decision ($(cat "$tmp/state/decision"))"
+# A toggle off that lapses into a pressure off: why becomes the signal.
+rm -f "$tmp/state/"*; echo "off 0 toggle" >"$tmp/state/decision"
+runners "cloudbox-em-ci-1:em-ci-off-until-never,em-ci-off-why-toggle"
+busy; STUB_VAR=auto pass_at "2026-12-09 00:01"
+grep -q 'em-ci-off-why-mem' "$tmp/log" && ok || bad "lapsed toggle held off by pressure: why mem ($(cat "$tmp/log"))"
 
 rm -f "$tmp/state/"*; runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control
 busy; STUB_VAR="on" STUB_VAR_CODE=403 pass_at "2026-12-08 12:00"; rc=$?

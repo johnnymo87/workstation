@@ -97,9 +97,11 @@ custom labels:
 
 - on: `em-ci`, `em-ci-light`, `em-ci-control`, plus `em-ci-on-until-<epoch|never>`
   (a lease the controller renews every half hour, or a forced on's end);
-- off: a lone `em-ci-off-until-<epoch|never>`, which no job asks for; the
-  epoch is the earliest it can turn on again, and moves on (5-minute steps)
-  while the pressure lasts.
+- off: `em-ci-off-until-<epoch|never>` and `em-ci-off-why-<signal>`, which no
+  job asks for; the epoch is the earliest it can turn on again, and moves on
+  (5-minute steps) while the pressure lasts. The why is the signal that turned
+  it off (`cores`, `mem`, `cpu-psi`, `mem-psi`) or `toggle`, and stays until it
+  is on again.
 
 The journal line of every pass names the signals and the reason, e.g.
 `auto: cloudbox yields to pressure: pressure: cores>=8 (others 9.1 cores, ...)`.
@@ -138,7 +140,12 @@ controller turns it off again.
 - cloudbox runners down (offline, online without labels, or schedule controller
   stopped) for **30 min**; a scheduled off does not count;
 - gamebox runners down for **9 h** (its runners stop during game streaming);
-- GitHub API or label writes failing for 10 passes.
+- GitHub API or label writes failing for 10 passes;
+- cloudbox CI off for **30 min** under pressure (with the signal that turned
+  it off and the earliest it can come back), or turned off by toggle (within
+  ~2 min); then back on (with how long it was off), once per switch. A
+  shorter pressure off posts nothing, nor does the on after it. devbox reads
+  the switch from cloudbox's markers.
 
 ## Deploying
 
