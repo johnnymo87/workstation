@@ -336,9 +336,10 @@ The count is per-file *because* a single scalar merges clean-but-wrong across co
 
 gamebox, cloudbox and devbox run self-hosted CI runners for
 `johnnymo87/eternal-machinery` (`modules/em-ci-runners.nix`). cloudbox takes
-that CI only outside Jonathan's working hours unless toggled with
+that CI only while the rest of cloudbox leaves room (it yields to load from
+Jonathan's sessions and builds), unless toggled with
 `em-ci-cloudbox on|off|auto` (or the repo variable `CLOUDBOX_CI`). How to
-toggle, the schedule, alerts and deploying: [docs/runbooks/em-ci-runners.md](docs/runbooks/em-ci-runners.md).
+toggle, the pressure marks, alerts and deploying: [docs/runbooks/em-ci-runners.md](docs/runbooks/em-ci-runners.md).
 
 ## Secrets
 

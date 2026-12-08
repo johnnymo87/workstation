@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for the em-ci schedule (eternal-machinery bead evos1): lib.sh's
-# evaluator at fixed instants, and one controller pass against a stubbed API.
+# Tests for the em-ci cloudbox switch (eternal-machinery beads evos1, stue2):
+# lib.sh's variable evaluator, pressure decision and host measurement, and
+# controller passes against a stubbed API and a fake host.
 # Run: bash pkgs/em-ci-schedule/test.sh   (flake check em-ci-schedule-tests
 # pins the count).
 set -uo pipefail
@@ -25,41 +26,77 @@ expect() {
   ok
 }
 
-# 2026-12-07 is a Monday; 12-12 a Saturday.
-expect ""     "2026-12-07 07:59" on  "2026-12-07 08:00" "auto: Monday 07:59 is before work -> on until 08:00"
-expect ""     "2026-12-07 08:00" off "2026-12-07 18:00" "auto: Monday 08:00 -> off until 18:00"
-expect "auto" "2026-12-07 17:59" off "2026-12-07 18:00" "auto: Monday 17:59 -> off"
-expect "auto" "2026-12-07 18:00" on  "2026-12-08 08:00" "auto: Monday 18:00 -> on until Tuesday 08:00"
-expect "auto" "2026-12-11 12:00" off "2026-12-11 18:00" "auto: Friday noon -> off"
-expect "auto" "2026-12-12 12:00" on  "2026-12-14 08:00" "auto: Saturday noon -> on until Monday 08:00"
-expect "auto" "2026-12-13 12:00" on  "2026-12-14 08:00" "auto: Sunday noon -> on until Monday 08:00"
-expect " auto  " "2026-12-07 12:00" off "2026-12-07 18:00" "whitespace around auto"
-expect "on"   "2026-12-07 12:00" on  never              "forced on in working hours, no end"
-expect "off"  "2026-12-12 12:00" off never              "forced off at the weekend, no end"
+# ---- the variable --------------------------------------------------------
+expect ""     "2026-12-07 12:00" auto - "unset -> auto"
+expect "auto" "2026-12-12 03:00" auto - "auto -> auto, any day, any hour"
+expect " auto  " "2026-12-07 12:00" auto - "whitespace around auto"
+expect "on"   "2026-12-07 12:00" on  never              "forced on, no end"
+expect "off"  "2026-12-12 12:00" off never              "forced off, no end"
 expect "on until 2026-12-07T23:59:59-05:00"  "2026-12-07 12:00" on "2026-12-07 23:59:59" "on until tonight, before it"
-expect "on until 2026-12-07T23:59:59-05:00"  "2026-12-08 09:00" off "2026-12-08 18:00" "on until last night lapses -> auto (Tue working)"
+expect "on until 2026-12-07T23:59:59-05:00"  "2026-12-08 09:00" auto - "on until last night lapses -> auto"
 expect "off until 2026-12-14T08:00:00-05:00" "2026-12-12 12:00" off "2026-12-14 08:00" "off for the weekend -> marker Mon 08:00"
-expect "off until 2026-12-14T08:00:00-05:00" "2026-12-14 08:00" off "2026-12-14 18:00" "weekend off lapses into Monday's working hours"
-expect "off until 2026-12-07T20:00:00-05:00" "2026-12-07 21:00" on "2026-12-08 08:00" "off until 20:00 lapsed at 21:00 -> auto on"
-expect "sideways" "2026-12-07 12:00" off "2026-12-07 18:00" "garbage -> auto"
-expect "on until never-ever" "2026-12-12 12:00" on "2026-12-14 08:00" "unparseable until -> auto (weekend on)"
-expect "on whenever" "2026-12-07 12:00" off "2026-12-07 18:00" "on without until keyword -> auto"
+expect "sideways" "2026-12-07 12:00" auto - "garbage -> auto"
+expect "on until never-ever" "2026-12-12 12:00" auto - "unparseable until -> auto"
+expect "on whenever" "2026-12-07 12:00" auto - "on without until keyword -> auto"
 # Relative or zone-less untils never lapse if re-read each pass: refused (auto).
-expect "off until tomorrow" "2026-12-12 12:00" on "2026-12-14 08:00" "relative until refused -> auto"
-expect "off until 2026-12-12T17:00:00" "2026-12-12 12:00" on "2026-12-14 08:00" "zone-less until refused -> auto"
+expect "off until tomorrow" "2026-12-12 12:00" auto - "relative until refused -> auto"
+expect "off until 2026-12-12T17:00:00" "2026-12-12 12:00" auto - "zone-less until refused -> auto"
 expect "off until @1797300000" "2026-12-12 12:00" off "@1797300000" "@epoch until accepted"
 expect "off until 2026-12-12T23:00:00Z" "2026-12-12 12:00" off "2026-12-12 18:00" "Z until accepted (23:00Z = 18:00 EST)"
-# Absolute anchor: the zone really is New York (glibc falls back to UTC silently).
-[ "$(emci_at 1796700000 18:00)" = 1796684400 ] && ok || bad "2026-12-07 18:00 America/New_York is epoch 1796684400"
-# DST: 2026-03-09 is the Monday after US spring-forward; 18:00 EDT.
-expect "auto" "2026-03-09 12:00" off "2026-03-09 18:00" "DST Monday: window end is 18:00 local"
-EMCI_WORK_START=09:30 EMCI_WORK_END=17:00 expect "auto" "2026-12-07 09:00" on "2026-12-07 09:30" "configurable start: 09:00 before 09:30"
-EMCI_WORK_DAYS=1-4 expect "auto" "2026-12-11 12:00" on "2026-12-14 08:00" "configurable days: Friday off-work, on until Monday"
 reason=$(emci_sched_eval "on until 2026-12-07T23:59:59-05:00" "$(t '2026-12-07 12:00')")
-[[ $reason == *"forced on until Mon 2026-12-07 23:59"* ]] && ok || bad "reason names the end in local time: $reason"
+[[ $reason == *"forced on until Mon 2026-12-07 23:59"* ]] && ok || bad "reason names the end in New York time: $reason"
+reason=$(emci_sched_eval "On" 0)
+[[ $reason == *"unrecognised value 'On'"* ]] && ok || bad "an unrecognised value says so: $reason"
+
+# ---- the pressure decision -----------------------------------------------
+N=1796760000   # 2026-12-08 12:00 EST, a multiple of 1800
+# decide <prev> <last> <cores> <mem> <cpsi> <mpsi> -> sets d_state d_marker d_last d_reason
+decide() { read -r d_state d_marker d_last d_reason < <(emci_pressure_decide "$N" "$@"); }
+# dexpect <state> <marker> <last> <reason-substring> <desc>
+dexpect() {
+  [ "$d_state $d_marker $d_last" = "$1 $2 $3" ] && [[ $d_reason == *"$4"* ]] && ok ||
+    bad "$5: got '$d_state $d_marker $d_last $d_reason'"
+}
+decide on 0 2.0 12.0 1.00 0.00;  dexpect on $((N + 1800)) 0 "room (others 2.0 cores" "quiet box: on, lease to the half hour 30 min out"
+decide on 0 2.0 12.0 1.00 0.00;  N=$((N + 60)) decide on 0 2.0 12.0 1.00 0.00; dexpect on $((1796760000 + 3600)) 0 "room" "lease rounds up to the next half hour"
+decide on 0 8.0 12.0 1.00 0.00;  dexpect off $((N + 900)) $N "cores>=8" "others at 8 cores: off, marker = end of cooldown"
+decide on 0 2.0 30.0 1.00 0.00;  dexpect off $((N + 900)) $N "mem>=30" "others at 30 GiB: off"
+decide on 0 2.0 12.0 20.0 0.00;  dexpect off $((N + 900)) $N "cpu_psi>=20" "agents stalled on CPU 20%: off"
+decide on 0 2.0 12.0 1.00 5.00;  dexpect off $((N + 900)) $N "mem_psi>=5" "host memory pressure 5%: off"
+decide on 0 9.5 31.0 1.00 0.00;  dexpect off $((N + 900)) $N "cores>=8 mem>=30" "every high signal is named"
+decide on $((N - 120)) 6.0 12.0 1.00 0.00; dexpect on $((N + 1800)) $((N - 120)) "room" "on, in the band: stays on"
+decide off $((N - 120)) 6.0 12.0 1.00 0.00; dexpect off $((N + 900)) $N "easing" "off, in the band: the cooldown restarts"
+decide off $((N - 600)) 2.0 12.0 1.00 0.00; dexpect off $((N + 300)) $((N - 600)) "quiet for 10 of 15 min" "off, quiet 10 min: still off"
+decide off $((N - 900)) 2.0 12.0 1.00 0.00; dexpect on $((N + 1800)) $((N - 900)) "room" "off, quiet 15 min: on"
+decide off $((N - 610)) 2.0 12.0 1.00 0.00; dexpect off $((N + 300)) $((N - 610)) "quiet" "off marker rounds up to 5 min"
+decide on 0 NA 12.0 1.00 0.00;   dexpect on $((N + 1800)) 0 "room" "first pass (no cores yet), quiet: on"
+decide off $((N - 900)) NA 12.0 1.00 0.00; dexpect off $((N + 900)) $N "easing" "unmeasured while off: holds off"
+EMCI_P_CORES_HI=12 decide on 0 9.0 12.0 1.00 0.00; dexpect on $((N + 1800)) 0 "room" "thresholds come from the environment"
+EMCI_P_COOLDOWN_S=300 decide off $((N - 300)) 2.0 12.0 1.00 0.00; dexpect on $((N + 1800)) $((N - 300)) "room" "cooldown from the environment"
+
+# ---- measuring the host --------------------------------------------------
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fake_host() { # $1 root usage_usec, $2 ci usage_usec, $3 MemAvailable kB, $4 ci anon bytes, $5 agents cpu avg60, $6 mem avg60
+  mkdir -p "$tmp/cg/machine.slice/machine-emci.slice" "$tmp/cg/user.slice" "$tmp/proc/pressure"
+  printf 'usage_usec %s\nuser_usec 1\n' "$1" >"$tmp/cg/cpu.stat"
+  printf 'usage_usec %s\n' "$2" >"$tmp/cg/machine.slice/machine-emci.slice/cpu.stat"
+  printf 'anon %s\nfile 999999999\nshmem 0\n' "$4" >"$tmp/cg/machine.slice/machine-emci.slice/memory.stat"
+  printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n' "$5" >"$tmp/cg/user.slice/cpu.pressure"
+  printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n' "$6" >"$tmp/proc/pressure/memory"
+  printf 'MemTotal:       65011712 kB\nMemFree:  1 kB\nMemAvailable:   %s kB\n' "$3" >"$tmp/proc/meminfo"
+}
+measure() { EMCI_NOW=$1 EMCI_CGROOT="$tmp/cg" EMCI_PROC="$tmp/proc" emci_measure "$tmp/usage"; }
+rm -f "$tmp/usage"
+fake_host 1000000000 400000000 33554432 2147483648 3.50 0.25
+[ "$(measure 1000)" = "NA 28.0 3.50 0.25" ] && ok || bad "first pass: cores NA; 62-32-2 = 28.0 GiB others ($(measure 1000))"
+fake_host 1600000000 640000000 33554432 2147483648 3.50 0.25
+[ "$(measure 1060)" = "6.0 28.0 3.50 0.25" ] && ok || bad "60 s later: (600-240) s of CPU / 60 s = 6.0 cores others ($(measure 1060))"
+fake_host 100 0 33554432 0 3.50 0.25
+[ "$(measure 1120 | cut -d' ' -f1)" = NA ] && ok || bad "a counter reset gives NA, not a negative"
+rm -rf "$tmp/cg/machine.slice" "$tmp/cg/user.slice"
+[ "$(measure 1180)" = "0.0 30.0 NA 0.25" ] && ok || bad "no CI slice, no agents cgroup: CI counts 0, agents' psi NA ($(measure 1180))"
 
 # ---- controller pass against a stub -------------------------------------
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # Absolute shebang: the flake-check sandbox has no /usr/bin/env.
 { echo "#!$(command -v bash)"; cat; } >"$tmp/stub" <<'EOF'
 echo "$*" >>"$STUB_LOG"
@@ -89,43 +126,54 @@ pass_at() { # $1 now string; rest env via caller
   EMCI_NOW=$(t "$1") EMCI_GH_API_STUB="$tmp/stub" STUB_LOG="$tmp/log" STUB_RUNNERS="$tmp/runners.json" \
     EMCI_REPO=o/r EMCI_VARIABLE=CLOUDBOX_CI EMCI_RUNNER_PREFIX=cloudbox-em-ci- \
     EMCI_ON_LABELS="em-ci em-ci-light em-ci-control" \
-    bash -c ". '$here/lib.sh'; . '$here/controller.sh'" >"$tmp/out" 2>&1
+    EMCI_STATE_DIR="$tmp/state" EMCI_CGROOT="$tmp/cg" EMCI_PROC="$tmp/proc" \
+    bash -c "set -euo pipefail; . '$here/lib.sh'; . '$here/controller.sh'" >"$tmp/out" 2>&1
 }
 puts() { grep -c '^PUT' "$tmp/log" || true; }
+quiet() { fake_host 1000000000 0 50331648 0 1.00 0.00; }   # others: 14 GiB, psi low
+busy()  { fake_host 1000000000 0 16777216 0 1.00 0.00; }   # others: 46 GiB
+mkdir -p "$tmp/state"; rm -f "$tmp/state/"*
 
 runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control cloudbox-em-ci-2:em-ci,em-ci-light,em-ci-control gamebox-em-ci-1:em-ci
-STUB_VAR=auto pass_at "2026-12-07 12:00"
-[ "$(puts)" = 2 ] && ok || bad "working hours: both cloudbox runners relabelled ($(cat "$tmp/log"))"
-grep -q "^PUT /repos/o/r/actions/runners/[0-9]*/labels {\"labels\":\[\"em-ci-off-until-$(t '2026-12-07 18:00')\"\]}" "$tmp/log" && ok || bad "off label carries the 18:00 marker ($(cat "$tmp/log"))"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:00"
+[ "$(puts)" = 2 ] && grep -q "\"em-ci\",\"em-ci-control\",\"em-ci-light\",\"em-ci-on-until-$(t '2026-12-08 12:30')\"" "$tmp/log" &&
+  ok || bad "auto, quiet box at noon on a weekday: on, sorted labels + lease ($(cat "$tmp/log") $(cat "$tmp/out"))"
 ! grep -q 'gamebox' "$tmp/log" && ok || bad "gamebox untouched"
+[ "$(cat "$tmp/state/decision")" = "on 0" ] && ok || bad "decision remembered ($(cat "$tmp/state/decision"))"
 
-runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-07 18:00')" cloudbox-em-ci-2:em-ci-control,em-ci-light,em-ci
-STUB_VAR=auto pass_at "2026-12-07 12:00"
-[ "$(puts)" = 1 ] && ok || bad "only the drifted runner is written ($(cat "$tmp/log"))"
+runners "cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control,em-ci-on-until-$(t '2026-12-08 12:30')"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:01"
+[ "$(puts)" = 1 ] && ok || bad "past the half hour the lease moves on once ($(cat "$tmp/log"))"
+runners "cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control,em-ci-on-until-$(t '2026-12-08 13:00')"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:29"
+[ "$(puts)" = 0 ] && ok || bad "and is not rewritten every minute ($(cat "$tmp/log"))"
 
-runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-07 18:00')" "cloudbox-em-ci-2:em-ci-control,em-ci-light,em-ci,em-ci-on-until-$(t '2026-12-08 08:00')"
-STUB_VAR=auto pass_at "2026-12-07 19:00"
-[ "$(puts)" = 1 ] && ok || bad "evening: the off runner is turned on, the on one left ($(cat "$tmp/log"))"
-grep -q "\"em-ci\",\"em-ci-control\",\"em-ci-light\",\"em-ci-on-until-$(t '2026-12-08 08:00')\"" "$tmp/log" && ok || bad "on labels written sorted, with the next-off marker ($(cat "$tmp/log"))"
+busy; STUB_VAR=auto pass_at "2026-12-08 12:02"
+grep -q "\"em-ci-off-until-$(t '2026-12-08 12:20')\"" "$tmp/log" && grep -q 'mem>=30' "$tmp/out" &&
+  ok || bad "others at 46 GiB: off until the cooldown ends, reason logged ($(cat "$tmp/log") $(cat "$tmp/out"))"
+[ "$(cat "$tmp/state/decision")" = "off $(t '2026-12-08 12:02')" ] && ok || bad "off remembered with its last loud pass"
 
-runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control
-unset STUB_VAR
-pass_at "2026-12-07 12:00"
-[ "$(puts)" = 1 ] && grep -q 'em-ci-off-until' "$tmp/log" && ok || bad "unreadable variable -> auto (off in working hours) ($(cat "$tmp/out"))"
+runners "cloudbox-em-ci-1:em-ci-off-until-$(t '2026-12-08 12:20')"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:10"
+[ "$(puts)" = 0 ] && grep -q 'quiet for 8 of 15 min' "$tmp/out" && ok || bad "quiet 8 min: stays off, same marker ($(cat "$tmp/log") $(cat "$tmp/out"))"
+quiet; STUB_VAR=auto pass_at "2026-12-08 12:17"
+grep -q "em-ci-on-until-$(t '2026-12-08 13:00')" "$tmp/log" && ok || bad "quiet 15 min: on again ($(cat "$tmp/log") $(cat "$tmp/out"))"
 
-runners "cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control,em-ci-on-until-$(t '2026-12-07 23:59:59')"
-STUB_VAR="on until 2026-12-07T23:59:59-05:00" pass_at "2026-12-07 12:00"
-[ "$(puts)" = 0 ] && ok || bad "forced on in working hours leaves on labels ($(cat "$tmp/log"))"
+busy; STUB_VAR="on until 2026-12-08T23:59:59-05:00" pass_at "2026-12-08 12:30"
+grep -q "em-ci-on-until-$(t '2026-12-08 23:59:59')" "$tmp/log" && grep -q 'others' "$tmp/out" &&
+  ok || bad "forced on holds through pressure, the reason still shows the box ($(cat "$tmp/log") $(cat "$tmp/out"))"
+[ "$(cat "$tmp/state/decision")" = "on 0" ] && ok || bad "a forced pass resets the pressure memory"
 
-STUB_VAR="off" pass_at "2026-12-12 12:00"
+quiet; STUB_VAR="off" pass_at "2026-12-12 12:00"
 grep -q 'em-ci-off-until-never' "$tmp/log" && ok || bad "forced off -> marker never ($(cat "$tmp/log"))"
 
-STUB_VAR=auto STUB_PUT_FAIL=1 pass_at "2026-12-07 12:00"; rc=$?
+rm -f "$tmp/state/"*; runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control
+busy; STUB_VAR="on" STUB_VAR_CODE=403 pass_at "2026-12-08 12:00"; rc=$?
+[ "$rc" != 0 ] && grep -q 'em-ci-off-until' "$tmp/log" && grep -q 'HTTP 403' "$tmp/out" &&
+  ok || bad "unreadable variable (403): auto applied (off, busy), logged, exit non-zero ($(cat "$tmp/out"))"
+quiet; STUB_VAR=auto STUB_PUT_FAIL=1 pass_at "2026-12-08 13:00"; rc=$?
 [ "$rc" != 0 ] && ok || bad "failed PUT exits non-zero"
-runners cloudbox-em-ci-1:em-ci,em-ci-light,em-ci-control
-STUB_VAR="on" STUB_VAR_CODE=403 pass_at "2026-12-07 12:00"; rc=$?
-[ "$rc" != 0 ] && grep -q 'em-ci-off-until' "$tmp/log" && grep -q 'HTTP 403' "$tmp/out" && ok || bad "unreadable variable (403): auto applied, logged, exit non-zero ($(cat "$tmp/out"))"
-unset STUB_VAR; pass_at "2026-12-07 12:00"; rc=$?
+rm -f "$tmp/state/"*; unset STUB_VAR; quiet; pass_at "2026-12-08 12:00"; rc=$?
 [ "$rc" = 0 ] && ok || bad "unset variable (404) is not a failure ($(cat "$tmp/out"))"
 
 echo "em-ci-schedule tests: $pass passed, $fail failed"

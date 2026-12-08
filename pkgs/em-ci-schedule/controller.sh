@@ -1,24 +1,24 @@
 # shellcheck shell=bash
-# em-ci schedule controller: one pass (eternal-machinery bead evos1). Runs on the
-# host whose runners are scheduled (cloudbox), every minute, from
+# em-ci cloudbox controller: one pass (eternal-machinery beads evos1, stue2).
+# Runs on the host whose runners are switched (cloudbox), every minute, from
 # modules/em-ci-runners.nix (`schedule`). lib.sh is prepended by the package;
 # writeShellApplication adds set -euo pipefail.
 #
-# Reads the repo variable EMCI_VARIABLE (CLOUDBOX_CI), evaluates it with
-# emci_sched_eval, and sets the custom labels of every runner named
-# EMCI_RUNNER_PREFIX* (cloudbox-em-ci-) to
-#   on:  EMCI_ON_LABELS                  (em-ci em-ci-light em-ci-control)
+# Reads the repo variable EMCI_VARIABLE (CLOUDBOX_CI). Forced on/off applies
+# as it says; auto (the default) measures this host (emci_measure) and lets
+# emci_pressure_decide choose. Then sets the custom labels of every runner
+# named EMCI_RUNNER_PREFIX* (cloudbox-em-ci-) to
+#   on:  EMCI_ON_LABELS + em-ci-on-until-<lease|never>
 #   off: em-ci-off-until-<marker>        (no job asks for it)
 # with one PUT per runner whose labels differ. Taking a label away never
 # touches a running job: the runner finishes it and then matches nothing.
 # A container restart re-registers its runner with the configured (on) labels;
-# the next pass, within a minute, puts the schedule back.
+# the next pass, within a minute, puts the decision back.
 #
-# On (work labels) also carries em-ci-on-until-<epoch|never>: when this on
-# next turns off at the earliest. devbox's failover alerts when a marker of
-# either kind is well past its epoch, i.e. this controller has stopped.
-# An unreadable variable (not 404) applies auto -- the working-hours default --
-# rather than freezing the last override, and fails the unit.
+# State (STATE_DIRECTORY, or EMCI_STATE_DIR): `usage` (the CPU counters of
+# the last pass) and `decision` ("<on|off> <last_loud>", the pressure memory).
+# An unreadable variable (not 404) applies auto rather than freezing the last
+# override, and fails the unit.
 
 cred() { cat "${CREDENTIALS_DIRECTORY:?}/$1"; }
 now=${EMCI_NOW:-$(date +%s)}
@@ -60,6 +60,23 @@ elif [ -n "${var:-}" ]; then
   value=$(jq -r '.value // ""' <<<"$var")
 fi
 read -r state marker reason < <(emci_sched_eval "$value" "$now")
+
+sd=${EMCI_STATE_DIR:-${STATE_DIRECTORY:?}}
+prev=on; last=0
+read -r prev last 2>/dev/null <"$sd/decision" || true
+read -r cores mem cpsi mpsi < <(emci_measure "$sd/usage") || true
+cores=${cores:-NA}; mem=${mem:-NA}; cpsi=${cpsi:-NA}; mpsi=${mpsi:-NA}
+if [ "$state" = auto ]; then
+  read -r state marker last preason < <(emci_pressure_decide "$now" "$prev" "${last:-0}" "$cores" "$mem" "$cpsi" "$mpsi")
+  reason="$reason: $preason"
+else
+  # Forced: the pressure memory restarts from now, so auto after a forced on
+  # does not inherit an old high, and after a forced off waits a cooldown
+  # only if the box is busy then.
+  last=0
+  reason="$reason (others ${cores} cores, ${mem} GiB; agents cpu psi ${cpsi}%, host mem psi ${mpsi}%)"
+fi
+echo "$state $last" >"$sd/decision"
 
 if [ "$state" = on ]; then
   want=$(jq -cn --arg l "$EMCI_ON_LABELS em-ci-on-until-$marker" '$l | split(" ") | map(select(. != "")) | sort')

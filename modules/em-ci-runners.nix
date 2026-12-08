@@ -328,20 +328,35 @@ in
     schedule = mkOption {
       default = null;
       description = ''
-        Working-hours schedule (eternal-machinery bead evos1; cloudbox): every
-        minute, em-ci-schedule.service reads the repo variable `variable` and
-        sets these runners' labels to their configured set (on) or to a lone
-        em-ci-off-until-<epoch|never> marker (off). Off during `workDays`
-        `start`-`end` in `timeZone`, on otherwise, unless the variable says
-        on/off [until T]. Toggle: em-ci-cloudbox (pkgs/em-ci-schedule).
+        Pressure switch (eternal-machinery beads evos1, stue2; cloudbox): every
+        minute, em-ci-schedule.service reads the repo variable `variable`
+        (auto | on | off [until T]; toggle: em-ci-cloudbox, pkgs/em-ci-schedule)
+        and, under auto, measures the host. These runners carry their
+        configured labels (on) while everything else on the host leaves room,
+        and a lone em-ci-off-until-<epoch|never> marker (off) once any
+        `pressure` signal reaches its high mark, until every signal has been
+        under its low mark for `pressure.cooldownSec`.
       '';
       type = types.nullOr (types.submodule {
         options = {
           variable = mkOption { type = types.str; default = "CLOUDBOX_CI"; description = "Repo variable holding auto | on | off [until <time>]."; };
-          timeZone = mkOption { type = types.str; default = "America/New_York"; description = "Time zone of the working hours."; };
-          workDays = mkOption { type = types.strMatching "[1-7]-[1-7]"; default = "1-5"; description = "ISO weekdays (Mon=1) range of working days."; };
-          start = mkOption { type = types.strMatching "[0-2][0-9]:[0-5][0-9]"; default = "08:00"; description = "Working hours start (runners off from here)."; };
-          end = mkOption { type = types.strMatching "[0-2][0-9]:[0-5][0-9]"; default = "18:00"; description = "Working hours end (runners on from here)."; };
+          timeZone = mkOption { type = types.str; default = "America/New_York"; description = "Time zone the controller's log and the CLI show times in."; };
+          ciCgroup = mkOption { type = types.str; default = "machine.slice/machine-emci.slice"; description = "These runners' cgroup (relative to /sys/fs/cgroup): what is NOT counted as pressure."; };
+          agentsCgroup = mkOption { type = types.str; default = "user.slice"; description = "The cgroup whose CPU pressure (stall) is a signal: Jonathan's sessions."; };
+          pressure = mkOption {
+            default = { };
+            description = "High/low marks. `cores`/`memGiB`: everything outside ciCgroup; `cpuPsi`: agentsCgroup's cpu.pressure some avg60 (%); `memPsi`: the host's memory pressure some avg60 (%).";
+            type = types.submodule {
+              options = lib.mapAttrs (n: d: mkOption { type = types.numbers.nonnegative; default = d; description = "pressure mark ${n}"; }) {
+                coresHigh = 8; coresLow = 5;
+                memGiBHigh = 30; memGiBLow = 26;
+                cpuPsiHigh = 20; cpuPsiLow = 10;
+                memPsiHigh = 5; memPsiLow = 1;
+              } // {
+                cooldownSec = mkOption { type = types.ints.positive; default = 900; description = "How long every signal must stay under its low mark before CI is taken again."; };
+              };
+            };
+          };
         };
       });
     };
@@ -577,25 +592,31 @@ in
       };
 
       em-ci-schedule = mkIf (cfg.schedule != null) {
-        description = "em-ci: runner labels follow the working-hours schedule (${cfg.schedule.variable})";
+        description = "em-ci: runner labels yield to host pressure (${cfg.schedule.variable})";
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
-        environment = {
+        environment = let p = cfg.schedule.pressure; in {
           EMCI_REPO = "johnnymo87/eternal-machinery";
           EMCI_VARIABLE = cfg.schedule.variable;
           EMCI_RUNNER_PREFIX = "${cfg.namePrefix}-em-ci-";
           # Every scheduled runner gets the same on-set; the module asserts they share one.
           EMCI_ON_LABELS = lib.concatStringsSep " " (lib.head (lib.unique (map (r: r.extraLabels) (lib.attrValues cfg.runners))));
           EMCI_TZ = cfg.schedule.timeZone;
-          EMCI_WORK_DAYS = cfg.schedule.workDays;
-          EMCI_WORK_START = cfg.schedule.start;
-          EMCI_WORK_END = cfg.schedule.end;
+          EMCI_CI_CGROUP = cfg.schedule.ciCgroup;
+          EMCI_AGENTS_CGROUP = cfg.schedule.agentsCgroup;
+          EMCI_P_CORES_HI = toString p.coresHigh;   EMCI_P_CORES_LO = toString p.coresLow;
+          EMCI_P_MEM_HI = toString p.memGiBHigh;    EMCI_P_MEM_LO = toString p.memGiBLow;
+          EMCI_P_CPU_PSI_HI = toString p.cpuPsiHigh; EMCI_P_CPU_PSI_LO = toString p.cpuPsiLow;
+          EMCI_P_MEM_PSI_HI = toString p.memPsiHigh; EMCI_P_MEM_PSI_LO = toString p.memPsiLow;
+          EMCI_P_COOLDOWN_S = toString p.cooldownSec;
         };
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe (pkgs.callPackage ../pkgs/em-ci-schedule { }).controller;
           TimeoutStartSec = "5min";
           DynamicUser = true;
+          # usage (last pass's CPU counters) and decision (the pressure memory).
+          StateDirectory = "em-ci-schedule";
           # The registration PAT (root 0400); it can edit runner labels and read variables.
           LoadCredential = [ "gh_token:${config.sops.secrets.${cfg.patSecret}.path}" ];
           ProtectSystem = "strict";
