@@ -261,6 +261,9 @@ def setup_standard_runner() -> FakeRunner:
             if "SELECT max(id)" in " ".join(argv):
                 return RunResult(0, "100\n")
             if ".backup" in " ".join(argv):
+                for a in argv:
+                    if a.startswith(".backup "):
+                        runner.files[a.split(" ", 1)[1]] = "sqlite-backup"
                 return RunResult(0, "")
 
         if cmd == "journalctl":
@@ -335,6 +338,10 @@ def setup_standard_runner() -> FakeRunner:
             return RunResult(0, "")
 
         if cmd == "rm":
+            for target in argv[1:]:
+                if not target.startswith("-"):
+                    runner.files.pop(target, None)
+                    runner.links.pop(target, None)
             return RunResult(0, "")
 
         raise AssertionError(f"Unhandled command in std_handler: {argv!r}")
@@ -1747,6 +1754,195 @@ class RealRunnerHoldDevLockTest(unittest.TestCase):
             self._hold(69, "flock: failed to execute sh: No such file or directory")
         self.assertNotIsInstance(cm.exception, BlockingIOError)
         self.assertIn("rc=69", str(cm.exception))
+
+
+class RetentionTest(unittest.TestCase):
+    def _seed_pr(self, runner: FakeRunner, pr: int, kinds=("candidate", "toplevel", "hm")):
+        for kind in kinds:
+            runner.links[f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}"] = f"/nix/store/{kind}-{pr}"
+
+    def test_prune_gcroots_keeps_protected_and_last_n(self):
+        runner = setup_standard_runner()
+        for pr in (908, 931, 954, 1082, 1098, 1122):
+            self._seed_pr(runner, pr)
+        runner.files[f"{goose_cutover.GCROOTS_DIR}/README"] = "ignore me"
+        runner.files[goose_cutover.DEPLOYED_PATH] = json.dumps({"pr": 1098})
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({"phase": "prepared", "pr": 1122})
+
+        removed = goose_cutover.prune_gcroots(runner)
+        self.assertEqual(len(removed), 12)
+        for pr in (908, 931, 954, 1082):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertNotIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+        for pr in (1098, 1122):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+        self.assertIn(f"{goose_cutover.GCROOTS_DIR}/README", runner.files)
+
+    def test_prune_gcroots_prefers_complete_triplets_over_stray_candidate(self):
+        runner = setup_standard_runner()
+        self._seed_pr(runner, 1098)
+        self._seed_pr(runner, 1122)
+        self._seed_pr(runner, 1125, kinds=("candidate",))
+        runner.files[goose_cutover.DEPLOYED_PATH] = json.dumps({"pr": 1122})
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({"phase": "deployed", "pr": 1122})
+
+        removed = goose_cutover.prune_gcroots(runner)
+        self.assertEqual(removed, ["candidate-1125"])
+        for kind in ("candidate", "toplevel", "hm"):
+            self.assertIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-1098", runner.links)
+            self.assertIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-1122", runner.links)
+
+    def test_prune_gcroots_is_best_effort_on_rm_failure(self):
+        runner = setup_standard_runner()
+        for pr in (900, 901, 902):
+            self._seed_pr(runner, pr)
+        runner.files[goose_cutover.DEPLOYED_PATH] = json.dumps({"pr": 902})
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[0] == "rm",
+            lambda a, u, e, c: RunResult(1, "", "permission denied"),
+        ))
+        removed = goose_cutover.prune_gcroots(runner)
+        self.assertEqual(removed, [])
+
+    def test_prune_backups_numeric_sort_and_protects_current(self):
+        runner = setup_standard_runner()
+        # 9-digit vs 10-digit timestamp would sort wrong lexicographically; numeric sort fixes it.
+        for name in (
+            "sessions-900000000-pr100.db",
+            "sessions-1700000100-pr101.db",
+            "sessions-1700000200-pr102.db",
+            "sessions-1700000300-pr103.db",
+            "sessions-pre-fix.db",
+        ):
+            runner.files[f"{goose_cutover.BACKUPS_DIR}/{name}"] = "db"
+
+        # Protect pr100 even though its timestamp is oldest (simulates clock skew on new backup).
+        removed = goose_cutover.prune_backups(
+            runner,
+            keep=2,
+            protected_files={"sessions-900000000-pr100.db"},
+        )
+        self.assertEqual(
+            removed,
+            ["sessions-1700000100-pr101.db", "sessions-1700000200-pr102.db"],
+        )
+        self.assertIn(f"{goose_cutover.BACKUPS_DIR}/sessions-900000000-pr100.db", runner.files)
+        self.assertIn(f"{goose_cutover.BACKUPS_DIR}/sessions-1700000300-pr103.db", runner.files)
+        # Hand-made backup outside the managed naming pattern is never deleted.
+        self.assertIn(f"{goose_cutover.BACKUPS_DIR}/sessions-pre-fix.db", runner.files)
+
+    def test_prune_backups_retries_keep_earliest_pre_cutover_snapshot(self):
+        runner = setup_standard_runner()
+        # Simulate PR 1122 after an environmental rollback + two retries:
+        # pr1098 (prior deploy), pr1122 attempt 1 (clean pre-cutover), attempt 2, attempt 3 (just taken).
+        for name in (
+            "sessions-1700000000-pr1098.db",
+            "sessions-1700001000-pr1122.db",
+            "sessions-1700002000-pr1122.db",
+            "sessions-1700003000-pr1122.db",
+        ):
+            runner.files[f"{goose_cutover.BACKUPS_DIR}/{name}"] = "db"
+
+        removed = goose_cutover.prune_backups(
+            runner,
+            keep=2,
+            protected_files={"sessions-1700003000-pr1122.db"},
+            current_pr=1122,
+        )
+        self.assertEqual(
+            removed,
+            ["sessions-1700000000-pr1098.db", "sessions-1700002000-pr1122.db"],
+        )
+        # Earliest pre-candidate snapshot and just-taken snapshot survive.
+        self.assertIn(f"{goose_cutover.BACKUPS_DIR}/sessions-1700001000-pr1122.db", runner.files)
+        self.assertIn(f"{goose_cutover.BACKUPS_DIR}/sessions-1700003000-pr1122.db", runner.files)
+
+    def test_prune_gcroots_survives_malformed_deployed_json(self):
+        runner = setup_standard_runner()
+        for pr in (900, 901, 902):
+            self._seed_pr(runner, pr)
+        # Valid JSON but not a dict: must never raise (e.g. at D9 inside rollback try block).
+        runner.files[goose_cutover.DEPLOYED_PATH] = "[]"
+        runner.files[goose_cutover.STATE_PATH] = "null"
+
+        removed = goose_cutover.prune_gcroots(runner, extra_keep_prs=[902])
+        self.assertEqual(removed, ["candidate-900", "hm-900", "toplevel-900"])
+
+    def test_prepare_prunes_old_gcroots_and_keeps_prepared_plus_deployed(self):
+        runner = setup_standard_runner()
+        # Include a rolled-back higher-numbered PR (950) to prove deployed.json protection beats recency.
+        for pr in (870, 880, 890, 950):
+            self._seed_pr(runner, pr)
+        runner.files[goose_cutover.DEPLOYED_PATH] = json.dumps({"pr": 890})
+
+        rc = goose_cutover.main(["--run", "prepare-902"], runner=runner)
+        self.assertEqual(rc, 0)
+        for pr in (870, 880, 950):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertNotIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+        for pr in (890, 902):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+
+    def test_deploy_prunes_old_gcroots_and_backups(self):
+        runner = setup_standard_runner()
+        # Include a rolled-back higher-numbered PR (950) to prove prev_deployed_pr protection beats recency.
+        for pr in (870, 880, 890, 902, 950):
+            self._seed_pr(runner, pr)
+        runner.files[goose_cutover.DEPLOYED_PATH] = json.dumps({"pr": 890})
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand-goose-1.54.0-patched.19",
+            "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand-goose-1.54.0-patched.19"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+        for name in (
+            "sessions-1699000100-pr870.db",
+            "sessions-1699000200-pr880.db",
+            "sessions-1699000300-pr890.db",
+        ):
+            runner.files[f"{goose_cutover.BACKUPS_DIR}/{name}"] = "db"
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, "ExecStart={ path=/nix/store/cand-goose-1.54.0-patched.19/bin/goose ; argv_0=goose }\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl" and "show" in a, sys_handler))
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 0)
+
+        # Gcroots: keep current deployed (902) + previous deployed (890); prune 870, 880, and higher-numbered 950.
+        for pr in (870, 880, 950):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertNotIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+        for pr in (890, 902):
+            for kind in ("candidate", "toplevel", "hm"):
+                self.assertIn(f"{goose_cutover.GCROOTS_DIR}/{kind}-{pr}", runner.links)
+
+        # Backups: keep newest 2 (new PR 902 snapshot + pr890); prune pr870 & pr880.
+        remaining_backups = sorted(runner.listdir(goose_cutover.BACKUPS_DIR))
+        self.assertEqual(len(remaining_backups), 2)
+        self.assertIn("sessions-1699000300-pr890.db", remaining_backups)
+        self.assertTrue(any(f.endswith("-pr902.db") for f in remaining_backups))
+
 
 if __name__ == "__main__":
     unittest.main()

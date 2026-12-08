@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 
 STATE_PATH = "/var/lib/goose-cutover/state.json"
+DEPLOYED_PATH = "/var/lib/goose-cutover/deployed.json"
 RUN_LOCK_PATH = "/var/lib/goose-cutover/run.lock"
 
 # The environment dev's commands run with, PATH in goose-serve's order. The
@@ -36,6 +37,14 @@ DEFAULT_HOST_REPORTS_DIR = "/var/lib/goose-cutover/host-reports"
 DEFAULT_CUTOVER_HOSTS = "devbox,mac"
 BACKUPS_DIR = "/var/lib/goose-cutover/backups"
 GCROOTS_DIR = "/var/lib/goose-cutover/gcroots"
+# Retention: keep current + 1 prior PR's gcroots (deployed/in-flight PRs are
+# always protected; /var/lib/goose/{current,previous,recovery} also have their
+# own direct Nix GC roots in /nix/var/nix/gcroots/goose-*). Keep newest 2
+# sessions.db backups (~1.4 GiB each) instead of 5.
+GCROOTS_KEEP_PRS = 2
+BACKUPS_KEEP = 2
+GCROOT_ENTRY_RE = re.compile(r"^(candidate|toplevel|hm)-(\d+)$")
+BACKUP_ENTRY_RE = re.compile(r"^sessions-(\d+)-pr(\d+)\.db$")
 WORKSTATION_PATH = "/home/dev/projects/workstation"
 WORKSTATION_REPO = "johnnymo87/workstation"
 
@@ -529,6 +538,160 @@ def check_quiet(runner: Runner, script_start_time: Optional[float] = None) -> tu
     return True, "quiet"
 
 
+def _read_pr_from_json(runner: Runner, path: str) -> Optional[int]:
+    if not runner.exists(path):
+        return None
+    try:
+        data = json.loads(runner.read_file(path))
+        if not isinstance(data, dict):
+            return None
+        pr = data.get("pr")
+        if pr is not None and not isinstance(pr, bool):
+            return int(pr)
+    except Exception:
+        pass
+    return None
+
+
+def prune_gcroots(
+    runner: Runner,
+    keep_prs: int = GCROOTS_KEEP_PRS,
+    extra_keep_prs: Optional[list[Optional[int]]] = None,
+) -> list[str]:
+    """Prune old PR symlinks in GCROOTS_DIR, keeping protected PRs plus up to keep_prs total.
+
+    Protected PRs (state.json, deployed.json, and extra_keep_prs) are never removed.
+    Remaining slots up to keep_prs prefer complete triplets (candidate+toplevel+hm)
+    over partial dry-run/failed-probe leftovers, breaking ties by newest PR number.
+    Best-effort: never raises.
+    """
+    try:
+        entries = runner.listdir(GCROOTS_DIR)
+
+        by_pr: dict[int, list[str]] = {}
+        kinds_by_pr: dict[int, set[str]] = {}
+        for entry in entries:
+            m = GCROOT_ENTRY_RE.match(entry)
+            if not m:
+                continue
+            kind, pr_str = m.group(1), m.group(2)
+            pr_num = int(pr_str)
+            by_pr.setdefault(pr_num, []).append(entry)
+            kinds_by_pr.setdefault(pr_num, set()).add(kind)
+
+        if not by_pr:
+            return []
+
+        protected_prs: set[int] = set()
+        for p in (
+            _read_pr_from_json(runner, STATE_PATH),
+            _read_pr_from_json(runner, DEPLOYED_PATH),
+            *(extra_keep_prs or []),
+        ):
+            if p is not None and not isinstance(p, bool):
+                try:
+                    protected_prs.add(int(p))
+                except (ValueError, TypeError):
+                    pass
+
+        keep_set: set[int] = set(protected_prs)
+        remaining_slots = max(0, keep_prs - len(keep_set))
+        if remaining_slots > 0:
+            candidates = [p for p in by_pr if p not in keep_set]
+            candidates.sort(
+                key=lambda p: ({"candidate", "toplevel", "hm"}.issubset(kinds_by_pr[p]), p),
+                reverse=True,
+            )
+            keep_set.update(candidates[:remaining_slots])
+
+        to_remove: list[str] = []
+        for pr_num in sorted(by_pr):
+            if pr_num not in keep_set:
+                to_remove.extend(sorted(by_pr[pr_num]))
+
+        removed: list[str] = []
+        for entry in to_remove:
+            path = f"{GCROOTS_DIR}/{entry}"
+            try:
+                res = runner.run(["rm", "-f", path], check=False)
+                if res.rc == 0:
+                    removed.append(entry)
+                else:
+                    log("prune", f"failed to remove gcroot {path} (exit {res.rc})")
+            except Exception as e:
+                log("prune", f"failed to remove gcroot {path}: {e}")
+
+        if removed:
+            kept_present = sorted(keep_set & set(by_pr))
+            log("prune", f"removed {len(removed)} old gcroot(s): {', '.join(removed)} (kept PRs: {kept_present})")
+        return removed
+    except Exception as e:
+        log("prune", f"gcroot pruning failed unexpectedly: {e}")
+        return []
+
+
+def prune_backups(
+    runner: Runner,
+    keep: int = BACKUPS_KEEP,
+    protected_files: Optional[set[str]] = None,
+    current_pr: Optional[int] = None,
+) -> list[str]:
+    """Prune old sessions.db backups in BACKUPS_DIR, keeping the newest `keep` managed files.
+
+    Only filenames matching `sessions-<ts>-pr<N>.db` are managed (hand-made backups
+    are never touched). Any filename in protected_files (e.g. the backup just taken
+    in D4) and, when current_pr is set, the earliest backup for current_pr (the clean
+    pre-cutover snapshot before the candidate goose first opened sessions.db) are
+    never removed. Best-effort: never raises.
+    """
+    try:
+        existing = runner.listdir(BACKUPS_DIR)
+
+        parsed: list[tuple[int, int, str]] = []
+        for f in existing:
+            m = BACKUP_ENTRY_RE.match(f)
+            if m:
+                parsed.append((int(m.group(1)), int(m.group(2)), f))
+        if not parsed:
+            return []
+
+        parsed.sort(key=lambda item: (item[0], item[2]))
+        db_backups = [item[2] for item in parsed]
+
+        protected = set(protected_files or set()) & set(db_backups)
+        if current_pr is not None and not isinstance(current_pr, bool):
+            for _ts, pr_num, fname in parsed:
+                if pr_num == int(current_pr):
+                    protected.add(fname)
+                    break
+
+        keep_set = set(protected)
+        remaining_slots = max(0, keep - len(keep_set))
+        if remaining_slots > 0:
+            unprotected = [f for f in db_backups if f not in keep_set]
+            keep_set.update(unprotected[-remaining_slots:])
+
+        to_remove = [f for f in db_backups if f not in keep_set]
+        removed: list[str] = []
+        for old_b in to_remove:
+            path = f"{BACKUPS_DIR}/{old_b}"
+            try:
+                res = runner.run(["rm", "-f", path], check=False)
+                if res.rc == 0:
+                    removed.append(old_b)
+                else:
+                    log("prune", f"failed to remove backup {path} (exit {res.rc})")
+            except Exception as e:
+                log("prune", f"failed to remove backup {path}: {e}")
+
+        if removed:
+            log("prune", f"removed {len(removed)} old backup(s): {', '.join(removed)}")
+        return removed
+    except Exception as e:
+        log("prune", f"backup pruning failed unexpectedly: {e}")
+        return []
+
+
 def run_prepare(
     runner: Runner,
     pr: int,
@@ -748,6 +911,8 @@ def run_prepare(
             "step": "prepared",
         }
         runner.write_file(STATE_PATH, json.dumps(state_data))
+        if not dry_run:
+            prune_gcroots(runner, extra_keep_prs=[pr])
         notify(runner, "info", f"goose-cutover: PR #{pr} resumed and prepared; deploy pending", instance=f"prepare-{pr}", event="prepared")
         return 0
 
@@ -915,6 +1080,7 @@ def run_prepare(
         "step": "prepared",
     }
     runner.write_file(STATE_PATH, json.dumps(state_data))
+    prune_gcroots(runner, extra_keep_prs=[pr])
     notify(runner, "info", f"goose-cutover: PR #{pr} merged and prepared; deploy pending", instance=f"prepare-{pr}", event="prepared")
     return 0
 
@@ -1112,15 +1278,8 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                     notify(runner, "warning", "goose-cutover: sessions.db backup failed; deploy remains prepared", instance="deploy-1", event="backup-failed")
                                     return 0
 
-                                # Keep newest 5
-                                existing = runner.listdir(BACKUPS_DIR)
-                                db_backups = sorted([f for f in existing if f.startswith("sessions-") and f.endswith(".db")])
-                                if len(db_backups) > 5:
-                                    for old_b in db_backups[:-5]:
-                                        try:
-                                            runner.run(["rm", "-f", f"{BACKUPS_DIR}/{old_b}"], check=False)
-                                        except Exception:
-                                            pass
+                                # Keep newest BACKUPS_KEEP (plus earliest snapshot for this PR on retries)
+                                prune_backups(runner, protected_files={os.path.basename(backup_file)}, current_pr=pr_num)
 
                                 old_sys = runner.run(["readlink", "-f", "/nix/var/nix/profiles/system"], check=True).stdout.strip()
                                 state["old_system"] = old_sys
@@ -1322,6 +1481,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
 
                                 # D9. Success
                                 log("D9", "Cutover successful")
+                                prev_deployed_pr = _read_pr_from_json(runner, DEPLOYED_PATH)
                                 state["phase"] = "deployed"
                                 state["step"] = "deployed"
                                 runner.write_file(STATE_PATH, json.dumps(state))
@@ -1333,7 +1493,8 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                     "version": expected_ver,
                                     "ts": int(runner.now()),
                                 }
-                                runner.write_file("/var/lib/goose-cutover/deployed.json", json.dumps(deployed_data))
+                                runner.write_file(DEPLOYED_PATH, json.dumps(deployed_data))
+                                prune_gcroots(runner, extra_keep_prs=[state["pr"], prev_deployed_pr])
                                 notify(runner, "info", f"goose-cutover: PR #{state['pr']} live: {state['old_target']} -> {cand}", instance="deploy-1", event="deployed")
                                 return 0
 
