@@ -21,8 +21,10 @@ By default cloudbox takes **no new jobs Mon-Fri 08:00-18:00 America/New_York**
 included. A job already running when it switches off finishes. Changes take
 effect within a minute.
 
-From any host with `gh` logged in as johnnymo87 (`em-ci-cloudbox` is in
-home-manager on devbox, cloudbox and the Mac):
+From any host with `gh` logged in as johnnymo87. `em-ci-cloudbox` is in
+home-manager on devbox, cloudbox and the Mac, so it appears there with the
+next home-manager switch (pull-workstation within ~4 h on the NixOS hosts,
+`home-switch` on the Mac); until then use the variable below.
 
 ```bash
 em-ci-cloudbox status                         # what applies now and why, and each runner's labels
@@ -54,22 +56,30 @@ The switch is the repo variable **`CLOUDBOX_CI`** in eternal-machinery
 | `on until 2026-12-09T23:59:00-05:00` | forced on until then, then the schedule |
 | `off until 2026-12-09T08:00:00-05:00` | forced off until then, then the schedule |
 
-An `until` must be ISO 8601 **with an offset** (or `Z`, or `@<epoch>`).
-Anything relative or zone-less (`tomorrow`, `17:00`) is ignored and the
-schedule applies, because it would be re-read every minute and never lapse.
+**Unlike the command, a bare `on`/`off` written here never lapses** (the
+command writes `on until <midnight>`). Values are lowercase; anything else
+(`On`, `tomorrow`) means the schedule. An `until` must be ISO 8601 **with an
+offset** (or `Z`, or `@<epoch>`); relative or zone-less times are ignored
+because they would be re-read every minute and never lapse. Confirm with
+`em-ci-cloudbox status`.
 
 ### How it works
 
 `em-ci-schedule.timer` on cloudbox (every minute; `pkgs/em-ci-schedule`) reads
 `CLOUDBOX_CI` and sets each cloudbox runner's custom labels:
 
-- on: `em-ci`, `em-ci-light`, `em-ci-control`, plus `em-ci-on-until-<epoch>`
+- on: `em-ci`, `em-ci-light`, `em-ci-control`, plus `em-ci-on-until-<epoch|never>`
   (when the schedule next turns it off);
 - off: a lone `em-ci-off-until-<epoch|never>`, which no job asks for.
 
 The containers keep running either way. devbox's `em-ci-failover` reads the
-markers: a scheduled-off cloudbox is neither capacity nor an outage, and a
-marker more than 15 minutes past its epoch means the controller stopped (alert).
+markers: a scheduled-off cloudbox is neither capacity (with gamebox down in
+working hours, devbox fails over) nor an outage, and a marker more than 15
+minutes past its epoch means the controller stopped (alert after 30 min).
+That catches a dead controller only at the next scheduled switch (one that dies
+Friday evening shows Monday ~08:45), and never under a `never` marker (`--forever`,
+or a bare `on`/`off` variable). A variable the controller cannot read fails the
+unit (`systemctl status em-ci-schedule`) but alerts no one.
 
 Checks: `journalctl -u em-ci-schedule -n 5` (cloudbox),
 `em-ci-cloudbox status` (anywhere).
@@ -88,9 +98,19 @@ controller turns it off again.
 ## Deploying
 
 A system switch on a host restarts its em-ci containers when their unit
-changes, which kills running jobs. Drain first: remove the runners' work labels
-with the API, wait until they are idle, switch, then restore the labels on
-gamebox (cloudbox's controller and devbox's failover restore their own). Order
-for changes to the failover or schedule: devbox before cloudbox. gamebox builds
-itself: `ssh gamebox`, then `sudo nixos-rebuild switch --flake .#gamebox` from
-a checkout there.
+changes, which kills running jobs. Drain first, per host, wait until its runners
+are idle, then switch:
+
+- **gamebox:** delete `em-ci` and `em-ci-light` from its runners with the API
+  (failover keeps re-adding `em-ci-control`; control jobs take seconds), then
+  put them back after the switch:
+  `gh api -X PUT repos/johnnymo87/eternal-machinery/actions/runners/<id>/labels --input -` with
+  `{"labels":["em-ci","em-ci-light","em-ci-control"]}`. gamebox builds itself:
+  `ssh gamebox`, then `sudo nixos-rebuild switch --flake .#gamebox` from a checkout there.
+- **cloudbox:** `em-ci-cloudbox off --until "<an hour from now>"` (its
+  controller would put deleted labels back within a minute), then
+  `em-ci-cloudbox auto` after the switch.
+- **devbox:** stop `em-ci-failover.timer` first (it re-adds labels every pass),
+  delete the labels, switch, and start the timer again.
+
+For changes to the failover or the schedule: devbox before cloudbox.
