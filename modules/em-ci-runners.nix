@@ -349,10 +349,10 @@ in
             description = "High/low marks. `cores`/`memGiB`: everything outside ciCgroup; `cpuPsi`: agentsCgroup's cpu.pressure some avg60 (%); `memPsi`: the host's memory pressure some avg60 (%).";
             type = types.submodule {
               options = lib.mapAttrs (n: d: mkOption { type = types.numbers.nonnegative; default = d; description = "pressure mark ${n}"; }) {
-                coresHigh = 8; coresLow = 5;
+                coresHigh = 8; coresLow = 6;
                 memGiBHigh = 30; memGiBLow = 26;
                 cpuPsiHigh = 20; cpuPsiLow = 10;
-                memPsiHigh = 5; memPsiLow = 1;
+                memPsiHigh = 10; memPsiLow = 5;
               } // {
                 cooldownSec = mkOption { type = types.ints.positive; default = 900; description = "How long every signal must stay under its low mark before CI is taken again."; };
               };

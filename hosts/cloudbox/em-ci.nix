@@ -63,8 +63,9 @@
 # cloudbox outside machine-emci.slice (his sessions, their builds, private-ci,
 # the nix-daemon) leaves room, and at a lone em-ci-off-until-<epoch> marker
 # once it does not, so no new job matches; a job already running finishes.
-# Signals, marks and their measurement: `schedule.pressure` below and
-# pkgs/em-ci-schedule/lib.sh. The containers stay up either way (idle runners
+# Signals, marks and their measurement: `schedule.pressure` (module defaults)
+# and pkgs/em-ci-schedule/lib.sh; the marks' calibration (a 90-min sample of
+# cloudbox in working hours, 12-08) is in the runbook. The containers stay up either way (idle runners
 # cost ~0.1 GiB each).
 # Runbook (toggle, variable forms): docs/runbooks/em-ci-runners.md.
 # Toggle, from any host with gh: em-ci-cloudbox status | on | off | auto

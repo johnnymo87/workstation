@@ -24,13 +24,29 @@ off finishes. Changes take effect within a minute.
 
 | Signal (measured on cloudbox every minute) | Off at | On again when under, for 15 min |
 |---|---|---|
-| CPU used outside `machine.slice` (both CI tenants), cores (of 16) | 8 | 5 |
+| CPU used outside `machine.slice` (both CI tenants), cores (of 16) | 8 | 6 |
 | memory in use by everything except em-ci, GiB (of 62) | 30 | 26 |
 | CPU stall of the agents' tool commands and builds (`user.slice` `cpu.pressure` some avg60), % | 20 | 10 |
-| host memory stall (`/proc/pressure/memory` some avg60), % | 5 | 1 |
+| host memory stall (`/proc/pressure/memory` some avg60), % | 10 | 5 |
 
 Off as soon as any one signal reaches its mark; on again only once every
-signal has stayed under its low mark for 15 minutes. Marks are
+signal has stayed under its low mark for 15 minutes. Marks are calibrated
+against a 90-minute sample of cloudbox in working hours with CI forced on
+(2026-12-08 16:55-18:25Z, p50 / p90 / max):
+
+- CPU outside both CI slices: 4.6 / 11.0 / 13.8 cores. `user.slice` alone
+  used 2.6 / 10.1 / 12.7, and the host was close to saturated
+  (14.9 cores at p90, load1 at p50 28). These bursts are what CI yields to.
+- `user.slice` CPU stall: 5.7 / 23.8 / 41 %. Some of that stall was
+  CI-induced. The quiet median sits well under the low mark.
+- Memory outside em-ci: 10.3 / 12.8 / 15.7 GiB, with MemAvailable never below
+  45 GiB. Memory never came near its marks; they guard against an outlier.
+- Host memory stall: 1.3 / 3.1 / 6.4 %. A low mark of 1 % would have held CI
+  off for good, so the marks are 10 and 5.
+- The nix-daemon used at most 0.19 cores, so CI's own builds through it do not
+  move the CPU signal.
+
+Marks are
 `services.em-ci-runners.schedule.pressure` in `hosts/cloudbox/em-ci.nix`.
 
 From any host with `gh` logged in as johnnymo87. `em-ci-cloudbox` is in

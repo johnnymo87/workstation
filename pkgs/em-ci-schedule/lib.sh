@@ -85,10 +85,10 @@ emci_sched_eval() { # $1 value, $2 now
 emci_p() { # $1 name -> threshold (env or default)
   local v="EMCI_P_$1"
   case "$1" in
-    CORES_HI) echo "${!v:-8}" ;;    CORES_LO) echo "${!v:-5}" ;;
+    CORES_HI) echo "${!v:-8}" ;;    CORES_LO) echo "${!v:-6}" ;;
     MEM_HI) echo "${!v:-30}" ;;     MEM_LO) echo "${!v:-26}" ;;
     CPU_PSI_HI) echo "${!v:-20}" ;; CPU_PSI_LO) echo "${!v:-10}" ;;
-    MEM_PSI_HI) echo "${!v:-5}" ;;  MEM_PSI_LO) echo "${!v:-1}" ;;
+    MEM_PSI_HI) echo "${!v:-10}" ;; MEM_PSI_LO) echo "${!v:-5}" ;;
     COOLDOWN_S) echo "${!v:-900}" ;;
   esac
 }
