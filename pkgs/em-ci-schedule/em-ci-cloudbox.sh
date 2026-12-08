@@ -31,7 +31,8 @@ Cloudbox takes eternal-machinery CI outside working hours by default
   status        what applies now and why, and what the runners carry
 
 Takes effect within a minute. Examples:
-  em-ci-cloudbox on                      # working late, or a day off
+  em-ci-cloudbox on                      # a day off: CI gets cloudbox today
+  em-ci-cloudbox off                     # working late: cloudbox stays yours until midnight
   em-ci-cloudbox off --until "tomorrow 08:00"
   em-ci-cloudbox off --until "mon 08:00" # a weekend with cloudbox to yourself
 EOF

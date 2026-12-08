@@ -332,6 +332,14 @@ The count is per-file *because* a single scalar merges clean-but-wrong across co
 
 **The wrong fix**, which the guard now rejects: citing an existing row that does not describe your file. That was shipped once and reverted. If routing through the door (`:4700`) is possible at all, do that instead of adding an exemption.
 
+## eternal-machinery CI Runners
+
+gamebox, cloudbox and devbox run self-hosted CI runners for
+`johnnymo87/eternal-machinery` (`modules/em-ci-runners.nix`). cloudbox takes
+that CI only outside Jonathan's working hours unless toggled with
+`em-ci-cloudbox on|off|auto` (or the repo variable `CLOUDBOX_CI`). How to
+toggle, the schedule, alerts and deploying: [docs/runbooks/em-ci-runners.md](docs/runbooks/em-ci-runners.md).
+
 ## Secrets
 
 **Devbox/Cloudbox:** Secrets at `/run/secrets/<name>` via sops-nix (NixOS module). Env vars auto-exported in bash. See [Managing Secrets](.agents/skills/managing-secrets/SKILL.md).

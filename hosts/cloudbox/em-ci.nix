@@ -4,7 +4,8 @@
 # ROLE. Primary capacity next to gamebox (Jonathan, 2026-12-07: "If we have
 # spare capacity, I wouldn't mind running some builds on cloudbox too", then
 # "Let's invite EM to run heavy jobs too, this box is beefy"). Unlike devbox's
-# runners these carry their labels permanently: em-ci (the Elixir job),
+# runners these carry their labels whenever the SCHEDULE (below) has them on:
+# em-ci (the Elixir job),
 # em-ci-light (lint, conformance, agno, frontend) and em-ci-control (Detect
 # changes, Docs guard, CI Passed). ci.yml asks for labels only, never an arch,
 # so GitHub spreads jobs over gamebox's and cloudbox's runners by itself.
@@ -62,6 +63,7 @@
 # 08:00-18:00 America/New_York and at a lone em-ci-off-until-<epoch> marker
 # inside it, so no job matches while he works; a job already running finishes.
 # The containers stay up either way (idle runners cost ~0.1 GiB each).
+# Runbook (toggle, variable forms, holidays): docs/runbooks/em-ci-runners.md.
 # Toggle, from any host with gh: em-ci-cloudbox status | on | off | auto
 # (on/off lapse at midnight unless --until/--forever; pkgs/em-ci-schedule).
 # devbox's failover reads the marker: a scheduled-off cloudbox is neither

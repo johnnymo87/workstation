@@ -9,7 +9,7 @@
 # Writes only on drift: a re-registration resets labels to the configured set,
 # so desired state is compared every pass, but DELETE of an absent label 404s.
 #
-# OVERFLOW (eternal-machinery bead kdubj.102): while every online gamebox runner
+# OVERFLOW (eternal-machinery bead kdubj.102): while every online primary runner
 # is busy for EM_CI_OVERFLOW_TICKS passes, devbox's runners carry the label too
 # (as many as devbox's memory allows: OVERFLOW MEMORY GATE below), so a backlog
 # drains on up to five runners instead of three. It ends once gamebox has
@@ -254,7 +254,7 @@ for name in ${EM_CI_CONTROL_ONLY_RUNNERS:-}; do
   [ -z "$light" ] || reconcile "$name" "$light" absent
 done
 
-# Control label: add-only, on devbox's runners and every online gamebox runner,
+# Control label: add-only, on devbox's runners and every online primary runner,
 # whatever the mode. Names come from this pass's GET, so no extra read.
 control=${EM_CI_CONTROL_LABEL:-}
 if [ -n "$control" ]; then

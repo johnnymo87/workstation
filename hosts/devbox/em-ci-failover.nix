@@ -39,12 +39,12 @@ in
     wants = [ "network-online.target" ];
     environment = {
       EM_CI_REPO = "johnnymo87/eternal-machinery";
-      EM_CI_PRIMARY_PREFIX = "gamebox- cloudbox-";  # primary hosts (9zwwd: cloudbox, hosts/cloudbox/em-ci.nix); runners carry their labels permanently
+      EM_CI_PRIMARY_PREFIX = "gamebox- cloudbox-";  # primary hosts (9zwwd: cloudbox, hosts/cloudbox/em-ci.nix); cloudbox's labels follow its working-hours schedule (evos1)
       EM_CI_FALLBACK_RUNNERS = lib.concatMapStringsSep " " ghName fallback;  # devbox-em-ci-1 devbox-em-ci-2
       EM_CI_CONTROL_ONLY_RUNNERS = lib.concatStringsSep " " controlOnly;  # devbox-em-ci-3: control label only, in every mode: never em-ci or em-ci-light (em-ci.nix)
       EM_CI_LABEL = "em-ci";
       EM_CI_LIGHT_LABEL = "em-ci-light";  # bq50q: overflow gives devbox this one only (ci.yml light jobs)
-      EM_CI_CONTROL_LABEL = "em-ci-control";  # bq50q: added (never removed) on devbox's runners and online gamebox runners, every pass; ci.yml's tiny control jobs
+      EM_CI_CONTROL_LABEL = "em-ci-control";  # bq50q: added (never removed) on devbox's runners and online primary runners (not a scheduled-off cloudbox), every pass; ci.yml's tiny control jobs
       EM_CI_TICKS = "3";
       EM_CI_OVERFLOW_TICKS = "2";   # kdubj.102: every gamebox runner busy this many passes -> devbox helps
       # Overflow memory gate (eternal-machinery bead 3tv22; em-ci-failover.sh): a
