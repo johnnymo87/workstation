@@ -738,8 +738,23 @@
       } ''
         cd ${self}
         bash hosts/devbox/test-em-ci-failover.sh 2>&1 | tee "$TMPDIR/f.txt"
-        grep -q '^ALL PASS (110 assertions)' "$TMPDIR/f.txt" || {
-          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (110 assertions)." >&2
+        grep -q '^ALL PASS (125 assertions)' "$TMPDIR/f.txt" || {
+          echo "GATE FAILURE: em-ci-failover suite did not reach ALL PASS (125 assertions)." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # em-ci schedule (cloudbox working hours + toggle, bead eternal-machinery-evos1).
+      # Pinned count; see pkgs/em-ci-schedule/test.sh.
+      em-ci-schedule-tests = devboxPkgs.runCommand "em-ci-schedule-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.jq devboxPkgs.tzdata ];
+      } ''
+        cd ${self}
+        export TZDIR=${devboxPkgs.tzdata}/share/zoneinfo
+        bash pkgs/em-ci-schedule/test.sh 2>&1 | tee "$TMPDIR/s.txt"
+        grep -q '^em-ci-schedule tests: 39 passed, 0 failed$' "$TMPDIR/s.txt" || {
+          echo "GATE FAILURE: em-ci-schedule suite did not report 39 passed, 0 failed." >&2
           exit 1
         }
         touch $out
@@ -953,6 +968,7 @@
         knownPublic = [ "johnnymo87/honk" "johnnymo87/my-podcasts" "johnnymo87/pigeon" "johnnymo87/workstation" ];
         cfg = self.nixosConfigurations.cloudbox.config;
         devboxCfg = self.nixosConfigurations.devbox.config;
+        gameboxCfg = self.nixosConfigurations.gamebox.config;
         pci = cfg.services.private-ci-runners or { enable = false; runners = { }; };
         names = builtins.attrNames pci.runners;
         repoOf = n: pci.runners.${n}.repo;
@@ -986,7 +1002,7 @@
           && !(lib.hasInfix "access-tokens" extra) && !(lib.hasInfix "netrc-file" extra)
           && !(lib.hasInfix "impure-env" extra) && !(lib.hasInfix "include" extra)
           && !(c.environment.etc ? "nix/netrc")
-          && !(c.sops.templates ? "nix-daemon-github-token")
+          && !((c.sops.templates or { }) ? "nix-daemon-github-token")
           # Other ways a reachable daemon hands out power: no sandbox, host paths
           # mounted into builds, hooks running as root, signing keys, remote
           # builders (root's SSH key), or everyone trusted.
@@ -1080,9 +1096,18 @@
               p = cpus (c.systemd.slices.machine-pci.sliceConfig.AllowedCPUs or "0");
             in !(builtins.any (x: builtins.elem x p) e)
               && !(builtins.any (x: x < 2) (e ++ p));
+          "cloudbox: em-ci runners follow the working-hours schedule (evos1)" =
+            em.schedule != null && c.systemd.timers ? em-ci-schedule
+            && c.systemd.services.em-ci-schedule.environment.EMCI_RUNNER_PREFIX == "cloudbox-em-ci-";
           "cloudbox: machine-emci.slice cpuset-pinned, CPU- and memory-capped, no swap" =
             eslice ? AllowedCPUs && eslice ? CPUQuota && eslice ? MemoryMax && (eslice.MemorySwapMax or null) == "0";
-        }) { cloudbox = cfg; devbox = devboxCfg; };
+        }) { cloudbox = cfg; devbox = devboxCfg; gamebox = gameboxCfg; }
+        // {
+          # gamebox (bead eternal-machinery-0h8kg). Evaluating it on aarch64
+          # needs always-allow-substitutes, which CI sets (ci.yml) and the
+          # AGENTS.md flake-check section documents for local runs.
+          "gamebox: nix-daemon carries no credential (em-ci runners reach it)" = daemonClean gameboxCfg;
+        };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
         assert lib.assertMsg (failed == [ ]) "ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";

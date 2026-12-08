@@ -325,6 +325,26 @@ in
       default = false;
       description = "Install nixbld-egress-fence: the host nix-daemon's build users (group nixbld) may not reach the host itself, loopback, link-local (cloud metadata) or private ranges, DNS excepted. See the BUILDER FENCE comment.";
     };
+    schedule = mkOption {
+      default = null;
+      description = ''
+        Working-hours schedule (eternal-machinery bead evos1; cloudbox): every
+        minute, em-ci-schedule.service reads the repo variable `variable` and
+        sets these runners' labels to their configured set (on) or to a lone
+        em-ci-off-until-<epoch|never> marker (off). Off during `workDays`
+        `start`-`end` in `timeZone`, on otherwise, unless the variable says
+        on/off [until T]. Toggle: em-ci-cloudbox (pkgs/em-ci-schedule).
+      '';
+      type = types.nullOr (types.submodule {
+        options = {
+          variable = mkOption { type = types.str; default = "CLOUDBOX_CI"; description = "Repo variable holding auto | on | off [until <time>]."; };
+          timeZone = mkOption { type = types.str; default = "America/New_York"; description = "Time zone of the working hours."; };
+          workDays = mkOption { type = types.strMatching "[1-7]-[1-7]"; default = "1-5"; description = "ISO weekdays (Mon=1) range of working days."; };
+          start = mkOption { type = types.strMatching "[0-2][0-9]:[0-5][0-9]"; default = "08:00"; description = "Working hours start (runners off from here)."; };
+          end = mkOption { type = types.strMatching "[0-2][0-9]:[0-5][0-9]"; default = "18:00"; description = "Working hours end (runners on from here)."; };
+        };
+      });
+    };
     pauseFlag = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -334,6 +354,10 @@ in
 
   config = mkIf cfg.enable {
     assertions = [
+      {
+        assertion = cfg.schedule == null || lib.length (lib.unique (map (r: r.extraLabels) (lib.attrValues cfg.runners))) == 1;
+        message = "em-ci-runners.schedule: every runner must have the same extraLabels (they are its 'on' set).";
+      }
       {
         assertion = cfg.runners != { };
         message = "services.em-ci-runners.runners must be non-empty when enabled.";
@@ -552,6 +576,38 @@ in
         '';
       };
 
+      em-ci-schedule = mkIf (cfg.schedule != null) {
+        description = "em-ci: runner labels follow the working-hours schedule (${cfg.schedule.variable})";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        environment = {
+          EMCI_REPO = "johnnymo87/eternal-machinery";
+          EMCI_VARIABLE = cfg.schedule.variable;
+          EMCI_RUNNER_PREFIX = "${cfg.namePrefix}-em-ci-";
+          # Every scheduled runner gets the same on-set; the module asserts they share one.
+          EMCI_ON_LABELS = lib.concatStringsSep " " (lib.head (lib.unique (map (r: r.extraLabels) (lib.attrValues cfg.runners))));
+          EMCI_TZ = cfg.schedule.timeZone;
+          EMCI_WORK_DAYS = cfg.schedule.workDays;
+          EMCI_WORK_START = cfg.schedule.start;
+          EMCI_WORK_END = cfg.schedule.end;
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = lib.getExe (pkgs.callPackage ../pkgs/em-ci-schedule { }).controller;
+          TimeoutStartSec = "5min";
+          DynamicUser = true;
+          # The registration PAT (root 0400); it can edit runner labels and read variables.
+          LoadCredential = [ "gh_token:${config.sops.secrets.${cfg.patSecret}.path}" ];
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        };
+      };
+
       # Hard disk guard for the host's ROOT filesystem. With stateDevice set
       # (e.g. devbox's 30 GB Volume), container writes cannot fill root, but
       # host nix store growth for CI closures can. With stateDevice = null
@@ -577,6 +633,11 @@ in
           fi
         '';
       };
+    };
+
+    systemd.timers.em-ci-schedule = mkIf (cfg.schedule != null) {
+      wantedBy = [ "timers.target" ];
+      timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "1min"; AccuracySec = "5s"; };
     };
 
     systemd.timers.em-ci-disk-watchdog = {

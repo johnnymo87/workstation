@@ -522,6 +522,10 @@ in
   home.packages = [
     # Self-packaged tools (in pkgs/, some auto-updated by CI)
     localPkgs.beads
+    # em-ci-cloudbox: whether cloudbox takes eternal-machinery CI right now
+    # (status | on | off | auto; bead eternal-machinery-evos1). Talks to GitHub
+    # with your gh login, so it works from every host.
+    (pkgs.callPackage ../../pkgs/em-ci-schedule { }).cli
     pkgs.pandoc
     opencode
 
