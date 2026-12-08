@@ -48,6 +48,11 @@
     stateDevice = null;          # root NVMe; the disk watchdog guards it
     externalInterface = null;    # Ethernet or Wi-Fi, whichever is up
     pauseFlag = "/run/em-ci-paused";
+    # FODs submitted by jobs through the daemon socket cannot reach gamebox's
+    # own services, loopback or private ranges (bead eternal-machinery-0h8kg;
+    # modules/em-ci-runners.nix BUILDER FENCE). DNS (tailscale's 100.100.100.100)
+    # is exempt.
+    fenceBuilders = true;
   };
 
   # CPU frequency: performance, always. Under intel_pstate's powersave governor

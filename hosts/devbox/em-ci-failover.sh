@@ -119,10 +119,34 @@ elif [ "$desired" = absent ] && [ "$off" -ge "$EM_CI_TICKS" ]; then
 fi
 
 # Offline alert, per primary prefix (gamebox-, cloudbox-): one host's runners
-# offline longer than EM_CI_PRIMARY_OFFLINE_ALERT_H, whether or not the other
+# not up for longer than that prefix's threshold, whether or not the other
 # host is carrying CI. State: offline_since.<prefix>, offline_alerted.<prefix>.
 # Latch only on a successful send: a lost one-shot alert is the only signal of
 # a dead host (e.g. its runners deleted by GitHub after 14 days).
+#
+# "Up" = online AND (carrying EM_CI_LABEL OR scheduled off). Scheduled off
+# (bead eternal-machinery-evos1) is a custom label em-ci-off-until-<epoch|never>
+# that cloudbox's em-ci-schedule controller puts on its runners during working
+# hours instead of their work labels; <epoch> is when it next turns them on.
+# A marker more than EM_CI_SCHEDULE_GRACE_S past its epoch means the controller
+# has stopped, and counts as down. So a scheduled-off cloudbox is neither
+# capacity (no em-ci label: the checks above) nor an outage (this one).
+#
+# Thresholds (bead eternal-machinery-cdufi): EM_CI_OFFLINE_ALERT_MIN maps
+# prefix:minutes ("gamebox-:540 cloudbox-:30"); a prefix not listed uses
+# EM_CI_PRIMARY_OFFLINE_ALERT_H. gamebox's is above its 8 h streaming pause;
+# cloudbox has no pause, so half an hour down is news.
+# shellcheck disable=SC2016  # jq program, not shell
+UP='def up($p; $l; $now; $grace): (.name | startswith($p)) and .status == "online" and
+  ([.labels[].name] | (index($l) != null) or any(.[]; startswith("em-ci-off-until-") and
+    (ltrimstr("em-ci-off-until-") as $u | $u == "never" or ((($u | tonumber?) // 0) + $grace > $now))));'
+alert_min() { # $1 prefix -> minutes
+  local kv
+  for kv in ${EM_CI_OFFLINE_ALERT_MIN:-}; do
+    [ "${kv%%:*}" != "$1" ] || { echo "${kv##*:}"; return; }
+  done
+  echo $((EM_CI_PRIMARY_OFFLINE_ALERT_H * 60))
+}
 for p in $EM_CI_PRIMARY_PREFIX; do
   since=$(get "offline_since.$p" ""); alerted=$(get "offline_alerted.$p" 0)
   # Migration (9zwwd): before per-prefix state, the first prefix (gamebox-)
@@ -131,13 +155,15 @@ for p in $EM_CI_PRIMARY_PREFIX; do
     since=$(get offline_since ""); alerted=$(get offline_alerted 0)
     rm -f "$S/offline_since" "$S/offline_alerted"
   fi
-  if jq -e --arg p "$p" --arg l "$EM_CI_LABEL" \
-       'any(.runners[]; (.name | startswith($p)) and .status == "online" and ([.labels[].name] | index($l) != null))' >/dev/null <<<"$runners"; then
+  if jq -e --arg p "$p" --arg l "$EM_CI_LABEL" --argjson now "$now" --argjson grace "${EM_CI_SCHEDULE_GRACE_S:-900}" \
+       "$UP"'any(.runners[]; up($p; $l; $now; $grace))' >/dev/null <<<"$runners"; then
     since=""; alerted=0
   else
     [ -n "$since" ] || since=$now
-    if [ "$alerted" = 0 ] && [ $((now - since)) -ge $((EM_CI_PRIMARY_OFFLINE_ALERT_H * 3600)) ]; then
-      send "em-ci failover: ${p%-} runners offline for $(( (now - since) / 3600 )) h (longer than a streaming pause can last)." &&
+    lim=$(alert_min "$p")
+    if [ "$alerted" = 0 ] && [ $((now - since)) -ge $((lim * 60)) ]; then
+      d=$((now - since)); if [ "$d" -ge 7200 ]; then d="$((d / 3600)) h"; else d="$((d / 60)) min"; fi
+      send "em-ci failover: ${p%-} runners offline for $d, or online without work labels (alert at $lim min; a scheduled off does not count)." &&
         alerted=1
     fi
   fi
@@ -232,10 +258,13 @@ if [ -n "$control" ]; then
   for name in ${EM_CI_CONTROL_ONLY_RUNNERS:-}; do
     reconcile "$name" "$control" present
   done
+  # Not on a scheduled-off primary (em-ci-off-until-* marker, evos1): its
+  # controller took the label away on purpose.
   while IFS= read -r name; do
     [ -z "$name" ] || reconcile "$name" "$control" present
   done < <(jq -r --arg p "$EM_CI_PRIMARY_PREFIX" \
-    "$ISP"'.runners[] | select(isp($p) and .status == "online") | .name' <<<"$runners")
+    "$ISP"'.runners[] | select(isp($p) and .status == "online"
+      and ([.labels[].name] | any(.[]; startswith("em-ci-off-until-")) | not)) | .name' <<<"$runners")
 fi
 
 # A failed write is retried next pass (drift is recomputed from the GET), but a
