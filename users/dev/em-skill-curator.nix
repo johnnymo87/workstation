@@ -22,9 +22,9 @@
 # This script never merges anything itself.
 #
 # BACKLOG. One run takes everything due (eternal-machinery bead 467x2): the curator
-# works as goose sessions in bin/goose-sandbox, at most 15 skills a session, as many
-# as its --budget (200m) allows, then one fact-checked PR. A run cut short by the
-# budget or a failed later session opens a partial PR, and the rest waits a day.
+# works as one goose session in bin/goose-sandbox over every skill due, bounded by its
+# --budget (200m), then one fact-checked PR. A session cut short by the budget opens a
+# partial PR from its last checked copy, and the rest waits a day.
 #
 # SPEND. Goose sessions through the 3457 model proxy plus one opus fact check per
 # run, and only when a skill is due. Nothing
@@ -116,8 +116,8 @@ lib.mkIf isDevbox {
 
       ROOT="$HOME/projects/eternal-machinery"
       PROFILE="''${EM_SKILL_CURATOR_PROFILE:-warrior_f}"
-      # The run bounds itself (bin/skill-curator run --budget, 200m by default): sessions
-      # of at most 15 skills, as many as the budget allows, then one fact-checked PR.
+      # The run bounds itself (bin/skill-curator run --budget, 200m by default): one
+      # session over every skill due, then one fact-checked PR.
       RUN_TIMEOUT="''${EM_SKILL_CURATOR_TIMEOUT:-230m}"
       STATE_DIR="$HOME/.local/state/em-skill-curator"
       STATUS_FILE="$STATE_DIR/status.json"
