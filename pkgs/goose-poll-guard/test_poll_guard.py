@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Hermetic unit tests for pkgs/goose-poll-guard/poll_guard.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import poll_guard as pg
+
+
+def _make_tags_db(path: Path, rows: list[tuple[str, str]]) -> None:
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE session_tag (session_id TEXT PRIMARY KEY, tag TEXT NOT NULL, created_at INTEGER NOT NULL)"
+    )
+    for sid, tag in rows:
+        conn.execute("INSERT INTO session_tag VALUES (?, ?, 1700000000)", (sid, tag))
+    conn.commit()
+    conn.close()
+
+
+class ClassifierTests(unittest.TestCase):
+    def test_bare_long_sleep_60s_and_300s(self):
+        for cmd, expected in [("sleep 60", 60.0), ("sleep 240", 240.0), ("sleep 5m", 300.0), ("sleep 1h", 3600.0)]:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertTrue(res.matched, cmd)
+            self.assertEqual(res.rule, "long_sleep")
+            self.assertEqual(res.sleep_sec, expected)
+            self.assertEqual(res.wait_kind, "generic_sleep")
+            self.assertIn("agent-wait", res.redirect_message or "")
+            self.assertIn("swarm_schedule", res.redirect_message or "")
+
+    def test_chained_sleep_with_gh_pr_infers_pr_poll(self):
+        res = pg.classify_command(
+            "sleep 240; gh pr view 123 --repo owner/repo --json state",
+            allow_tmp_script_read=False,
+        )
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "long_sleep")
+        self.assertEqual(res.wait_kind, "pr_poll")
+        self.assertIn("--watch", res.redirect_message or "")
+        self.assertIn("--until merged", res.redirect_message or "")
+
+    def test_chained_sleep_with_deploy_infers_deploy_poll(self):
+        res = pg.classify_command(
+            "sleep 180; kubectl rollout status deploy/web -n prod",
+            allow_tmp_script_read=False,
+        )
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "long_sleep")
+        self.assertEqual(res.wait_kind, "deploy_poll")
+        self.assertIn("swarm_schedule", res.redirect_message or "")
+
+    def test_chained_sleep_with_slack_infers_slack_jira_poll(self):
+        res = pg.classify_command(
+            "sleep 120; curl -s https://slack.com/api/conversations.replies",
+            allow_tmp_script_read=False,
+        )
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "long_sleep")
+        self.assertEqual(res.wait_kind, "slack_jira_poll")
+        self.assertIn("--slack", res.redirect_message or "")
+        self.assertIn("--jira", res.redirect_message or "")
+
+    def test_short_standalone_sleeps_exempt(self):
+        for cmd in ["sleep 1", "sleep 5", "date && sleep 5 && date", "sleep 30", "sleep 45"]:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, cmd)
+            self.assertEqual(res.exempt_reason, "short_sleep", cmd)
+
+    def test_local_readiness_loops_exempt(self):
+        legit_loops = [
+            'for i in $(seq 1 20); do ss -tlnp | grep -q ":$PORT " && break; sleep 1; done',
+            'for i in $(seq 1 60); do st="$(systemctl --user is-active foo.service || true)"; [ "$st" = active ] && break; sleep 2; done',
+            'for i in $(seq 1 20); do curl -sS http://localhost:18000/health && break; sleep 3; done',
+            'setsid nohup kubectl port-forward deploy/svc 18080:8080 >/dev/null 2>&1 & for i in $(seq 1 20); do ss -tlnp | grep -q :18080 && break; sleep 1; done',
+        ]
+        for cmd in legit_loops:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"should be exempt: {cmd}")
+            self.assertEqual(res.exempt_reason, "local_readiness_loop", cmd)
+
+    def test_small_wordlist_retry_loop_exempt(self):
+        cmd = 'for i in 1 2 3; do gh pr merge 100 --squash --auto && break; sleep 10; done'
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertFalse(res.matched, "3x10s=30s retry loop should not trigger poll_loop")
+
+    def test_external_pr_poll_loop_caught(self):
+        cmd = 'for i in $(seq 1 40); do s=$(gh pr view 99 --json state --jq .state); [ "$s" = MERGED ] && break; sleep 30; done'
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "poll_loop")
+        self.assertEqual(res.wait_kind, "pr_poll")
+        self.assertEqual(res.loop_budget_sec, 1200.0)
+
+    def test_generic_long_budget_loop_caught(self):
+        cmd = "for i in $(seq 1 40); do grep -q '^exit=' /tmp/switch.log && break; sleep 10; done"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "poll_loop")
+        self.assertEqual(res.loop_budget_sec, 400.0)
+
+    def test_unbounded_while_poll_loop_caught(self):
+        cmd = "while true; do gh pr checks 42 && break; sleep 15; done"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "poll_loop")
+        self.assertEqual(res.wait_kind, "pr_poll")
+
+    def test_container_entrypoint_sleep_exempt(self):
+        for cmd in [
+            "kubectl run dbg --restart=Never --image=curlimages/curl --command -- sleep 14400",
+            "docker run -d alpine sleep 3600",
+        ]:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, cmd)
+            self.assertEqual(res.exempt_reason, "container_entrypoint", cmd)
+
+    def test_detached_systemd_run_exempt(self):
+        cmd = "systemd-run --user --unit=bg-job --no-block --collect bash -c 'sleep 120; echo done'"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertFalse(res.matched)
+        self.assertEqual(res.exempt_reason, "detached_systemd_run")
+
+    def test_quoted_prose_and_comments_exempt(self):
+        prose_cmds = [
+            'git commit -m "Avoid sleep 300 polling loops"',
+            'bd note proj-1 "previously ran sleep 600 and gh pr view"',
+            'rg "sleep 60" docs/',
+            'echo "do not run sleep 120"',
+            "# sleep 300 in a comment only\necho ok",
+            'printf "%s\\n" "wait for review" && sleep 15',
+        ]
+        for cmd in prose_cmds:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"prose falsely matched: {cmd}")
+
+    def test_non_executed_heredoc_exempt(self):
+        cmd = "cat > /tmp/doc.md <<'EOF'\nfor i in $(seq 1 40); do gh pr view 1; sleep 60; done\nEOF\nwc -l /tmp/doc.md"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertFalse(res.matched)
+        self.assertEqual(res.exempt_reason, "non_exec_heredoc")
+
+    def test_heredoc_with_syntax_check_only_exempt(self):
+        cmd = "cat > /tmp/check.sh <<'EOF'\nfor i in $(seq 1 40); do sleep 60; done\nEOF\nbash -n /tmp/check.sh"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertFalse(res.matched)
+
+    def test_executed_heredoc_wait_script_caught(self):
+        cmd = (
+            "cat > /tmp/wait99.sh <<'EOF'\n"
+            "for i in $(seq 1 40); do\n"
+            "  s=$(gh pr view 99 --json state --jq .state)\n"
+            "  [ \"$s\" = MERGED ] && exit 0\n"
+            "  sleep 60\n"
+            "done\n"
+            "EOF\n"
+            "chmod +x /tmp/wait99.sh; timeout 2500 bash /tmp/wait99.sh"
+        )
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "poll_loop")
+        self.assertEqual(res.wait_kind, "pr_poll")
+        self.assertEqual(res.source, "exec_heredoc")
+
+    def test_direct_bash_heredoc_caught(self):
+        cmd = "bash <<'EOF'\nsleep 180\ngh pr checks 5\nEOF"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "long_sleep")
+        self.assertEqual(res.source, "exec_heredoc")
+
+    def test_bash_dash_c_long_sleep_caught(self):
+        cmd = "bash -c 'sleep 120 && gh pr view 7'"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "long_sleep")
+
+    def test_invoked_tmp_script_read_from_disk(self):
+        with tempfile.NamedTemporaryFile("w", dir="/tmp", suffix=".sh", delete=False) as f:
+            f.write("#!/usr/bin/env bash\nfor i in $(seq 1 30); do gh pr view 1; sleep 60; done\n")
+            script_path = f.name
+        try:
+            res = pg.classify_command(f"timeout 2000 bash {script_path}", allow_tmp_script_read=True)
+            self.assertTrue(res.matched)
+            self.assertEqual(res.rule, "poll_loop")
+            self.assertEqual(res.source, "tmp_script")
+
+            # Also catches sed-copy-then-run of template script
+            res2 = pg.classify_command(
+                f"sed 's/1/2/g' {script_path} > /tmp/nonexistent-copy-test.sh; timeout 2000 bash /tmp/nonexistent-copy-test.sh",
+                allow_tmp_script_read=True,
+            )
+            self.assertTrue(res2.matched)
+            self.assertEqual(res2.rule, "poll_loop")
+            self.assertEqual(res2.source, "tmp_script")
+        finally:
+            os.unlink(script_path)
+
+    def test_sleep_streak_triggers_on_third_call_or_90s_pair(self):
+        # Single 30s -> exempt
+        r1 = pg.classify_command("sleep 30", allow_tmp_script_read=False, now_s=1000.0, streak_history=[])
+        self.assertFalse(r1.matched)
+        # Second 30s (total 60s < 90s) -> exempt
+        r2 = pg.classify_command("sleep 30", allow_tmp_script_read=False, now_s=1040.0, streak_history=[(1000.0, 30.0)])
+        self.assertFalse(r2.matched)
+        # Third 30s within 10m -> streak!
+        r3 = pg.classify_command(
+            "sleep 30",
+            allow_tmp_script_read=False,
+            now_s=1080.0,
+            streak_history=[(1000.0, 30.0), (1040.0, 30.0)],
+            recent_context="gh pr checks 42",
+        )
+        self.assertTrue(r3.matched)
+        self.assertEqual(r3.rule, "sleep_streak")
+        self.assertEqual(r3.wait_kind, "pr_poll")
+
+        # Two 45s calls (total 90s >= 90s) -> streak on second!
+        r_pair = pg.classify_command("sleep 45", allow_tmp_script_read=False, now_s=1060.0, streak_history=[(1000.0, 45.0)])
+        self.assertTrue(r_pair.matched)
+        self.assertEqual(r_pair.rule, "sleep_streak")
+
+        # Expired history (>10m ago) does not trigger
+        r_old = pg.classify_command(
+            "sleep 30",
+            allow_tmp_script_read=False,
+            now_s=2000.0,
+            streak_history=[(1000.0, 30.0), (1040.0, 30.0)],
+        )
+        self.assertFalse(r_old.matched)
+
+    def test_deprecated_monitor_pr_caught(self):
+        res = pg.classify_command(
+            "python3 ~/.agents/skills/shepherding-pull-requests/monitor-pr.py 123",
+            allow_tmp_script_read=False,
+        )
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "deprecated_monitor")
+        self.assertEqual(res.wait_kind, "pr_poll")
+
+    def test_blocking_gh_watch_caught_and_prose_exempt(self):
+        for cmd in [
+            "gh pr checks 42 --watch",
+            "gh pr checks 42 -R owner/repo -w",
+            "gh run watch 99999 --exit-status",
+        ]:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertTrue(res.matched, cmd)
+            self.assertEqual(res.rule, "blocking_watch", cmd)
+            self.assertEqual(res.wait_kind, "pr_poll", cmd)
+
+        for prose in [
+            'git commit -m "ban gh pr checks --watch and gh run watch"',
+            'rg -n "monitor-pr.py" docs/',
+            "gh pr checks 42 --repo owner/repo",
+        ]:
+            res = pg.classify_command(prose, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"should not match: {prose}")
+
+    def test_quoted_loops_and_quoted_bash_in_heredoc_header_exempt(self):
+        cmds = [
+            'git commit -m "fix: replace while true; do sleep 60; done loops"',
+            'bd note proj-1 "previously ran for i in $(seq 1 40); do gh pr checks 1; sleep 30; done"',
+            'gh pr comment 1 --body "Stop doing until ok; do sleep 20; done"',
+            "gh pr create --title 'catch bash sleep loops' --body-file - <<'EOF'\nfor i in $(seq 1 40); do gh pr view 1; sleep 60; done\nEOF",
+            "bd create --title 'fix sh wrapper' --body - <<'EOF'\nsleep 300\nEOF",
+        ]
+        for cmd in cmds:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"quoted prose/heredoc falsely matched: {cmd}")
+
+    def test_large_unclosed_for_input_stays_linear(self):
+        # Regression: quadratic regex on 20KB unclosed `for` words previously took >10s.
+        import time as _time
+        crafted = "for " * 4000 + "echo ok"
+        t0 = _time.monotonic()
+        res = pg.classify_command(crafted, allow_tmp_script_read=False)
+        elapsed = _time.monotonic() - t0
+        self.assertFalse(res.matched)
+        self.assertLess(elapsed, 0.5, f"loop scanner took {elapsed:.2f}s (expected linear)")
+
+
+class RuntimeAndHookContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name) / "state"
+        self.tags_db = Path(self.tmp.name) / "tags.db"
+        _make_tags_db(
+            self.tags_db,
+            [
+                ("goose:w1", "my-program"),
+                ("goose:coord1", "stall-watcher-runs"),
+                ("goose:lane1", "maven-deps-runs"),
+                ("goose:pers1", "personal"),
+            ],
+        )
+        self.base_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "POLL_GUARD_STATE_DIR": str(self.state_dir),
+            "POLL_GUARD_TAGS_DB": str(self.tags_db),
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_hook(self, payload: dict | str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        env = dict(self.base_env)
+        if extra_env:
+            env.update(extra_env)
+        stdin_text = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run(
+            [sys.executable, str(HERE / "poll_guard.py")],
+            input=stdin_text,
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+
+    def _payload(self, cmd: str, sid: str = "w1", wd: str = "/home/dev/projects/foo", tool: str = "shell") -> dict:
+        return {
+            "event": "PreToolUse",
+            "session_id": sid,
+            "tool_call_id": "call_1",
+            "tool_name": tool,
+            "tool_input": {"command": cmd},
+            "working_dir": wd,
+        }
+
+    def test_env_gate_unset_allows_and_logs_nothing(self):
+        res = self._run_hook(self._payload("sleep 300"), extra_env={})
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_log_only_mode_logs_event_and_exits_zero(self):
+        res = self._run_hook(
+            self._payload("sleep 240; gh pr view 42"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev["outcome"], "would_deny")
+        self.assertEqual(ev["rule"], "long_sleep")
+        self.assertEqual(ev["wait_kind"], "pr_poll")
+        self.assertEqual(ev["program"], "my-program")
+        self.assertEqual(ev["session_id"], "w1")
+
+    def test_default_mode_is_log_only_never_blocks(self):
+        res = self._run_hook(self._payload("sleep 600"), extra_env={"WORKER_GUARD": "1"})
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertTrue((self.state_dir / "events.jsonl").exists())
+
+    def test_enforce_mode_exits_2_with_redirect_on_stderr(self):
+        res = self._run_hook(
+            self._payload("sleep 240; gh pr view 42"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("agent-wait add --pr", res.stderr)
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(events[0]["outcome"], "deny")
+
+    def test_disabled_kill_switch_overrides_enforce(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "disabled").touch()
+        res = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_mode_file_is_downgrade_only(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        # Can lower enforce -> log-only
+        (self.state_dir / "mode").write_text("log-only\n")
+        res = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(events[0]["outcome"], "would_deny")
+
+        # Cannot escalate log-only -> enforce (enforces Phase 1 no-enforcement invariant in code)
+        (self.state_dir / "mode").write_text("enforce\n")
+        res2 = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"},
+        )
+        self.assertEqual(res2.returncode, 0)
+        events2 = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(events2[-1]["outcome"], "would_deny")
+
+        # Can lower log-only -> off
+        (self.state_dir / "mode").write_text("off\n")
+        res3 = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"},
+        )
+        self.assertEqual(res3.returncode, 0)
+        events3 = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events3), 2)
+
+    def test_coordinator_working_dir_exempt(self):
+        res = self._run_hook(
+            self._payload("sleep 300", sid="w1", wd="/home/dev/.local/state/stall-watch/coord-sessions/foo-123"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_lane_working_dir_exempt(self):
+        res = self._run_hook(
+            self._payload("sleep 1500", sid="w1", wd="/home/dev/.local/state/lane-maven-renovate-home"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_untagged_and_exempt_tag_sessions_skipped(self):
+        for sid in ("untagged_sess", "coord1", "lane1", "pers1"):
+            res = self._run_hook(
+                self._payload("sleep 300", sid=sid),
+                extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+            )
+            self.assertEqual(res.returncode, 0, sid)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_per_session_exempt_file(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "exempt-sessions").write_text("# comment\nw1\n")
+        res = self._run_hook(
+            self._payload("sleep 300", sid="w1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_non_shell_tool_ignored(self):
+        res = self._run_hook(
+            self._payload("sleep 300", tool="write"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_fail_open_on_malformed_json_and_missing_tags_db(self):
+        res = self._run_hook("not-valid-json{{{", extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"})
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+
+        res2 = self._run_hook(
+            self._payload("sleep 300"),
+            extra_env={
+                "WORKER_GUARD": "1",
+                "POLL_GUARD_MODE": "enforce",
+                "POLL_GUARD_TAGS_DB": "/nonexistent/tags.db",
+            },
+        )
+        self.assertEqual(res2.returncode, 0)
+
+    def test_streak_and_recent_context_across_invocations(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"}
+        # Non-sleep PR check remembered as context
+        self.assertEqual(self._run_hook(self._payload("gh pr checks 77"), extra_env=env).returncode, 0)
+        # First and second sleep 30 allowed without event
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+        # Third sleep 30 triggers sleep_streak with inferred pr_poll!
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["rule"], "sleep_streak")
+        self.assertEqual(events[0]["wait_kind"], "pr_poll")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

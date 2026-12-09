@@ -773,9 +773,15 @@ in
       Type = "simple";
       User = "dev";
       Group = "dev";
-      # Must be a real directory: goose resolves its config root relative to
-      # HOME, and fails confusingly if it cannot.
-      WorkingDirectory = "/home/dev";
+      # Dedicated serve WorkingDirectory (not /home/dev) so goose-serve's
+      # process-cwd HookManager::load() discovers serve-only plugins from
+      # /home/dev/.local/state/goose-serve/.agents/plugins/ (users/dev/goose-poll-guard.nix)
+      # without creating user-scope ~/.agents/plugins (which standalone `goose run`
+      # lanes and interactive CLI `goose` would also see). Pre-created by
+      # systemd.tmpfiles.rules below; every ACP session still uses its own
+      # per-session working_dir from session/new, and global hints/skills still
+      # resolve from HOME=/home/dev.
+      WorkingDirectory = "/home/dev/.local/state/goose-serve";
       Environment = [
         "HOME=/home/dev"
         # Approved for this integration (design doc 36.5): the human's
@@ -882,6 +888,17 @@ in
         # commands run in this cgroup as before. Like the floor, this reaches
         # goose at its next restart (environment), nightly at the latest.
         "GOOSE_SHELL=${goose-tool-shell}/bin/bash"
+
+        # Worker poll-guard PreToolUse hook (users/dev/goose-poll-guard.nix,
+        # pkgs/goose-poll-guard). Env-gated so standalone `goose run` lanes and
+        # interactive CLI sessions exit 0 immediately; inside goose-serve,
+        # coordinators and untagged/exempt sessions are skipped by the hook.
+        # Phase 1: log-only (records would-redirect events to
+        # ~/.local/state/poll-guard/events.jsonl, never blocks). Instant kill-
+        # switch: `touch ~/.local/state/poll-guard/disabled`. Live at next
+        # goose-serve restart (restartIfChanged = false; nightly at latest).
+        "WORKER_GUARD=1"
+        "POLL_GUARD_MODE=log-only"
       ];
       # Tool commands no longer live in this cgroup, so stopping the unit no
       # longer kills them; without this they would outlive goose and the turn
@@ -7082,6 +7099,12 @@ EOF
     # its own gate. dev-owned so `aigateway-enable` needs no sudo for the
     # touch (the systemctl start it does is a separate, already-sudo'd step).
     "d /var/lib/aigateway 0755 dev dev -"
+    # Dedicated WorkingDirectory for goose-serve.service so serve-only
+    # PreToolUse plugins live under /home/dev/.local/state/goose-serve/.agents/plugins
+    # instead of user-scope ~/.agents/plugins.
+    "d /home/dev/.local 0755 dev dev -"
+    "d /home/dev/.local/state 0755 dev dev -"
+    "d /home/dev/.local/state/goose-serve 0755 dev dev -"
     # Private PQ-hybrid sops secrets checkout (johnnymo87/workstation-secrets).
     "d /var/lib/workstation-secrets 0700 dev dev -"
   ];
