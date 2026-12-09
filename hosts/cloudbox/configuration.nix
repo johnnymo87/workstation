@@ -6450,6 +6450,10 @@ EOF
   # is false (set elsewhere in this file).
   systemd.services.nightly-restart-background = {
     description = "Nightly workspace reset (kill nvims, restart opencode-serve-pool, respawn)";
+    # Never stop/restart mid-run if goose-cutover activates a new system
+    # generation while this oneshot is waiting on goose-cutover@deploy-nightly-1.
+    restartIfChanged = false;
+    stopIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
       User = "dev";
@@ -6476,6 +6480,22 @@ EOF
       # after the reset registers with a fresh daemon.
       # Symmetric with devbox (hosts/devbox/configuration.nix).
       /run/wrappers/bin/sudo systemctl restart pigeon-daemon.service
+      # If a goose-cutover deploy is prepared, perform it now before
+      # reset-workspace restarts goose-serve. This nightly reset already cuts
+      # every running turn, so deploy-nightly-1 skips the D2 quiet window while
+      # keeping D4's dry-activate allowlist, verification, rollback, and
+      # OnFailure notifications. A failure here must never stop the reset.
+      if /run/wrappers/bin/sudo test -f /var/lib/goose-cutover/state.json &&
+         [ "$(/run/wrappers/bin/sudo ${pkgs.jq}/bin/jq -r '.phase // ""' /var/lib/goose-cutover/state.json 2>/dev/null || true)" = "prepared" ]; then
+        if ! /run/wrappers/bin/sudo ${pkgs.util-linux}/bin/flock -n /var/lib/goose-cutover/run.lock true 2>/dev/null; then
+          echo "nightly-restart-background: goose-cutover run.lock is busy; skipping nightly deploy"
+        else
+          echo "nightly-restart-background: goose-cutover deploy is prepared; running goose-cutover@deploy-nightly-1.service"
+          if ! /run/wrappers/bin/sudo systemctl start goose-cutover@deploy-nightly-1.service; then
+            echo "WARNING: goose-cutover@deploy-nightly-1.service failed (continuing with nightly reset)" >&2
+          fi
+        fi
+      fi
       # mono's origin is https with the `gh auth git-credential` helper, which
       # needs GH_TOKEN; this system unit has none, so `work --prune-merged`'s
       # fetch failed every night ("could not read Username") and pruning

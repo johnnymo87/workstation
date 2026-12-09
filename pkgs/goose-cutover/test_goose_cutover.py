@@ -1944,5 +1944,282 @@ class RetentionTest(unittest.TestCase):
         self.assertTrue(any(f.endswith("-pr902.db") for f in remaining_backups))
 
 
+class NightlyDeployTest(unittest.TestCase):
+    def test_deploy_nightly_skips_quiet_window_and_deploys_while_busy(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand-goose-1.54.0-patched.19",
+            "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand-goose-1.54.0-patched.19"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+
+        # Make the host actively busy: running goose-agent scope AND active honk session.
+        # Daytime deploy would block at D2; nightly deploy must proceed straight through D3-D9.
+        runner.files["/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/goose-agent.slice/goose-agent-999.scope/cgroup.procs"] = "999\n"
+        honk_bin = runner.get_env("HONK_BIN") or "/home/dev/.nix-profile/bin/honk"
+        honk_list_calls = 0
+        def honk_list_handler(a, u, e, c):
+            nonlocal honk_list_calls
+            honk_list_calls += 1
+            # Return busy for other sessions, idle for probe session so D8 completes
+            return RunResult(0, json.dumps([
+                {"sessionId": "active_work_sess", "running": True, "pendingRequests": 1},
+                {"sessionId": "sess_123", "running": False, "pendingRequests": 0},
+            ]))
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[:3] == [honk_bin, "list", "--json"], honk_list_handler))
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, "ExecStart={ path=/nix/store/cand-goose-1.54.0-patched.19/bin/goose ; argv_0=goose }\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl" and "show" in a, sys_handler))
+
+        start_t = runner.now()
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "deployed")
+        self.assertIn(goose_cutover.DEPLOYED_PATH, runner.files)
+        self.assertEqual(runner.current_link_target, "/nix/store/cand-goose-1.54.0-patched.19")
+        # Did not spend 10 minutes waiting for quiet window
+        self.assertLess(runner.now() - start_t, 60)
+
+    def test_deploy_nightly_still_enforces_d4_allowlist(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand-goose-1.54.0-patched.19",
+            "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand-goose-1.54.0-patched.19"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[0].endswith("switch-to-configuration") and "dry-activate" in a,
+            lambda a, u, e, c: RunResult(0, "", "would restart the following units: nginx.service\n"),
+        ))
+
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "prepared")
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+
+    def test_deploy_nightly_rolls_back_on_post_check_failure(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand-goose-1.54.0-patched.19",
+            "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand-goose-1.54.0-patched.19"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, "ExecStart={ path=/nix/store/cand-goose-1.54.0-patched.19/bin/goose ; argv_0=goose }\n")
+            if "is-active" in a:
+                return RunResult(3, "inactive\n")
+            if a[:3] == ["systemctl", "restart", "goose-serve"]:
+                runner.links["/proc/555/exe"] = runner.current_link_target + "/bin/goose"
+                return RunResult(0, "")
+            if "start" in a or "stop" in a or "restart" in a:
+                return RunResult(0, "")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl", sys_handler))
+
+        tail_calls = 0
+        def tail_handler(a, u, e, c):
+            nonlocal tail_calls
+            tail_calls += 1
+            # First tail (candidate probe) fails; second tail (rollback control) passes.
+            if tail_calls == 1:
+                return RunResult(0, "CRASH\n")
+            return RunResult(0, "PONG\n")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: "tail" in a and "--text-only" in a, tail_handler))
+
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        self.assertEqual(rc, 1)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "rolled-back")
+        self.assertEqual(runner.current_link_target, "/nix/store/old-goose")
+
+    def test_deploy_nightly_lock_timeout_10m_keeps_prepared(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand", "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+        runner.flock_busy.add("/tmp/reset-workspace.lock")
+
+        start_t = runner.now()
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        elapsed = runner.now() - start_t
+        self.assertEqual(rc, 0)
+        self.assertGreater(elapsed, 600)
+        self.assertLess(elapsed, 700)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "prepared")
+
+    def test_deploy_nightly_launcher_starts_nightly_unit(self):
+        runner = setup_standard_runner()
+        runner.files["/proc/self/cgroup"] = "0::/user.slice/user-1000.slice/session-1.scope\n"
+        rc = goose_cutover.main(["deploy", "--nightly"], runner=runner)
+        self.assertEqual(rc, 0)
+        started = [c["argv"] for c in runner.calls if "systemctl" in c["argv"] and "start" in c["argv"]]
+        self.assertTrue(any("goose-cutover@deploy-nightly-1.service" in cmd for cmd in started))
+
+        runner2 = setup_standard_runner()
+        runner2.files["/proc/self/cgroup"] = "0::/user.slice/user-1000.slice/session-1.scope\n"
+        rc2 = goose_cutover.main(["deploy", "--nightly", "--dry-run"], runner=runner2)
+        self.assertEqual(rc2, 0)
+        started2 = [c["argv"] for c in runner2.calls if "systemctl" in c["argv"] and "start" in c["argv"]]
+        self.assertTrue(any("goose-cutover@deploy-dry-nightly-1.service" in cmd for cmd in started2))
+
+    def test_deploy_nightly_dry_run_skips_quiet_check(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand", "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+        honk_bin = runner.get_env("HONK_BIN") or "/home/dev/.nix-profile/bin/honk"
+        rc = goose_cutover.main(["--run", "deploy-dry-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:3] == [honk_bin, "list", "--json"] for c in runner.calls))
+
+    def test_deploy_nightly_rebuilds_when_origin_main_moved_and_sends_turn_cut_notices(self):
+        runner = setup_standard_runner()
+        cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": cand,
+            "toplevel": "/nix/store/old-top", "hm_package": "/nix/store/old-hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "oldsha",
+            "built_from": "oldsha", "head_sha": "hsha",
+        })
+        runner.files[cand] = "cand"
+        runner.files["/nix/store/old-top"] = "old-top"
+        runner.files["/nix/store/old-hm"] = "old-hm"
+        runner.env["GOOSE_CUTOVER_TURN_CUT_NOTICE"] = "/nix/store/fake-tcn/bin/turn-cut-notice"
+
+        # origin/main moved to newsha; rebuild produces same candidate, new toplevel/hm
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[:3] == ["git", "-C", goose_cutover.WORKSTATION_PATH] and "rev-parse" in a,
+            lambda a, u, e, c: RunResult(0, "newsha456\n"),
+        ))
+        def nix_build_handler(a, u, e, c):
+            out_idx = a.index("--out-link") + 1
+            out_link = a[out_idx]
+            if "candidate-" in out_link:
+                runner.links[out_link] = cand
+            elif "toplevel-" in out_link:
+                runner.links[out_link] = "/nix/store/new-top"
+                runner.files["/nix/store/new-top"] = "new-top"
+            elif "hm-" in out_link:
+                runner.links[out_link] = "/nix/store/new-hm"
+                runner.files["/nix/store/new-hm"] = "new-hm"
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[:2] == ["nix", "build"], nix_build_handler))
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: len(a) >= 4 and a[0] == "timeout" and a[2] == "/nix/store/fake-tcn/bin/turn-cut-notice",
+            lambda a, u, e, c: RunResult(0, ""),
+        ))
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, f"ExecStart={{ path={cand}/bin/goose ; argv_0=goose }}\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl" and "show" in a, sys_handler))
+
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "deployed")
+        self.assertEqual(state["built_from"], "newsha456")
+        self.assertEqual(state["toplevel"], "/nix/store/new-top")
+
+        # Verify snapshot-goose ran before systemctl restart goose-serve, and notify ran after
+        snap_idx = next(i for i, c in enumerate(runner.calls) if "snapshot-goose" in c["argv"])
+        restart_idx = next(i for i, c in enumerate(runner.calls) if c["argv"][:3] == ["systemctl", "restart", "goose-serve"])
+        notify_idx = next(i for i, c in enumerate(runner.calls) if "/nix/store/fake-tcn/bin/turn-cut-notice" in c["argv"] and "notify" in c["argv"])
+        self.assertLess(snap_idx, restart_idx)
+        self.assertLess(restart_idx, notify_idx)
+
+    def test_deploy_nightly_pre_d5_budget_exceeded_defers_cleanly(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.STATE_PATH] = json.dumps({
+            "phase": "prepared", "pr": 902,
+            "candidate": "/nix/store/cand", "toplevel": "/nix/store/top", "hm_package": "/nix/store/hm",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mainsha123",
+            "built_from": "mainsha123", "head_sha": "hsha",
+        })
+        runner.files["/nix/store/cand"] = "cand"
+        runner.files["/nix/store/top"] = "top"
+        runner.files["/nix/store/hm"] = "hm"
+
+        # Simulate D3/D4 taking 46 minutes (e.g. slow nix build)
+        def slow_dry_activate(a, u, e, c):
+            runner.current_time += 2760
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[0].endswith("switch-to-configuration") and "dry-activate" in a,
+            slow_dry_activate,
+        ))
+
+        rc = goose_cutover.main(["--run", "deploy-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files[goose_cutover.STATE_PATH])
+        self.assertEqual(state["phase"], "prepared")
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+
+
 if __name__ == "__main__":
     unittest.main()

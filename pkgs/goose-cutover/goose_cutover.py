@@ -1085,8 +1085,9 @@ def run_prepare(
     return 0
 
 
-def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> int:
+def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, skip_quiet: bool = False) -> int:
     unit_start = float(runner.get_env("GOOSE_CUTOVER_START_TIME") or runner.now())
+    notify_instance = "deploy-nightly-1" if skip_quiet else "deploy-1"
     log("D1", "Loading state.json")
     if not runner.exists(STATE_PATH):
         raise RuntimeError(f"State file {STATE_PATH} does not exist")
@@ -1117,16 +1118,23 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
             raise RuntimeError(f"GC-rooted path missing: {p}")
 
     # D2. Quiet window
-    log("D2", "Checking quiet window")
+    if skip_quiet:
+        log("D2", "Skipping quiet window (nightly reset)")
+    else:
+        log("D2", "Checking quiet window")
     if dry_run:
-        q, reason = check_quiet(runner, unit_start)
-        log("D2", f"dry-run quiet check: {q} ({reason})")
+        if skip_quiet:
+            log("D2", "dry-run: skipping quiet check (nightly)")
+        else:
+            q, reason = check_quiet(runner, unit_start)
+            log("D2", f"dry-run quiet check: {q} ({reason})")
         res = runner.run([f"{top}/bin/switch-to-configuration", "dry-activate"], check=False)
         log("D4", f"dry-run dry-activate exit={res.rc}")
         log("deploy", "dry-run: would acquire locks, activate, flip, restart, post-check, and persist")
         return 0
 
     start_wait = runner.now()
+    wait_limit = 600 if skip_quiet else 7200
     restarted_goose = False
     restarted_honkd = False
 
@@ -1140,25 +1148,30 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
         blockers: dict[str, int] = {}
         last_kind = None
         while True:
-            if runner.now() - start_wait > 7200:
+            if runner.now() - start_wait > wait_limit:
                 summary = ", ".join(f"{k}: {v}" for k, v in sorted(blockers.items(), key=lambda kv: -kv[1])) or "none"
-                log("D2", f"quiet window timed out after 2h; blocking polls by reason: {summary}")
-                notify(runner, "warning", f"goose-cutover: quiet window timed out after 2h; deploy remains prepared (blockers: {summary})", instance="deploy-1", event="quiet-timeout")
+                if skip_quiet:
+                    log("D3", f"nightly deploy timed out waiting for locks after 10m; blockers: {summary}")
+                    notify(runner, "warning", f"goose-cutover: nightly deploy timed out waiting for locks after 10m; deploy remains prepared (blockers: {summary})", instance=notify_instance, event="lock-timeout")
+                else:
+                    log("D2", f"quiet window timed out after 2h; blocking polls by reason: {summary}")
+                    notify(runner, "warning", f"goose-cutover: quiet window timed out after 2h; deploy remains prepared (blockers: {summary})", instance=notify_instance, event="quiet-timeout")
                 return 0
 
-            q, reason = check_quiet(runner, unit_start)
-            if not q:
-                kind = quiet_reason_kind(reason)
-                blockers[kind] = blockers.get(kind, 0) + 1
-                if kind != last_kind:
-                    log("D2", f"not quiet: {reason}")
-                    last_kind = kind
-                if "less than 60 min of TimeoutStartSec remaining" in reason:
-                    log("D2", f"refusing deploy: {reason}")
-                    notify(runner, "warning", f"goose-cutover: {reason}; deploy remains prepared", instance="deploy-1", event="timeout-refusal")
-                    return 0
-                runner.sleep(30)
-                continue
+            if not skip_quiet:
+                q, reason = check_quiet(runner, unit_start)
+                if not q:
+                    kind = quiet_reason_kind(reason)
+                    blockers[kind] = blockers.get(kind, 0) + 1
+                    if kind != last_kind:
+                        log("D2", f"not quiet: {reason}")
+                        last_kind = kind
+                    if "less than 60 min of TimeoutStartSec remaining" in reason:
+                        log("D2", f"refusing deploy: {reason}")
+                        notify(runner, "warning", f"goose-cutover: {reason}; deploy remains prepared", instance=notify_instance, event="timeout-refusal")
+                        return 0
+                    runner.sleep(30)
+                    continue
 
             # Attempt D3 locks
             try:
@@ -1179,7 +1192,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
 
                                 if not stopped:
                                     log("D3", "stall-watch.service failed to stop within 10 min; pre-D5 clean refusal")
-                                    notify(runner, "warning", "goose-cutover: stall-watch failed to stop; deploy remains prepared", instance="deploy-1", event="stall-watch-timeout")
+                                    notify(runner, "warning", "goose-cutover: stall-watch failed to stop; deploy remains prepared", instance=notify_instance, event="stall-watch-timeout")
                                     return 0
 
                                 # D3 Reconcile main
@@ -1231,7 +1244,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                             state["phase"] = "failed"
                                             state["step"] = "merged-mismatch"
                                             runner.write_file(STATE_PATH, json.dumps(state))
-                                            notify(runner, "error", f"goose-cutover: candidate changed on origin/main; deploy aborted (use prepare --resume-merged)", instance="deploy-1", event="merged-mismatch")
+                                            notify(runner, "error", f"goose-cutover: candidate changed on origin/main; deploy aborted (use prepare --resume-merged)", instance=notify_instance, event="merged-mismatch")
                                             return 1
                                         state["toplevel"] = new_top
                                         state["hm_package"] = new_hm
@@ -1242,11 +1255,12 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                     finally:
                                         runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_main], user="dev", check=False)
 
-                                q, reason = check_quiet(runner, unit_start)
-                                if not q:
-                                    log("D3", f"quiet re-check failed after locking ({reason}); returning to D2 polling")
-                                    runner.sleep(30)
-                                    continue
+                                if not skip_quiet:
+                                    q, reason = check_quiet(runner, unit_start)
+                                    if not q:
+                                        log("D3", f"quiet re-check failed after locking ({reason}); returning to D2 polling")
+                                        runner.sleep(30)
+                                        continue
 
                                 # D4. Gate + backup
                                 log("D4", "Gate + backup")
@@ -1265,7 +1279,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                                         runner.sleep(2)
                                                 else:
                                                     log("D4", f"dry-activate would stop/restart unallowed unit: {u}; pre-D5 refusal")
-                                                    notify(runner, "warning", f"goose-cutover: dry-activate refused unit {u}; deploy remains prepared", instance="deploy-1", event="gate-refusal")
+                                                    notify(runner, "warning", f"goose-cutover: dry-activate refused unit {u}; deploy remains prepared", instance=notify_instance, event="gate-refusal")
                                                     return 0
 
                                 # Backup sessions.db
@@ -1275,7 +1289,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                     runner.run(["sqlite3", "/home/dev/.local/share/goose/sessions/sessions.db", f".backup {backup_file}"], check=True)
                                 except Exception as e:
                                     log("D4", f"backup failed: {e}; pre-D5 refusal")
-                                    notify(runner, "warning", "goose-cutover: sessions.db backup failed; deploy remains prepared", instance="deploy-1", event="backup-failed")
+                                    notify(runner, "warning", "goose-cutover: sessions.db backup failed; deploy remains prepared", instance=notify_instance, event="backup-failed")
                                     return 0
 
                                 # Keep newest BACKUPS_KEEP (plus earliest snapshot for this PR on retries)
@@ -1285,17 +1299,41 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                 state["old_system"] = old_sys
                                 runner.write_file(STATE_PATH, json.dumps(state))
 
+                                if skip_quiet and runner.now() - start_wait > 2700:
+                                    log("D4", "nightly deploy exceeded 45m pre-D5 budget; deferring so nightly reset can run")
+                                    notify(runner, "warning", "goose-cutover: nightly deploy exceeded 45m pre-D5 budget; deploy remains prepared", instance=notify_instance, event="nightly-budget-exceeded")
+                                    return 0
+
                             except (Exception, SigtermException) as e:
                                 log("D3/D4", f"pre-D5 failure: {e}; restoring prepared state")
                                 state["phase"] = "prepared"
                                 runner.write_file(STATE_PATH, json.dumps(state))
-                                notify(runner, "warning", f"goose-cutover: pre-D5 failure ({e}); deploy remains prepared", instance="deploy-1", event="pre-d5-failure")
+                                notify(runner, "warning", f"goose-cutover: pre-D5 failure ({e}); deploy remains prepared", instance=notify_instance, event="pre-d5-failure")
                                 return 0
 
                             # Immediately before D5: write phase=deploying
                             state["phase"] = "deploying"
                             state["step"] = "deploying"
                             runner.write_file(STATE_PATH, json.dumps(state))
+
+                            turn_cut_snap: Optional[str] = None
+                            turn_cut_bin = runner.get_env("GOOSE_CUTOVER_TURN_CUT_NOTICE") if skip_quiet else None
+
+                            def send_turn_cut_notices() -> None:
+                                if not turn_cut_snap or not turn_cut_bin:
+                                    return
+                                try:
+                                    res_n = runner.run(
+                                        ["timeout", "180", turn_cut_bin, "notify", "--snapshot", turn_cut_snap],
+                                        user="dev",
+                                        check=False,
+                                    )
+                                    if res_n.rc != 0:
+                                        log("turn-cut", f"notify exited {res_n.rc} (non-fatal)")
+                                except Exception as ex:
+                                    log("turn-cut", f"notify failed (non-fatal): {ex}")
+                                finally:
+                                    runner.run(["rm", "-f", turn_cut_snap], user="dev", check=False)
 
                             # Execution D5-D8 (any failure past this point triggers rollback)
                             try:
@@ -1333,6 +1371,20 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
 
                                 restarted_goose_time = runner.now()
                                 restarted_goose = True
+                                if turn_cut_bin:
+                                    snap_candidate = f"/tmp/goose-cutover-turn-cut-{int(restarted_goose_time)}.json"
+                                    try:
+                                        res_s = runner.run(
+                                            ["timeout", "30", turn_cut_bin, "snapshot-goose", "--out", snap_candidate],
+                                            user="dev",
+                                            check=False,
+                                        )
+                                        if res_s.rc == 0:
+                                            turn_cut_snap = snap_candidate
+                                        else:
+                                            log("turn-cut", f"snapshot-goose exited {res_s.rc} (non-fatal)")
+                                    except Exception as ex:
+                                        log("turn-cut", f"snapshot-goose failed (non-fatal): {ex}")
                                 runner.run(["systemctl", "restart", "goose-serve"], check=True)
 
                                 # Poll curl /status up to 60s
@@ -1495,15 +1547,19 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                                 }
                                 runner.write_file(DEPLOYED_PATH, json.dumps(deployed_data))
                                 prune_gcroots(runner, extra_keep_prs=[state["pr"], prev_deployed_pr])
-                                notify(runner, "info", f"goose-cutover: PR #{state['pr']} live: {state['old_target']} -> {cand}", instance="deploy-1", event="deployed")
+                                send_turn_cut_notices()
+                                notify(runner, "info", f"goose-cutover: PR #{state['pr']} live: {state['old_target']} -> {cand}", instance=notify_instance, event="deployed")
                                 return 0
 
                             except (Exception, SigtermException) as e:
                                 log("deploy", f"Deploy failed during {state.get('step')}: {e}")
-                                return run_rollback(runner, state, state.get("step", "unknown"), str(e), restarted_goose, restarted_honkd)
+                                rb_rc = run_rollback(runner, state, state.get("step", "unknown"), str(e), restarted_goose, restarted_honkd)
+                                send_turn_cut_notices()
+                                return rb_rc
 
                     except BlockingIOError:
-                        log("D3", "pull-workstation.lock busy; returning to D2 polling loop")
+                        log("D3", "pull-workstation.lock busy; retrying")
+                        blockers["pull-workstation.lock busy"] = blockers.get("pull-workstation.lock busy", 0) + 1
                         runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
                         runner.sleep(30)
                         continue
@@ -1511,7 +1567,8 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False) -> 
                         runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
 
             except BlockingIOError:
-                log("D3", "reset-workspace.lock busy; returning to D2 polling loop")
+                log("D3", "reset-workspace.lock busy; retrying")
+                blockers["reset-workspace.lock busy"] = blockers.get("reset-workspace.lock busy", 0) + 1
                 runner.sleep(30)
                 continue
 
@@ -1670,7 +1727,7 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
         runner = RealRunner()
 
     if not argv:
-        print("usage: goose-cutover prepare <pr> [--dry-run] [--allow-noop] [--resume-merged] | deploy [--dry-run] [--recover] | status | --run <instance>", file=sys.stderr)
+        print("usage: goose-cutover prepare <pr> [--dry-run] [--allow-noop] [--resume-merged] | deploy [--dry-run] [--recover] [--nightly] | status | --run <instance>", file=sys.stderr)
         return 2
 
     cmd = argv[0]
@@ -1722,7 +1779,8 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
                 elif phase == "deploy":
                     dry_run = "dry" in tokens
                     recover = "recover" in tokens
-                    return run_deploy(runner, dry_run=dry_run, recover=recover)
+                    skip_quiet = "nightly" in tokens
+                    return run_deploy(runner, dry_run=dry_run, recover=recover, skip_quiet=skip_quiet)
                 else:
                     print(f"unknown phase in instance: {phase}", file=sys.stderr)
                     return 2
@@ -1779,12 +1837,15 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
         else:  # deploy
             dry_run = "--dry-run" in argv
             recover = "--recover" in argv
+            nightly = "--nightly" in argv
 
             parts = ["deploy"]
             if dry_run:
                 parts.append("dry")
             if recover:
                 parts.append("recover")
+            if nightly:
+                parts.append("nightly")
             parts.append("1")
             instance = "-".join(parts)
 
