@@ -34,6 +34,7 @@
     ./goose-config.nix
     ./goose-providers.nix
     ./goose-agent.nix
+    ./goose-poll-guard.nix
     ./mcp-catalog.nix
     ./breakglass.nix
     ./tmux.devbox.nix

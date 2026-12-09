@@ -189,6 +189,7 @@
       oc-tags = p.callPackage ./pkgs/oc-tags { };
       llm-ledger = p.callPackage ./pkgs/llm-ledger { };
       worker-scorecard = p.callPackage ./pkgs/worker-scorecard { };
+      goose-poll-guard = p.callPackage ./pkgs/goose-poll-guard { };
       # The honk rev the probe tests is the honk this flake deploys.
       goose-upgrade-probe = p.callPackage ./pkgs/goose-upgrade-probe { honkRev = honk.rev; };
       oc-throwaway-serve = p.callPackage ./pkgs/oc-throwaway-serve { };
@@ -2414,6 +2415,27 @@
           exit 1
         }
 
+        touch $out
+      '';
+
+      # goose-poll-guard (Phase 1 log-only PreToolUse hook): hermetic unit
+      # tests for classifier rules, exemptions, env gate, fail-open, and modes.
+      # Count PINNED like checks.worker-scorecard-tests.
+      goose-poll-guard-tests = devboxPkgs.runCommand "goose-poll-guard-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 ];
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        python3 pkgs/goose-poll-guard/test_poll_guard.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^Ran 34 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 34 tests'. If you added or removed" >&2
+          echo "tests deliberately, update the count here in the same commit." >&2
+          exit 1
+        }
+        grep -q '^OK$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: goose-poll-guard suite did not report OK." >&2
+          exit 1
+        }
         touch $out
       '';
 

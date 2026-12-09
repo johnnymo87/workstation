@@ -882,6 +882,17 @@ in
         # commands run in this cgroup as before. Like the floor, this reaches
         # goose at its next restart (environment), nightly at the latest.
         "GOOSE_SHELL=${goose-tool-shell}/bin/bash"
+
+        # Worker poll-guard PreToolUse hook (users/dev/goose-poll-guard.nix,
+        # pkgs/goose-poll-guard). Env-gated so standalone `goose run` lanes and
+        # interactive CLI sessions exit 0 immediately; inside goose-serve,
+        # coordinators and untagged/exempt sessions are skipped by the hook.
+        # Phase 1: log-only (records would-redirect events to
+        # ~/.local/state/poll-guard/events.jsonl, never blocks). Instant kill-
+        # switch: `touch ~/.local/state/poll-guard/disabled`. Live at next
+        # goose-serve restart (restartIfChanged = false; nightly at latest).
+        "WORKER_GUARD=1"
+        "POLL_GUARD_MODE=log-only"
       ];
       # Tool commands no longer live in this cgroup, so stopping the unit no
       # longer kills them; without this they would outlive goose and the turn
