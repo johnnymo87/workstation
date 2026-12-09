@@ -21,11 +21,13 @@
 # circuit breaker, since the open draft already stops the next runs (exit 3).
 # This script never merges anything itself.
 #
-# BACKLOG. One run takes at most about 24,000 characters of her text
-# (curator.MAX_BATCH_CHARS); the rest wait for the next runs, so a backlog of her
-# never-reviewed skills is worked off a batch a day.
+# BACKLOG. One run takes everything due (eternal-machinery bead 467x2): the curator
+# works as goose sessions in bin/goose-sandbox, at most 15 skills a session, as many
+# as its --budget (200m) allows, then one fact-checked PR. A run cut short by the
+# budget or a failed later session opens a partial PR, and the rest waits a day.
 #
-# SPEND. One opus conversation per run, and only when a skill is due. Nothing
+# SPEND. Goose sessions through the 3457 model proxy plus one opus fact check per
+# run, and only when a skill is due. Nothing
 # due means no model call at all. While a curator PR for the profile is still
 # open the CLI refuses (exit 3) before any model call; that is NORMAL and is
 # logged as success here.
@@ -57,10 +59,12 @@
 #   held          circuit breaker: $STATE_DIR/hold exists (see below)
 #   fetch-failed  `git fetch origin main` in the root failed
 #   stale-root    the root's agentos/, agent_spec/, bin/skill-curator or
+#                 bin/goose-sandbox, scripts/skill_auditor/relay.py or
 #                 agent_skills/README.md differ from origin/main or have local
 #                 edits, i.e. the curator code on disk is not main's
 #   stack-down    the AgentOS DB (127.0.0.1:5434), the OAuth proxy
-#                 (127.0.0.1:4318) or codex (localhost:4010) does not accept a
+#                 (127.0.0.1:4318), codex (localhost:4010) or the goose model
+#                 proxy (127.0.0.1:3457) does not accept a
 #                 TCP connection (overridable for tests: EM_SKILL_CURATOR_DB_ADDR,
 #                 _PROXY_ADDR, _CODEX_ADDR as host:port)
 #
@@ -104,11 +108,17 @@ lib.mkIf isDevbox {
         pkgs.gnugrep
         pkgs.gnused
         pkgs.util-linux
-      ]}:$PATH"
+        # bin/goose-sandbox (eternal-machinery bead 467x2): the curator's model work is
+        # goose sessions in bwrap. goose itself comes from ~/.nix-profile/bin.
+        pkgs.bubblewrap
+        pkgs.curl
+      ]}:$HOME/.nix-profile/bin:$PATH"
 
       ROOT="$HOME/projects/eternal-machinery"
       PROFILE="''${EM_SKILL_CURATOR_PROFILE:-warrior_f}"
-      RUN_TIMEOUT="''${EM_SKILL_CURATOR_TIMEOUT:-30m}"
+      # The run bounds itself (bin/skill-curator run --budget, 200m by default): sessions
+      # of at most 15 skills, as many as the budget allows, then one fact-checked PR.
+      RUN_TIMEOUT="''${EM_SKILL_CURATOR_TIMEOUT:-230m}"
       STATE_DIR="$HOME/.local/state/em-skill-curator"
       STATUS_FILE="$STATE_DIR/status.json"
       HOLD_FILE="$STATE_DIR/hold"
@@ -117,8 +127,10 @@ lib.mkIf isDevbox {
       DB_ADDR="''${EM_SKILL_CURATOR_DB_ADDR:-127.0.0.1:5434}"
       PROXY_ADDR="''${EM_SKILL_CURATOR_PROXY_ADDR:-127.0.0.1:4318}"
       CODEX_ADDR="''${EM_SKILL_CURATOR_CODEX_ADDR:-localhost:4010}"
+      # The model proxy the goose sessions reach through the sandbox relay.
+      GOOSE_PROXY_ADDR="''${EM_SKILL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
       # The curator's own code and rules; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/skill-curator agent_skills/README.md)
+      WATCHED=(agentos agent_spec bin/skill-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md)
 
       log() { echo "[em-skill-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -225,7 +237,7 @@ lib.mkIf isDevbox {
         timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "''${addr%:*}" "''${addr##*:}" 2>/dev/null
       }
       down=""
-      for pair in "AgentOS-DB=$DB_ADDR" "OAuth-proxy=$PROXY_ADDR" "codex=$CODEX_ADDR"; do
+      for pair in "AgentOS-DB=$DB_ADDR" "OAuth-proxy=$PROXY_ADDR" "codex=$CODEX_ADDR" "goose-proxy=$GOOSE_PROXY_ADDR"; do
         if ! probe "''${pair#*=}"; then
           down="$down ''${pair%%=*}(''${pair#*=})"
         fi
@@ -327,8 +339,8 @@ lib.mkIf isDevbox {
       ExecStart = "%h/.local/bin/em-skill-curator";
       StandardOutput = "journal";
       StandardError = "journal";
-      TimeoutStartSec = "40min";
-      MemoryMax = "2G";
+      TimeoutStartSec = "240min";
+      MemoryMax = "4G";
       MemorySwapMax = "0";
       Nice = 10;
       Environment = [
