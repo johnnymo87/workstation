@@ -9,13 +9,9 @@
 # merge."; 2026-11-28: "curator may rewrite" and "switch it on". Beads:
 # eternal-machinery-xe9gl.151.3 and .7.
 #
-# It superseded the hand curator's timer (em-skill-curator.nix, held since
-# 2026-11-17 and removed 2026-12-06, eternal-machinery-y728q). The hand
-# curator's code (bin/skill-curator) stays in eternal-machinery and is run by
-# hand, if at all.
-#
-# SPEND. One Sonnet call per character with new pages, nothing when there are
-# none. While a journal-curator PR of the profile is still open the CLI refuses
+# SPEND. One goose session per character with new pages (bin/goose-sandbox,
+# through the 3457 model proxy, eternal-machinery bead 467x2), plus a fact check
+# for each skill patch, and nothing when there are no new pages. While a journal-curator PR of the profile is still open the CLI refuses
 # (exit 3) before any model call; that is NORMAL and logged as success here.
 #
 # WHERE IT RUNS. From the eternal-machinery primary root, kept at origin/main
@@ -29,10 +25,12 @@
 #
 # GUARDS (each skips with exit 0 and a status.json outcome, no model call):
 # busy, held (circuit breaker), fetch-failed, stale-root (agentos/, agent_spec/,
-# bin/journal-curator or scripts/tec/history_shell.py differ from origin/main
+# bin/journal-curator, bin/goose-sandbox, scripts/skill_auditor/relay.py or
+# scripts/tec/history_shell.py differ from origin/main
 # after the run's own fast-forward of the root, which refuses on local commits or
 # edits in the way),
-# stack-down (DB, proxy or the history shell socket).
+# stack-down (DB, proxy, the goose model proxy 127.0.0.1:3457 or the history
+# shell socket).
 #
 # CIRCUIT BREAKER. After a run that may have spent and left something to look
 # at (exit 4, a timeout, or exit 1 with a new run folder under
@@ -64,11 +62,17 @@ lib.mkIf isDevbox {
         pkgs.gnugrep
         pkgs.gnused
         pkgs.util-linux
-      ]}:$PATH"
+        # bin/goose-sandbox (eternal-machinery bead 467x2): each character night is a
+        # goose session in bwrap. goose itself comes from ~/.nix-profile/bin.
+        pkgs.bubblewrap
+        pkgs.curl
+      ]}:$HOME/.nix-profile/bin:$PATH"
 
       ROOT="$HOME/projects/eternal-machinery"
       PROFILE="''${EM_JOURNAL_CURATOR_PROFILE:-warrior_f}"
-      RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-30m}"
+      # The run bounds itself (bin/journal-curator run --budget, 150m by default):
+      # a character it does not reach is left for the next night.
+      RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-180m}"
       STATE_DIR="$HOME/.local/state/em-journal-curator"
       STATUS_FILE="$STATE_DIR/status.json"
       HOLD_FILE="$STATE_DIR/hold"
@@ -76,9 +80,11 @@ lib.mkIf isDevbox {
       RUN_ROOT="''${XDG_DATA_HOME:-$HOME/.local/share}/eternal-machinery/curator"
       DB_ADDR="''${EM_JOURNAL_CURATOR_DB_ADDR:-127.0.0.1:5434}"
       PROXY_ADDR="''${EM_JOURNAL_CURATOR_PROXY_ADDR:-127.0.0.1:4318}"
+      # The model proxy the goose sessions reach through the sandbox relay.
+      GOOSE_PROXY_ADDR="''${EM_JOURNAL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
       HS_SOCK="''${AGENTOS_HISTORY_SHELL_SOCKET:-/run/em-history-shell/sock}"
       # The curator's own code and rules; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/journal-curator scripts/tec/history_shell.py)
+      WATCHED=(agentos agent_spec bin/journal-curator bin/goose-sandbox scripts/skill_auditor/relay.py scripts/tec/history_shell.py)
 
       log() { echo "[em-journal-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -191,7 +197,7 @@ lib.mkIf isDevbox {
         timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "''${addr%:*}" "''${addr##*:}" 2>/dev/null
       }
       down=""
-      for pair in "AgentOS-DB=$DB_ADDR" "OAuth-proxy=$PROXY_ADDR"; do
+      for pair in "AgentOS-DB=$DB_ADDR" "OAuth-proxy=$PROXY_ADDR" "goose-proxy=$GOOSE_PROXY_ADDR"; do
         if ! probe "''${pair#*=}"; then
           down="$down ''${pair%%=*}(''${pair#*=})"
         fi
@@ -295,8 +301,8 @@ lib.mkIf isDevbox {
       ExecStart = "%h/.local/bin/em-journal-curator";
       StandardOutput = "journal";
       StandardError = "journal";
-      TimeoutStartSec = "40min";
-      MemoryMax = "2G";
+      TimeoutStartSec = "190min";
+      MemoryMax = "4G";
       MemorySwapMax = "0";
       Nice = 10;
       Environment = [
