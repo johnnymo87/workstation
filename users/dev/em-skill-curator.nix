@@ -21,11 +21,13 @@
 # circuit breaker, since the open draft already stops the next runs (exit 3).
 # This script never merges anything itself.
 #
-# BACKLOG. One run takes at most about 24,000 characters of her text
-# (curator.MAX_BATCH_CHARS); the rest wait for the next runs, so a backlog of her
-# never-reviewed skills is worked off a batch a day.
+# BACKLOG. One run takes everything due (eternal-machinery bead 467x2): the curator
+# works as goose sessions in bin/goose-sandbox, at most 15 skills a session, as many
+# as its --budget (200m) allows, then one fact-checked PR. A run cut short by the
+# budget or a failed later session opens a partial PR, and the rest waits a day.
 #
-# SPEND. One opus conversation per run, and only when a skill is due. Nothing
+# SPEND. Goose sessions through the 3457 model proxy plus one opus fact check per
+# run, and only when a skill is due. Nothing
 # due means no model call at all. While a curator PR for the profile is still
 # open the CLI refuses (exit 3) before any model call; that is NORMAL and is
 # logged as success here.
