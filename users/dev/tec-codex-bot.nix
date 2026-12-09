@@ -60,9 +60,14 @@
 #   (tec-codex-toi.9.30): a restricted service-account key in OpenAI project
 #   tec-codex-bot, which allows only text-embedding-3-small, has a $5/month
 #   enforced hard limit and 60 RPM / 60k TPM, so /health says "key": "own".
-#   The agents' openai_api_key is untouched. The bot process and the prune
-#   timer get no key. A rotated key file needs
-#   `systemctl --user restart tec-codex-bot-api`.
+#   The agents' openai_api_key is untouched. The prune timer gets no key.
+#   The bot process gets the same bot-project key FILE as
+#   CODEX_BOT_LLM_API_KEY_FILE, for the conversational chat (tec-codex-toi.9.51,
+#   docs/proposals/2026-12-09-conversational-bot.md in tec-codex): chat stays
+#   off unless bot.env also lists CODEX_BOT_CHAT_CHANNEL_IDS, and the bot
+#   refuses to start (exit 2) if that file holds the agents' key. The project
+#   must allow the chat model for chat to work. A rotated key file needs
+#   `systemctl --user restart tec-codex-bot-api tec-codex-bot`.
 # - MemoryMax caps: devbox is short of memory, and a runaway must not touch
 #   the live stack. Logs go to the journal:
 #   journalctl --user -u tec-codex-bot -u tec-codex-bot-api
@@ -160,7 +165,7 @@ lib.mkIf isDevbox {
 
   systemd.user.services.tec-codex-bot = {
     Unit = commonUnit // {
-      Description = "tec-codex Mode A Discord bot (/search, wiki+forum)";
+      Description = "tec-codex Mode A Discord bot (/search and chat, wiki+forum)";
       ConditionPathExists = [ venvPython tokenPath ];
       Requires = [ "tec-codex-bot-api.service" ];
       After = [ "tec-codex-bot-api.service" ];
@@ -168,6 +173,7 @@ lib.mkIf isDevbox {
     Service = commonService // {
       Environment = [
         "CODEX_BOT_API_URL=http://127.0.0.1:${toString apiPort}"
+        "CODEX_BOT_LLM_API_KEY_FILE=${botOpenaiKeyFile}"
         "CODEX_QUERY_LOG_PATH="
         "UV_PYTHON_DOWNLOADS=never"
         # discord.py connects with aiohttp, which uses Python's default SSL
