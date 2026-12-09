@@ -1,29 +1,34 @@
-# Goose PreToolUse poll-guard plugin (cloudbox workers, log-only Phase 1).
+# Goose PreToolUse poll-guard plugin (cloudbox workers, Phase 1 log-only).
 #
-# Deploys the user-scope plugin at ~/.agents/plugins/poll-guard/hooks/hooks.json
-# as a real file (not a store symlink) pointing at the stable profile binary
+# Deploys the project-scope plugin inside goose-serve's dedicated working
+# directory (~/.local/state/goose-serve/.agents/plugins/poll-guard/hooks/hooks.json)
+# as a real file pointing at the stable profile binary
 # ~/.nix-profile/bin/goose-poll-guard.
+#
+# WHY IN goose-serve's WORKING DIRECTORY (NOT ~/.agents/plugins):
+#   goose loads hooks from `<process cwd>/.agents/plugins` AND `~/.agents/plugins`
+#   (crates/goose/src/plugins/discovery.rs). Putting this plugin in
+#   `~/.agents/plugins` would expose it to EVERY goose invocation on cloudbox --
+#   including unattended `goose run` lanes (whose rendered-surface preflight
+#   forbids `~/.agents/plugins` in HOST_PERTURBING_PATHS) and interactive CLI
+#   `goose`. Placing it under `goose-serve.service`'s dedicated
+#   `WorkingDirectory = /home/dev/.local/state/goose-serve` guarantees that ONLY
+#   `goose-serve` ever discovers or spawns it, while `~/.agents/plugins` stays
+#   absent. `WORKER_GUARD=1` remains as belt-and-suspenders.
 #
 # WHY A STABLE PROFILE PATH IN hooks.json:
 #   goose-serve initializes HookManager::load() ONCE at startup (AcpServer::services
 #   OnceCell) and carries restartIfChanged=false. Pointing hooks.json at
 #   ~/.nix-profile/bin/goose-poll-guard means:
-#     - once goose-serve has loaded hooks.json (after the next restart), subsequent
+#     - once goose-serve has loaded hooks.json (after its next restart), subsequent
 #       classifier updates deploy immediately via home-manager switch with no
 #       goose-serve restart;
 #     - instant rollback is `touch ~/.local/state/poll-guard/disabled` (or writing
 #       `off` / `log-only` to `~/.local/state/poll-guard/mode`).
-#
-# WHY NO skills/ SUBDIR:
-#   ~/.agents/plugins/ is user-scope and also discovered by unattended `goose run`
-#   lanes. Keeping this plugin hooks-only (no skills/) guarantees zero change to
-#   rendered system prompts or skills indices; WORKER_GUARD=1 (set only on
-#   goose-serve.service in hosts/cloudbox/configuration.nix) makes lanes and CLI
-#   goose exit 0 immediately.
 { config, lib, pkgs, localPkgs, isCloudbox, ... }:
 
 let
-  rel = ".agents/plugins/poll-guard/hooks/hooks.json";
+  rel = ".local/state/goose-serve/.agents/plugins/poll-guard/hooks/hooks.json";
   hooksJson = pkgs.writeText "poll-guard-hooks.json" (builtins.toJSON {
     hooks = {
       PreToolUse = [

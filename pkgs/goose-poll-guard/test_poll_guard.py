@@ -249,6 +249,47 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(res.rule, "deprecated_monitor")
         self.assertEqual(res.wait_kind, "pr_poll")
 
+    def test_blocking_gh_watch_caught_and_prose_exempt(self):
+        for cmd in [
+            "gh pr checks 42 --watch",
+            "gh pr checks 42 -R owner/repo -w",
+            "gh run watch 99999 --exit-status",
+        ]:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertTrue(res.matched, cmd)
+            self.assertEqual(res.rule, "blocking_watch", cmd)
+            self.assertEqual(res.wait_kind, "pr_poll", cmd)
+
+        for prose in [
+            'git commit -m "ban gh pr checks --watch and gh run watch"',
+            'rg -n "monitor-pr.py" docs/',
+            "gh pr checks 42 --repo owner/repo",
+        ]:
+            res = pg.classify_command(prose, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"should not match: {prose}")
+
+    def test_quoted_loops_and_quoted_bash_in_heredoc_header_exempt(self):
+        cmds = [
+            'git commit -m "fix: replace while true; do sleep 60; done loops"',
+            'bd note proj-1 "previously ran for i in $(seq 1 40); do gh pr checks 1; sleep 30; done"',
+            'gh pr comment 1 --body "Stop doing until ok; do sleep 20; done"',
+            "gh pr create --title 'catch bash sleep loops' --body-file - <<'EOF'\nfor i in $(seq 1 40); do gh pr view 1; sleep 60; done\nEOF",
+            "bd create --title 'fix sh wrapper' --body - <<'EOF'\nsleep 300\nEOF",
+        ]
+        for cmd in cmds:
+            res = pg.classify_command(cmd, allow_tmp_script_read=False)
+            self.assertFalse(res.matched, f"quoted prose/heredoc falsely matched: {cmd}")
+
+    def test_large_unclosed_for_input_stays_linear(self):
+        # Regression: quadratic regex on 20KB unclosed `for` words previously took >10s.
+        import time as _time
+        crafted = "for " * 4000 + "echo ok"
+        t0 = _time.monotonic()
+        res = pg.classify_command(crafted, allow_tmp_script_read=False)
+        elapsed = _time.monotonic() - t0
+        self.assertFalse(res.matched)
+        self.assertLess(elapsed, 0.5, f"loop scanner took {elapsed:.2f}s (expected linear)")
+
 
 class RuntimeAndHookContractTests(unittest.TestCase):
     def setUp(self):
@@ -348,8 +389,9 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertFalse((self.state_dir / "events.jsonl").exists())
 
-    def test_mode_file_overrides_env(self):
+    def test_mode_file_is_downgrade_only(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        # Can lower enforce -> log-only
         (self.state_dir / "mode").write_text("log-only\n")
         res = self._run_hook(
             self._payload("sleep 600"),
@@ -358,6 +400,26 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
         self.assertEqual(events[0]["outcome"], "would_deny")
+
+        # Cannot escalate log-only -> enforce (enforces Phase 1 no-enforcement invariant in code)
+        (self.state_dir / "mode").write_text("enforce\n")
+        res2 = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"},
+        )
+        self.assertEqual(res2.returncode, 0)
+        events2 = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(events2[-1]["outcome"], "would_deny")
+
+        # Can lower log-only -> off
+        (self.state_dir / "mode").write_text("off\n")
+        res3 = self._run_hook(
+            self._payload("sleep 600"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"},
+        )
+        self.assertEqual(res3.returncode, 0)
+        events3 = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events3), 2)
 
     def test_coordinator_working_dir_exempt(self):
         res = self._run_hook(
