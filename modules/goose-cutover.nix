@@ -7,6 +7,7 @@ let
   goose-cutover = pkgs.callPackage ../pkgs/goose-cutover {
     inherit goose-link driftAlert;
     cfp-prefetch = pkgs.callPackage ../pkgs/cfp-prefetch { };
+    turn-cut-notice = pkgs.callPackage ../pkgs/turn-cut-notice { };
   };
 in
 {

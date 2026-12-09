@@ -3210,8 +3210,8 @@
       } ''
         cd ${self}
         python3 pkgs/goose-cutover/test_goose_cutover.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q 'Ran 90 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 90 goose-cutover tests." >&2
+        grep -q 'Ran 98 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 98 goose-cutover tests." >&2
           exit 1
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {
