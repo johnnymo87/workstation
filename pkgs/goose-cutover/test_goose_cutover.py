@@ -2221,5 +2221,340 @@ class NightlyDeployTest(unittest.TestCase):
         self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
 
 
+class TestSyncNightly(unittest.TestCase):
+    def _setup_sync_runner(self, *, old_target="/nix/store/old-goose-1.61.1-patched.3", cand="/nix/store/cand-goose-1.62.0-patched.1"):
+        runner = setup_standard_runner()
+        runner.env["GOOSE_CUTOVER_HOST"] = "devbox"
+        runner.env["GOOSE_CUTOVER_PROBE_MODEL"] = "claude-haiku-5-5"
+        runner.env["GOOSE_CUTOVER_TURN_CUT_NOTICE"] = "/nix/store/fake-tcn/bin/turn-cut-notice"
+        runner.files["/home/dev/.local/share/goose/sessions/sessions.db"] = "sqlite-db"
+        runner.files["/tmp/reset-workspace.lock"] = ""
+
+        current_link = {"path": old_target, "prev": "/nix/store/prev"}
+
+        def gl_handler(a, u, e, c):
+            if a[1] == "status":
+                return RunResult(0, f"current={current_link['path']}\nprevious={current_link['prev']}\npinned={cand}\n")
+            if a[1] == "set":
+                current_link["prev"] = current_link["path"]
+                current_link["path"] = a[2]
+                return RunResult(0, "")
+            return RunResult(0, "")
+
+        def nix_build_handler(a, u, e, c):
+            out_idx = a.index("--out-link") + 1
+            runner.links[a[out_idx]] = cand
+            return RunResult(0, "")
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, "ExecStart={ path=/nix/store/honkd/bin/honkd ; argv_0=honkd }\n")
+            return RunResult(0, "")
+
+        # Update /proc/555/exe dynamically to match current_link on restart
+        def restart_handler(a, u, e, c):
+            runner.links["/proc/555/exe"] = f"{current_link['path']}/bin/goose"
+            return RunResult(0, "")
+
+        def acp_handler(a, u, e, c):
+            ver = goose_cutover.get_candidate_upstream_version(current_link["path"])
+            return RunResult(0, json.dumps({"result": {"agentInfo": {"version": ver}}}))
+
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "goose-link", gl_handler))
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[:2] == ["nix", "build"], nix_build_handler))
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl" and "show" in a, sys_handler))
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[:3] == ["systemctl", "restart", "goose-serve"], restart_handler))
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "curl" and any("/acp" in x for x in a), acp_handler))
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: len(a) >= 4 and a[0] == "timeout" and a[2] == "/nix/store/fake-tcn/bin/turn-cut-notice",
+            lambda a, u, e, c: RunResult(0, ""),
+        ))
+        runner.links["/proc/555/exe"] = f"{old_target}/bin/goose"
+        runner.links["/proc/777/exe"] = "/nix/store/honkd/bin/honkd"
+        runner.files["/proc/777/exe"] = "honkd"
+        return runner, old_target, cand
+
+    def test_sync_launcher_starts_unit(self):
+        runner = setup_standard_runner()
+        runner.files["/proc/self/cgroup"] = "0::/user.slice/user-1000.slice/session-1.scope\n"
+        rc = goose_cutover.main(["sync", "--nightly"], runner=runner)
+        self.assertEqual(rc, 0)
+        started = [c["argv"] for c in runner.calls if "systemctl" in c["argv"] and "start" in c["argv"]]
+        self.assertTrue(any("goose-cutover@sync-nightly-1.service" in cmd for cmd in started))
+
+        runner2 = setup_standard_runner()
+        runner2.files["/proc/self/cgroup"] = "0::/user.slice/user-1000.slice/session-1.scope\n"
+        rc2 = goose_cutover.main(["sync", "--dry-run", "--force"], runner=runner2)
+        self.assertEqual(rc2, 0)
+        started2 = [c["argv"] for c in runner2.calls if "systemctl" in c["argv"] and "start" in c["argv"]]
+        self.assertTrue(any("goose-cutover@sync-dry-force-1.service" in cmd for cmd in started2))
+
+    def test_sync_noop_when_already_on_pinned(self):
+        same = "/nix/store/cand-goose-1.62.0-patched.1"
+        runner, _, _ = self._setup_sync_runner(old_target=same, cand=same)
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+        self.assertFalse(any(c["argv"][:3] == ["systemctl", "restart", "goose-serve"] for c in runner.calls))
+        self.assertTrue(any("worktree" in c["argv"] and "remove" in c["argv"] for c in runner.calls))
+
+    def test_sync_dry_run_reports_change_without_flipping(self):
+        runner, _, _ = self._setup_sync_runner()
+        rc = goose_cutover.main(["--run", "sync-dry-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+        self.assertFalse(any(c["argv"][:3] == ["systemctl", "restart", "goose-serve"] for c in runner.calls))
+
+    def test_sync_nightly_happy_path_with_turn_cut_and_custom_probe_model(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        for name in (
+            "sessions-1699000100-sync.db",
+            "sessions-1699000200-sync.db",
+            "sessions-1699000300-sync.db",
+        ):
+            runner.files[f"{goose_cutover.BACKUPS_DIR}/{name}"] = "backup"
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+
+        # Verify sync-state.json updated cleanly
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "synced")
+        self.assertEqual(st["store_path"], cand)
+        self.assertEqual(st["version"], "1.62.0")
+        self.assertNotIn("failed_candidate", st)
+
+        # Verify custom probe model used
+        honk_launches = [c["argv"] for c in runner.calls if "launch" in c["argv"] and "--model" in c["argv"]]
+        self.assertTrue(len(honk_launches) >= 1)
+        self.assertIn("claude-haiku-5-5", honk_launches[0])
+
+        # Verify turn-cut snapshot before restart and notify after
+        snap_idx = next(i for i, c in enumerate(runner.calls) if "snapshot-goose" in c["argv"])
+        restart_idx = next(i for i, c in enumerate(runner.calls) if c["argv"][:3] == ["systemctl", "restart", "goose-serve"])
+        notify_idx = next(i for i, c in enumerate(runner.calls) if "/nix/store/fake-tcn/bin/turn-cut-notice" in c["argv"] and "notify" in c["argv"])
+        self.assertLess(snap_idx, restart_idx)
+        self.assertLess(restart_idx, notify_idx)
+
+        # Verify old sync backups pruned
+        rm_calls = [c["argv"] for c in runner.calls if c["argv"][:2] == ["rm", "-f"]]
+        self.assertTrue(any("sessions-1699000100-sync.db" in " ".join(c) for c in rm_calls))
+
+        # Verify no nixos-rebuild / switch-to-configuration was called
+        self.assertFalse(any("switch-to-configuration" in " ".join(c["argv"]) for c in runner.calls))
+
+    def test_sync_rollback_on_probe_failure_blacklists_candidate_no_revert_pr(self):
+        # Manual sync (non-nightly) runs control PONG probe; passing control blacklists candidate
+        runner, old_target, cand = self._setup_sync_runner()
+        tail_calls = {"n": 0}
+        def tail_handler(a, u, e, c):
+            tail_calls["n"] += 1
+            if tail_calls["n"] == 1:
+                return RunResult(0, "CRASH\n")
+            return RunResult(0, "PONG\n")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: "tail" in a and "--text-only" in a, tail_handler))
+
+        rc = goose_cutover.main(["--run", "sync-1"], runner=runner)
+        self.assertEqual(rc, 1)
+
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "rolled-back")
+        self.assertEqual(st["failed_candidate"], cand)
+
+        # Rolled back link to old_target
+        set_calls = [c["argv"] for c in runner.calls if c["argv"][:2] == ["goose-link", "set"]]
+        self.assertEqual(set_calls[0][2], cand)
+        self.assertEqual(set_calls[-1][2], old_target)
+
+        # Never opens a revert PR on main
+        self.assertFalse(any(c["argv"][:3] == ["gh", "pr", "create"] for c in runner.calls))
+        self.assertFalse(any("revert" in c["argv"] for c in runner.calls))
+
+        # Error alert sent
+        alerts = [c["argv"] for c in runner.calls if "opencode-drift-alert" in c["argv"][0]]
+        self.assertTrue(any("[ERROR]" in " ".join(a) and "rolled back" in " ".join(a) for a in alerts))
+
+    def test_sync_nightly_probe_failure_aborts_fast_and_retries_next_night(self):
+        # Nightly sync skips slow control probe on rollback, restores old_target fast,
+        # and leaves candidate un-blacklisted so next night retries.
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: "tail" in a and "--text-only" in a,
+            lambda a, u, e, c: RunResult(0, "TIMEOUT\n"),
+        ))
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 1)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "probe-aborted")
+        self.assertNotIn("failed_candidate", st)
+        # Only ONE honk launch (the candidate probe, no second control probe during nightly rollback)
+        honk_launches = [c["argv"] for c in runner.calls if "launch" in c["argv"] and "--model" in c["argv"]]
+        self.assertEqual(len(honk_launches), 1)
+        alerts = [c["argv"] for c in runner.calls if "opencode-drift-alert" in c["argv"][0]]
+        self.assertTrue(any("[WARNING]" in " ".join(a) and "retry next night" in " ".join(a) for a in alerts))
+
+    def test_sync_skips_failed_candidate_until_force(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.files[goose_cutover.SYNC_STATE_PATH] = json.dumps({
+            "phase": "rolled-back",
+            "failed_candidate": cand,
+        })
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+
+        # With --force, proceeds and clears failed_candidate
+        rc2 = goose_cutover.main(["--run", "sync-nightly-force-1"], runner=runner)
+        self.assertEqual(rc2, 0)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "synced")
+        self.assertNotIn("failed_candidate", st)
+
+    def test_sync_environmental_rollback_does_not_blacklist_candidate(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: "tail" in a and "--text-only" in a,
+            lambda a, u, e, c: RunResult(0, "TIMEOUT\n"),
+        ))
+        rc = goose_cutover.main(["--run", "sync-1"], runner=runner)
+        self.assertEqual(rc, 1)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "environmental-rollback")
+        self.assertNotIn("failed_candidate", st)
+        alerts = [c["argv"] for c in runner.calls if "opencode-drift-alert" in c["argv"][0]]
+        self.assertTrue(any("[WARNING]" in " ".join(a) and "environmental" in " ".join(a) for a in alerts))
+
+    def test_sync_lock_timeout_defers_cleanly(self):
+        runner, _, _ = self._setup_sync_runner()
+        runner.flock_busy.add("/tmp/reset-workspace.lock")
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+        alerts = [c["argv"] for c in runner.calls if "opencode-drift-alert" in c["argv"][0]]
+        self.assertTrue(any("timed out waiting for locks" in " ".join(a) for a in alerts))
+
+    def test_sync_rollback_failure_returns_3(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: "tail" in a and "--text-only" in a,
+            lambda a, u, e, c: RunResult(0, "CRASH\n"),
+        ))
+        set_count = {"n": 0}
+        def failing_rollback_set(a, u, e, c):
+            if a[1] == "set":
+                set_count["n"] += 1
+                if set_count["n"] == 2:
+                    return RunResult(1, "", "disk error")
+            if a[1] == "status":
+                return RunResult(0, f"current={cand if set_count['n'] >= 1 else old_target}\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "goose-link", failing_rollback_set))
+
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 3)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "rollback-failed")
+        alerts = [c["argv"] for c in runner.calls if "opencode-drift-alert" in c["argv"][0]]
+        self.assertTrue(any("ROLLBACK FAILED" in " ".join(a) for a in alerts))
+
+    def test_status_reads_sync_state_when_state_json_absent(self):
+        runner = setup_standard_runner()
+        runner.files[goose_cutover.SYNC_STATE_PATH] = json.dumps({"phase": "synced", "version": "1.62.0"})
+        rc = goose_cutover.main(["status"], runner=runner)
+        self.assertEqual(rc, 0)
+
+    def test_sync_skips_human_rolled_back_candidate_in_previous(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        # Simulate human `sudo goose-link rollback`: previous == cand, no environmental-rollback state
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a == ["goose-link", "status"],
+            lambda a, u, e, c: RunResult(0, f"current={old_target}\nprevious={cand}\npinned={cand}\n"),
+        ))
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+
+        # Environmental rollback for the same candidate DOES retry next night
+        runner2, old_target2, cand2 = self._setup_sync_runner()
+        runner2.files[goose_cutover.SYNC_STATE_PATH] = json.dumps({
+            "phase": "environmental-rollback",
+            "candidate": cand2,
+        })
+        orig_calls = {"set": 0}
+        def gl_env_retry(a, u, e, c):
+            if a[1] == "status":
+                cur = cand2 if orig_calls["set"] >= 1 else old_target2
+                prev = old_target2 if orig_calls["set"] >= 1 else cand2
+                return RunResult(0, f"current={cur}\nprevious={prev}\npinned={cand2}\n")
+            if a[1] == "set":
+                orig_calls["set"] += 1
+                runner2.links["/proc/555/exe"] = f"{a[2]}/bin/goose"
+                return RunResult(0, "")
+            return RunResult(0, "")
+        runner2.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "goose-link", gl_env_retry))
+        runner2.cmd_handlers.insert(0, (
+            lambda a, u, c: a[0] == "curl" and any("/acp" in x for x in a),
+            lambda a, u, e, c: RunResult(0, json.dumps({"result": {"agentInfo": {"version": "1.62.0"}}})),
+        ))
+        runner2.cmd_handlers.insert(0, (
+            lambda a, u, c: a[:3] == ["systemctl", "restart", "goose-serve"],
+            lambda a, u, e, c: RunResult(0, ""),
+        ))
+        rc2 = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner2)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(orig_calls["set"], 1)
+
+    def test_sync_stall_watch_failure_treated_as_environmental(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[0] == "journalctl" and any("stall-watch.service" in x for x in a),
+            lambda a, u, e, c: RunResult(0, json.dumps({"ts": int(runner.now() * 1000) + 5000, "ok": False}) + "\n"),
+        ))
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 1)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "probe-aborted")
+        self.assertEqual(st["step"], "stall-watch-check")
+        self.assertNotIn("failed_candidate", st)
+
+    def test_sync_pre_flip_build_failure_records_phase_and_cleans_worktree(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.cmd_handlers.insert(0, (
+            lambda a, u, c: a[:2] == ["nix", "build"],
+            lambda a, u, e, c: RunResult(1, "", "build error"),
+        ))
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 1)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "pre-flip-failed")
+        self.assertTrue(any("worktree" in c["argv"] and "remove" in c["argv"] for c in runner.calls))
+        self.assertFalse(any(c["argv"][:2] == ["goose-link", "set"] for c in runner.calls))
+
+    def test_sync_succeeds_when_reset_workspace_lock_absent(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        del runner.files["/tmp/reset-workspace.lock"]
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "synced")
+
+    def test_prepare_and_deploy_refused_on_non_cloudbox_host(self):
+        runner = setup_standard_runner()
+        runner.env["GOOSE_CUTOVER_HOST"] = "devbox"
+        runner.files["/proc/self/cgroup"] = "0::/user.slice/user-1000.slice/session-1.scope\n"
+        self.assertEqual(goose_cutover.main(["prepare", "902"], runner=runner), 2)
+        self.assertEqual(goose_cutover.main(["deploy"], runner=runner), 2)
+        runner.files["/proc/self/cgroup"] = "0::/system.slice/goose-cutover@deploy-1.service\n"
+        self.assertEqual(goose_cutover.main(["--run", "deploy-1"], runner=runner), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

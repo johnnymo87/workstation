@@ -4,8 +4,12 @@
 let
   goose-link = pkgs.callPackage ../pkgs/goose-link { };
   driftAlert = pkgs.callPackage ../pkgs/opencode-drift-alert { };
+  hostName = config.networking.hostName;
+  probeModel =
+    if hostName == "devbox" then "claude-haiku-5-5"
+    else "claude-haiku-4-5@20251001";
   goose-cutover = pkgs.callPackage ../pkgs/goose-cutover {
-    inherit goose-link driftAlert;
+    inherit goose-link driftAlert hostName probeModel;
     cfp-prefetch = pkgs.callPackage ../pkgs/cfp-prefetch { };
     turn-cut-notice = pkgs.callPackage ../pkgs/turn-cut-notice { };
   };
@@ -58,13 +62,43 @@ in
         set -u
         export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.jq pkgs.curl pkgs.systemd pkgs.gawk ]}
         STATE_FILE="/var/lib/goose-cutover/state.json"
-        PHASE="unknown"
-        if [ -f "$STATE_FILE" ]; then
-          PHASE=$(jq -r '.phase // "unknown"' "$STATE_FILE" 2>/dev/null || echo "unknown")
-        fi
+        SYNC_STATE_FILE="/var/lib/goose-cutover/sync-state.json"
         FAILED_UNIT=$(systemctl list-units 'goose-cutover@*' --state=failed --no-legend 2>/dev/null | awk '{print $1}' | head -n1)
         [ -z "$FAILED_UNIT" ] && FAILED_UNIT="goose-cutover"
-        MSG="$FAILED_UNIT died; state.json phase=$PHASE, goose-serve may need \`goose-cutover deploy --recover\`"
+        PHASE="unknown"
+        case "$FAILED_UNIT" in
+          goose-cutover@sync-*)
+            OLD_TARGET=""
+            if [ -f "$SYNC_STATE_FILE" ]; then
+              PHASE=$(jq -r '.phase // "unknown"' "$SYNC_STATE_FILE" 2>/dev/null || echo "unknown")
+              OLD_TARGET=$(jq -r '.old_target // ""' "$SYNC_STATE_FILE" 2>/dev/null || echo "")
+            fi
+            case "$PHASE" in
+              rolled-back|environmental-rollback|probe-aborted)
+                MSG="$FAILED_UNIT on ${hostName}: already rolled back automatically (phase=$PHASE); no manual rollback needed"
+                ;;
+              pre-flip-failed)
+                MSG="$FAILED_UNIT on ${hostName}: failed before flipping goose-link (phase=$PHASE); running goose unchanged"
+                ;;
+              syncing)
+                if [ -n "$OLD_TARGET" ]; then
+                  MSG="$FAILED_UNIT died mid-sync on ${hostName}; check \`goose-link status\` and run \`sudo goose-link set $OLD_TARGET && sudo systemctl restart goose-serve\` if needed"
+                else
+                  MSG="$FAILED_UNIT died mid-sync on ${hostName}; check \`goose-link status\` and \`journalctl -u $FAILED_UNIT\`"
+                fi
+                ;;
+              *)
+                MSG="$FAILED_UNIT died on ${hostName} (phase=$PHASE); check \`goose-link status\` and \`journalctl -u $FAILED_UNIT\`"
+                ;;
+            esac
+            ;;
+          *)
+            if [ -f "$STATE_FILE" ]; then
+              PHASE=$(jq -r '.phase // "unknown"' "$STATE_FILE" 2>/dev/null || echo "unknown")
+            fi
+            MSG="$FAILED_UNIT died; state.json phase=$PHASE, goose-serve may need \`goose-cutover deploy --recover\`"
+            ;;
+        esac
         SIG="goose-cutover-failed:$FAILED_UNIT:$(date +%s)"
         ${driftAlert} "/var/lib/goose-cutover/alert-failed.state" "$SIG" "$MSG" 0
       ''}";

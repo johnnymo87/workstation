@@ -1106,6 +1106,9 @@ Check:
   # reset registers with a fresh daemon.
   systemd.services.nightly-restart-background = {
     description = "Nightly workspace reset (kill nvims, restart opencode-serve-pool)";
+    # Parity with cloudbox: never stop/restart mid-run on an unrelated rebuild.
+    restartIfChanged = false;
+    stopIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
       User = "dev";
@@ -1138,6 +1141,19 @@ Check:
     };
     script = ''
       /run/wrappers/bin/sudo systemctl restart pigeon-daemon.service
+      # Sync /var/lib/goose/current to the merged pkgs/goose pin on origin/main
+      # before reset-workspace restarts goose-serve. Fast no-op when already on
+      # the pinned store path; realises packages.aarch64-linux.goose without an
+      # unattended nixos-rebuild, flips goose-link, probes goose-serve, and
+      # rolls back automatically on failure. Never blocks the nightly reset.
+      if ! /run/wrappers/bin/sudo ${pkgs.util-linux}/bin/flock -n /var/lib/goose-cutover/run.lock true 2>/dev/null; then
+        echo "nightly-restart-background: goose-cutover run.lock is busy; skipping nightly goose sync"
+      else
+        echo "nightly-restart-background: checking for pending goose pin via goose-cutover@sync-nightly-1.service"
+        if ! /run/wrappers/bin/sudo systemctl start goose-cutover@sync-nightly-1.service; then
+          echo "WARNING: goose-cutover@sync-nightly-1.service failed (continuing with nightly reset)" >&2
+        fi
+      fi
       /home/dev/.nix-profile/bin/reset-workspace --yes
     '';
   };
