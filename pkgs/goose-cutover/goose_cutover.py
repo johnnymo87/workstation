@@ -1977,7 +1977,9 @@ def run_sync(
         raise SigtermException("SIGTERM received during goose sync")
 
     old_sigterm = signal.signal(signal.SIGTERM, handle_sigterm_signal)
-    wait_limit = 600
+    wait_limit = 120 if nightly else 600
+    build_timeout = 180 if nightly else 900
+    pre_flip_budget = 300 if nightly else 2700
     restarted_goose = False
     restarted_honkd = False
     turn_cut_snap: Optional[str] = None
@@ -2015,7 +2017,7 @@ def run_sync(
                     f"{wt_sync}#packages.{system}.goose",
                     "--out-link",
                     sync_link,
-                ], user="dev", check=True, timeout=900)
+                ], user="dev", check=True, timeout=build_timeout)
                 cand = runner.readlink(sync_link)
             finally:
                 runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_sync], user="dev", check=False)
@@ -2060,11 +2062,12 @@ def run_sync(
         while True:
             if runner.now() - lock_wait_start > wait_limit:
                 summary = ", ".join(f"{k}: {v}" for k, v in sorted(blockers.items(), key=lambda kv: -kv[1])) or "none"
-                log("S2", f"sync timed out waiting for locks after 10m; blockers: {summary}")
+                wait_mins = max(1, wait_limit // 60)
+                log("S2", f"sync timed out waiting for locks after {wait_mins}m; blockers: {summary}")
                 notify(
                     runner,
                     "warning",
-                    f"goose-cutover sync ({host}): timed out waiting for locks after 10m (blockers: {summary}); will retry next night",
+                    f"goose-cutover sync ({host}): timed out waiting for locks after {wait_mins}m (blockers: {summary}); will retry next night",
                     instance=notify_instance,
                     event="lock-timeout",
                 )
@@ -2128,12 +2131,13 @@ def run_sync(
                                         return 0
                                     prune_sync_backups(runner, protected_files={os.path.basename(backup_file)})
 
-                                if nightly and runner.now() - start_wait > 2700:
-                                    log("S3", "nightly sync exceeded 45m pre-flip budget; deferring so nightly reset can run")
+                                if nightly and runner.now() - start_wait > pre_flip_budget:
+                                    budget_mins = max(1, pre_flip_budget // 60)
+                                    log("S3", f"nightly sync exceeded {budget_mins}m pre-flip budget; deferring so nightly reset can run")
                                     notify(
                                         runner,
                                         "warning",
-                                        f"goose-cutover sync ({host}): exceeded 45m pre-flip budget; will retry next night",
+                                        f"goose-cutover sync ({host}): exceeded {budget_mins}m pre-flip budget; will retry next night",
                                         instance=notify_instance,
                                         event="nightly-budget-exceeded",
                                     )
