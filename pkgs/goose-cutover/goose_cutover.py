@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """goose-cutover: safe cutover for goose pin updates (workstation-6w7i.27.3)."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import json
 import re
@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 
 STATE_PATH = "/var/lib/goose-cutover/state.json"
+SYNC_STATE_PATH = "/var/lib/goose-cutover/sync-state.json"
 DEPLOYED_PATH = "/var/lib/goose-cutover/deployed.json"
 RUN_LOCK_PATH = "/var/lib/goose-cutover/run.lock"
 
@@ -45,6 +46,7 @@ GCROOTS_KEEP_PRS = 2
 BACKUPS_KEEP = 2
 GCROOT_ENTRY_RE = re.compile(r"^(candidate|toplevel|hm)-(\d+)$")
 BACKUP_ENTRY_RE = re.compile(r"^sessions-(\d+)-pr(\d+)\.db$")
+SYNC_BACKUP_ENTRY_RE = re.compile(r"^sessions-(\d+)-sync\.db$")
 WORKSTATION_PATH = "/home/dev/projects/workstation"
 WORKSTATION_REPO = "johnnymo87/workstation"
 
@@ -341,6 +343,10 @@ def notify(
         runner.run([alert_bin, state_file, sig, f"[{level.upper()}] {redacted_msg}", "0"], check=False)
     except Exception as e:
         log("notify", f"opencode-drift-alert could not be run: {e}")
+
+
+def get_probe_model(runner: Runner) -> str:
+    return runner.get_env("GOOSE_CUTOVER_PROBE_MODEL") or "claude-haiku-4-5@20251001"
 
 
 def get_candidate_upstream_version(candidate_path: str) -> str:
@@ -690,6 +696,263 @@ def prune_backups(
     except Exception as e:
         log("prune", f"backup pruning failed unexpectedly: {e}")
         return []
+
+
+def prune_sync_backups(
+    runner: Runner,
+    keep: int = BACKUPS_KEEP,
+    protected_files: Optional[set[str]] = None,
+) -> list[str]:
+    """Prune old sync sessions.db backups in BACKUPS_DIR, keeping newest `keep` files."""
+    try:
+        existing = runner.listdir(BACKUPS_DIR)
+        parsed: list[tuple[int, str]] = []
+        for f in existing:
+            m = SYNC_BACKUP_ENTRY_RE.match(f)
+            if m:
+                parsed.append((int(m.group(1)), f))
+        if not parsed:
+            return []
+
+        parsed.sort(key=lambda item: (item[0], item[1]))
+        db_backups = [item[1] for item in parsed]
+
+        protected = set(protected_files or set()) & set(db_backups)
+        keep_set = set(protected)
+        remaining_slots = max(0, keep - len(keep_set))
+        if remaining_slots > 0:
+            unprotected = [f for f in db_backups if f not in keep_set]
+            keep_set.update(unprotected[-remaining_slots:])
+
+        to_remove = [f for f in db_backups if f not in keep_set]
+        removed: list[str] = []
+        for old_b in to_remove:
+            path = f"{BACKUPS_DIR}/{old_b}"
+            try:
+                res = runner.run(["rm", "-f", path], check=False)
+                if res.rc == 0:
+                    removed.append(old_b)
+                else:
+                    log("prune", f"failed to remove sync backup {path} (exit {res.rc})")
+            except Exception as e:
+                log("prune", f"failed to remove sync backup {path}: {e}")
+
+        if removed:
+            log("prune", f"removed {len(removed)} old sync backup(s): {', '.join(removed)}")
+        return removed
+    except Exception as e:
+        log("prune", f"sync backup pruning failed unexpectedly: {e}")
+        return []
+
+
+def _flip_goose_link(runner: Runner, target: str) -> None:
+    runner.run(["goose-link", "set", target], check=True)
+    res = runner.run(["goose-link", "status"], check=True)
+    cur = ""
+    for line in res.stdout.splitlines():
+        if line.startswith("current="):
+            cur = line.split("current=", 1)[1].strip()
+    if cur != target:
+        raise RuntimeError(f"goose-link flip failed: current={cur} != {target}")
+
+
+def _snapshot_turn_cut(runner: Runner, turn_cut_bin: Optional[str], ts: float) -> Optional[str]:
+    if not turn_cut_bin:
+        return None
+    snap_candidate = f"/tmp/goose-cutover-turn-cut-{int(ts)}.json"
+    try:
+        res_s = runner.run(
+            ["timeout", "30", turn_cut_bin, "snapshot-goose", "--out", snap_candidate],
+            user="dev",
+            check=False,
+        )
+        if res_s.rc == 0:
+            return snap_candidate
+        log("turn-cut", f"snapshot-goose exited {res_s.rc} (non-fatal)")
+    except Exception as ex:
+        log("turn-cut", f"snapshot-goose failed (non-fatal): {ex}")
+    return None
+
+
+def _send_turn_cut_notices(runner: Runner, turn_cut_bin: Optional[str], turn_cut_snap: Optional[str]) -> None:
+    if not turn_cut_snap or not turn_cut_bin:
+        return
+    try:
+        res_n = runner.run(
+            ["timeout", "180", turn_cut_bin, "notify", "--snapshot", turn_cut_snap],
+            user="dev",
+            check=False,
+        )
+        if res_n.rc != 0:
+            log("turn-cut", f"notify exited {res_n.rc} (non-fatal)")
+    except Exception as ex:
+        log("turn-cut", f"notify failed (non-fatal): {ex}")
+    finally:
+        runner.run(["rm", "-f", turn_cut_snap], user="dev", check=False)
+
+
+def _restart_and_verify_goose_serve(
+    runner: Runner,
+    target: str,
+    *,
+    check_acp_version: bool = True,
+    check_monotonic: bool = True,
+) -> float:
+    old_mono = 0
+    if check_monotonic:
+        res = runner.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "goose-serve"], check=True)
+        for line in res.stdout.splitlines():
+            if "ExecMainStartTimestampMonotonic=" in line:
+                old_mono = int(line.split("=", 1)[1].strip())
+
+    restarted_goose_time = runner.now()
+    runner.run(["systemctl", "restart", "goose-serve"], check=True)
+
+    # Poll curl /status up to 60s
+    ok_status = False
+    for _ in range(60):
+        res = runner.run(["curl", "-sf", "http://127.0.0.1:4080/status"], check=False)
+        if res.rc == 0:
+            ok_status = True
+            break
+        runner.sleep(1)
+    if not ok_status:
+        raise RuntimeError("goose-serve failed to answer /status after restart")
+
+    if check_monotonic:
+        res = runner.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "goose-serve"], check=True)
+        new_mono = 0
+        for line in res.stdout.splitlines():
+            if "ExecMainStartTimestampMonotonic=" in line:
+                new_mono = int(line.split("=", 1)[1].strip())
+        if new_mono <= old_mono:
+            raise RuntimeError(f"goose-serve ExecMainStartTimestampMonotonic did not increase ({new_mono} <= {old_mono})")
+
+    res = runner.run(["systemctl", "show", "-p", "MainPID", "goose-serve"], check=True)
+    main_pid = res.stdout.split("=", 1)[1].strip()
+
+    cmdline = runner.read_file(f"/proc/{main_pid}/cmdline")
+    argv0 = cmdline.split("\0")[0]
+    if argv0 != "/var/lib/goose/current/bin/goose":
+        raise RuntimeError(f"MainPID {main_pid} argv0={argv0} != /var/lib/goose/current/bin/goose")
+
+    exe = runner.readlink(f"/proc/{main_pid}/exe")
+    if exe != f"{target}/bin/goose":
+        raise RuntimeError(f"MainPID {main_pid} exe={exe} != {target}/bin/goose")
+
+    if check_acp_version:
+        acp_ver = get_acp_version(runner)
+        expected_ver = get_candidate_upstream_version(target)
+        if acp_ver != expected_ver:
+            raise RuntimeError(f"ACP version {acp_ver} != expected upstream version {expected_ver}")
+
+    return restarted_goose_time
+
+
+def _check_or_restart_honkd(runner: Runner) -> bool:
+    """Restart honkd only if its unit ExecStart differs from running exe; wait for readiness."""
+    res = runner.run(["systemctl", "--user", "show", "-p", "ExecStart", "honkd"], user="dev", check=False)
+    exec_path = ""
+    for part in res.stdout.split():
+        if part.startswith("path="):
+            exec_path = part.split("path=", 1)[1]
+    res_pid = runner.run(["systemctl", "--user", "show", "-p", "MainPID", "honkd"], user="dev", check=False)
+    honkd_pid = res_pid.stdout.split("=", 1)[1].strip() if "=" in res_pid.stdout else ""
+    running_honkd_exe = runner.readlink(f"/proc/{honkd_pid}/exe") if honkd_pid and runner.exists(f"/proc/{honkd_pid}/exe") else ""
+
+    if exec_path and running_honkd_exe and exec_path != running_honkd_exe:
+        runner.run(["systemctl", "--user", "restart", "honkd"], user="dev", check=True)
+        for _ in range(15):
+            res_j = runner.run(["journalctl", "--user-unit=honkd.service", "--since", "-30s", "-n", "20"], user="dev", check=False)
+            if "listening" in res_j.stdout:
+                break
+            runner.sleep(2)
+        return True
+
+    for _ in range(15):
+        res_j = runner.run(["journalctl", "--user-unit=honkd.service", "--since", "-30s", "-n", "20"], user="dev", check=False)
+        if "Upstream control connection re-initialized successfully" in res_j.stdout:
+            break
+        runner.sleep(2)
+    return False
+
+
+def _run_pong_probe(runner: Runner, *, step_label: str = "D8", poll: bool = True, max_polls: int = 100) -> None:
+    honk_bin = runner.get_env("HONK_BIN") or "/home/dev/.nix-profile/bin/honk"
+    probe_model = get_probe_model(runner)
+    res = runner.run([
+        honk_bin,
+        "launch",
+        "--tag",
+        "goose-upgrade",
+        "--no-attach",
+        "--title",
+        "goose-cutover-probe",
+        "--model",
+        probe_model,
+        "--effort",
+        "off",
+        "/tmp",
+        "Reply with exactly: PONG",
+    ], user="dev", check=True, timeout=60)
+
+    sess_id = ""
+    for part in res.stdout.split():
+        if part.startswith("native="):
+            sess_id = part.split("native=", 1)[1]
+    if not sess_id:
+        raise RuntimeError(f"Could not parse native=<id> from honk launch: {res.stdout}")
+
+    if poll:
+        log(step_label, f"Launched probe session {sess_id}, polling for turn completion")
+        for _ in range(max_polls):
+            res_l = runner.run([honk_bin, "list", "--json"], user="dev", check=False, timeout=30)
+            try:
+                s_list = json.loads(res_l.stdout)
+                target_sess = next((s for s in s_list if s.get("sessionId") == sess_id), None)
+                if target_sess and not target_sess.get("running") and target_sess.get("pendingRequests", 0) == 0:
+                    break
+            except Exception:
+                pass
+            runner.sleep(3)
+
+    res_t = runner.run(["timeout", "30", honk_bin, "tail", "--text-only", sess_id], user="dev", check=False)
+    if "PONG" not in res_t.stdout:
+        raise RuntimeError(f"PONG not in honk output: {res_t.stdout}")
+
+
+def _wait_for_stall_watch_tick(runner: Runner, goose_restart_time: float, *, step_label: str = "D8") -> None:
+    runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=True)
+
+    goose_restart_ms = int(goose_restart_time * 1000)
+    tick_found = False
+    start_sw_wait = runner.now()
+    while runner.now() - start_sw_wait <= 600:
+        res_j = runner.run(
+            ["journalctl", "_SYSTEMD_USER_UNIT=stall-watch.service", "_UID=1000", "--since", "-10min", "-o", "cat"],
+            check=False,
+        )
+        for line in res_j.stdout.splitlines():
+            line = line.strip()
+            if line.startswith('{"ts"'):
+                try:
+                    data = json.loads(line)
+                    ts = data.get("ts", 0)
+                    if ts > goose_restart_ms:
+                        if not data.get("ok"):
+                            raise RuntimeError(f"stall-watch tick after restart reported ok=false: {line}")
+                        coord_runs = data.get("coordinator", {}).get("runs", 0)
+                        log(step_label, f"stall-watch post-restart tick ok=true (coordinator.runs={coord_runs})")
+                        tick_found = True
+                        break
+                except json.JSONDecodeError:
+                    pass
+        if tick_found:
+            break
+        runner.sleep(3)
+
+    if not tick_found:
+        raise RuntimeError("timed out waiting for stall-watch tick after goose restart")
 
 
 def run_prepare(
@@ -1320,20 +1583,7 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, ski
                             turn_cut_bin = runner.get_env("GOOSE_CUTOVER_TURN_CUT_NOTICE") if skip_quiet else None
 
                             def send_turn_cut_notices() -> None:
-                                if not turn_cut_snap or not turn_cut_bin:
-                                    return
-                                try:
-                                    res_n = runner.run(
-                                        ["timeout", "180", turn_cut_bin, "notify", "--snapshot", turn_cut_snap],
-                                        user="dev",
-                                        check=False,
-                                    )
-                                    if res_n.rc != 0:
-                                        log("turn-cut", f"notify exited {res_n.rc} (non-fatal)")
-                                except Exception as ex:
-                                    log("turn-cut", f"notify failed (non-fatal): {ex}")
-                                finally:
-                                    runner.run(["rm", "-f", turn_cut_snap], user="dev", check=False)
+                                _send_turn_cut_notices(runner, turn_cut_bin, turn_cut_snap)
 
                             # Execution D5-D8 (any failure past this point triggers rollback)
                             try:
@@ -1349,187 +1599,28 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, ski
                                 log("D6", "Flipping goose-link")
                                 state["step"] = "flip"
                                 runner.write_file(STATE_PATH, json.dumps(state))
-                                runner.run(["goose-link", "set", cand], check=True)
-                                res = runner.run(["goose-link", "status"], check=True)
-                                cur = ""
-                                for line in res.stdout.splitlines():
-                                    if line.startswith("current="):
-                                        cur = line.split("current=", 1)[1].strip()
-                                if cur != cand:
-                                    raise RuntimeError(f"goose-link flip failed: current={cur} != {cand}")
+                                _flip_goose_link(runner, cand)
 
                                 # D7. Restart
                                 log("D7", "Restarting goose-serve")
                                 state["step"] = "restart"
                                 runner.write_file(STATE_PATH, json.dumps(state))
 
-                                res = runner.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "goose-serve"], check=True)
-                                old_mono = 0
-                                for line in res.stdout.splitlines():
-                                    if "ExecMainStartTimestampMonotonic=" in line:
-                                        old_mono = int(line.split("=", 1)[1].strip())
-
-                                restarted_goose_time = runner.now()
                                 restarted_goose = True
-                                if turn_cut_bin:
-                                    snap_candidate = f"/tmp/goose-cutover-turn-cut-{int(restarted_goose_time)}.json"
-                                    try:
-                                        res_s = runner.run(
-                                            ["timeout", "30", turn_cut_bin, "snapshot-goose", "--out", snap_candidate],
-                                            user="dev",
-                                            check=False,
-                                        )
-                                        if res_s.rc == 0:
-                                            turn_cut_snap = snap_candidate
-                                        else:
-                                            log("turn-cut", f"snapshot-goose exited {res_s.rc} (non-fatal)")
-                                    except Exception as ex:
-                                        log("turn-cut", f"snapshot-goose failed (non-fatal): {ex}")
-                                runner.run(["systemctl", "restart", "goose-serve"], check=True)
-
-                                # Poll curl /status up to 60s
-                                ok_status = False
-                                for _ in range(60):
-                                    res = runner.run(["curl", "-sf", "http://127.0.0.1:4080/status"], check=False)
-                                    if res.rc == 0:
-                                        ok_status = True
-                                        break
-                                    runner.sleep(1)
-                                if not ok_status:
-                                    raise RuntimeError("goose-serve failed to answer /status after restart")
-
-                                res = runner.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "goose-serve"], check=True)
-                                new_mono = 0
-                                for line in res.stdout.splitlines():
-                                    if "ExecMainStartTimestampMonotonic=" in line:
-                                        new_mono = int(line.split("=", 1)[1].strip())
-                                if new_mono <= old_mono:
-                                    raise RuntimeError(f"goose-serve ExecMainStartTimestampMonotonic did not increase ({new_mono} <= {old_mono})")
-
-                                res = runner.run(["systemctl", "show", "-p", "MainPID", "goose-serve"], check=True)
-                                main_pid = res.stdout.split("=", 1)[1].strip()
-
-                                cmdline = runner.read_file(f"/proc/{main_pid}/cmdline")
-                                argv0 = cmdline.split("\0")[0]
-                                if argv0 != "/var/lib/goose/current/bin/goose":
-                                    raise RuntimeError(f"MainPID {main_pid} argv0={argv0} != /var/lib/goose/current/bin/goose")
-
-                                exe = runner.readlink(f"/proc/{main_pid}/exe")
-                                if exe != f"{cand}/bin/goose":
-                                    raise RuntimeError(f"MainPID {main_pid} exe={exe} != {cand}/bin/goose")
-
-                                acp_ver = get_acp_version(runner)
+                                turn_cut_snap = _snapshot_turn_cut(runner, turn_cut_bin, runner.now())
+                                restarted_goose_time = _restart_and_verify_goose_serve(runner, cand)
                                 expected_ver = get_candidate_upstream_version(cand)
-                                if acp_ver != expected_ver:
-                                    raise RuntimeError(f"ACP version {acp_ver} != expected upstream version {expected_ver}")
 
-                                # honkd check: restart only if unit's ExecStart differs from running exe
-                                res = runner.run(["systemctl", "--user", "show", "-p", "ExecStart", "honkd"], user="dev", check=False)
-                                exec_path = ""
-                                for part in res.stdout.split():
-                                    if part.startswith("path="):
-                                        exec_path = part.split("path=", 1)[1]
-                                res_pid = runner.run(["systemctl", "--user", "show", "-p", "MainPID", "honkd"], user="dev", check=False)
-                                honkd_pid = res_pid.stdout.split("=", 1)[1].strip() if "=" in res_pid.stdout else ""
-                                running_honkd_exe = runner.readlink(f"/proc/{honkd_pid}/exe") if honkd_pid and runner.exists(f"/proc/{honkd_pid}/exe") else ""
-
-                                if exec_path and running_honkd_exe and exec_path != running_honkd_exe:
+                                if _check_or_restart_honkd(runner):
                                     restarted_honkd = True
-                                    runner.run(["systemctl", "--user", "restart", "honkd"], user="dev", check=True)
-                                    # Wait up to 30s for listening in journal
-                                    for _ in range(15):
-                                        res_j = runner.run(["journalctl", "--user-unit=honkd.service", "--since", "-30s", "-n", "20"], user="dev", check=False)
-                                        if "listening" in res_j.stdout:
-                                            break
-                                        runner.sleep(2)
-                                else:
-                                    # Wait up to 30s for upstream control connection re-initialized
-                                    for _ in range(15):
-                                        res_j = runner.run(["journalctl", "--user-unit=honkd.service", "--since", "-30s", "-n", "20"], user="dev", check=False)
-                                        if "Upstream control connection re-initialized successfully" in res_j.stdout:
-                                            break
-                                        runner.sleep(2)
 
                                 # D8. Post-checks
                                 log("D8", "Running post-checks")
                                 state["step"] = "post-checks"
                                 runner.write_file(STATE_PATH, json.dumps(state))
 
-                                honk_bin = runner.get_env("HONK_BIN") or "/home/dev/.nix-profile/bin/honk"
-                                res = runner.run([
-                                    honk_bin,
-                                    "launch",
-                                    "--tag",
-                                    "goose-upgrade",
-                                    "--no-attach",
-                                    "--title",
-                                    "goose-cutover-probe",
-                                    "--model",
-                                    "claude-haiku-4-5@20251001",
-                                    "--effort",
-                                    "off",
-                                    "/tmp",
-                                    "Reply with exactly: PONG",
-                                ], user="dev", check=True)
-
-                                sess_id = ""
-                                for part in res.stdout.split():
-                                    if part.startswith("native="):
-                                        sess_id = part.split("native=", 1)[1]
-                                if not sess_id:
-                                    raise RuntimeError(f"Could not parse native=<id> from honk launch: {res.stdout}")
-
-                                log("D8", f"Launched probe session {sess_id}, polling for turn completion")
-                                completed = False
-                                for _ in range(100):
-                                    res_l = runner.run([honk_bin, "list", "--json"], user="dev", check=False)
-                                    try:
-                                        s_list = json.loads(res_l.stdout)
-                                        target_sess = next((s for s in s_list if s.get("sessionId") == sess_id), None)
-                                        if target_sess and not target_sess.get("running") and target_sess.get("pendingRequests", 0) == 0:
-                                            completed = True
-                                            break
-                                    except Exception:
-                                        pass
-                                    runner.sleep(3)
-
-                                res_t = runner.run(["timeout", "30", honk_bin, "tail", "--text-only", sess_id], user="dev", check=False)
-                                if "PONG" not in res_t.stdout:
-                                    raise RuntimeError(f"PONG not in honk output: {res_t.stdout}")
-
-                                # (b) restart stall-watch.timer and stall-watch-wake.path
-                                runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=True)
-
-                                # Wait <= 10 min for first tick JSON line with ts (ms epoch) > goose_restart_time
-                                goose_restart_ms = int(restarted_goose_time * 1000)
-                                tick_found = False
-                                start_sw_wait = runner.now()
-                                while runner.now() - start_sw_wait <= 600:
-                                    res_j = runner.run(
-                                        ["journalctl", "_SYSTEMD_USER_UNIT=stall-watch.service", "_UID=1000", "--since", "-10min", "-o", "cat"],
-                                        check=False,
-                                    )
-                                    for line in res_j.stdout.splitlines():
-                                        line = line.strip()
-                                        if line.startswith('{"ts"'):
-                                            try:
-                                                data = json.loads(line)
-                                                ts = data.get("ts", 0)
-                                                if ts > goose_restart_ms:
-                                                    if not data.get("ok"):
-                                                        raise RuntimeError(f"stall-watch tick after restart reported ok=false: {line}")
-                                                    coord_runs = data.get("coordinator", {}).get("runs", 0)
-                                                    log("D8", f"stall-watch post-restart tick ok=true (coordinator.runs={coord_runs})")
-                                                    tick_found = True
-                                                    break
-                                            except json.JSONDecodeError:
-                                                pass
-                                    if tick_found:
-                                        break
-                                    runner.sleep(3)
-
-                                if not tick_found:
-                                    raise RuntimeError("timed out waiting for stall-watch tick after goose restart")
+                                _run_pong_probe(runner, step_label="D8", poll=True)
+                                _wait_for_stall_watch_tick(runner, restarted_goose_time, step_label="D8")
 
                                 # D9. Success
                                 log("D9", "Cutover successful")
@@ -1637,7 +1728,7 @@ def run_rollback(
                 "--title",
                 "goose-cutover-probe",
                 "--model",
-                "claude-haiku-4-5@20251001",
+                get_probe_model(runner),
                 "--effort",
                 "off",
                 "/tmp",
@@ -1720,6 +1811,442 @@ def run_rollback(
         return 3
 
 
+def run_sync_rollback(
+    runner: Runner,
+    old_target: str,
+    cand: str,
+    failing_step: str,
+    detail: str,
+    restarted_goose: bool,
+    restarted_honkd: bool,
+    sync_state: dict[str, Any],
+    notify_instance: str,
+    nightly: bool = False,
+) -> int:
+    host = runner.get_env("GOOSE_CUTOVER_HOST") or "host"
+    log("sync-rollback", f"Rolling back to old target {old_target}")
+    try:
+        runner.run(["goose-link", "set", old_target], check=True)
+
+        if restarted_goose:
+            _restart_and_verify_goose_serve(
+                runner,
+                old_target,
+                check_acp_version=False,
+                check_monotonic=False,
+            )
+
+        if restarted_honkd:
+            runner.run(["systemctl", "--user", "restart", "honkd"], user="dev", check=False)
+
+        # During nightly sync, avoid a slow control-probe loop inside the reset
+        # window: restore old_target immediately and abort-and-retry-next-night
+        # on probe/stall-watch failures (blacklist only on hard flip/restart failures).
+        if nightly:
+            if failing_step in ("pong-probe", "stall-watch-check"):
+                log("sync-rollback", f"Nightly {failing_step} failed; restored {old_target} and will retry next night")
+                sync_state["phase"] = "probe-aborted"
+                sync_state["step"] = failing_step
+                sync_state["last_error"] = f"{failing_step}: {redact(detail)}"
+                sync_state["ts"] = int(runner.now())
+                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                notify(
+                    runner,
+                    "warning",
+                    f"goose-cutover sync ({host}): nightly {failing_step} failed ({detail}); restored {old_target}, will retry next night",
+                    instance=notify_instance,
+                    event="probe-aborted",
+                )
+                return 1
+
+            log("sync-rollback", f"Nightly {failing_step} failed; restored {old_target} and marking candidate failed")
+            sync_state["phase"] = "rolled-back"
+            sync_state["step"] = failing_step
+            sync_state["failed_candidate"] = cand
+            sync_state["last_error"] = f"{failing_step}: {redact(detail)}"
+            sync_state["ts"] = int(runner.now())
+            runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+            notify(
+                runner,
+                "error",
+                f"goose-cutover sync ({host}): failed at {failing_step} ({detail}); rolled back to {old_target}; skipping {cand} until pin changes or --force",
+                instance=notify_instance,
+                event="rolled-back",
+            )
+            return 1
+
+        control_passed = False
+        try:
+            _run_pong_probe(runner, step_label="sync-rollback", poll=True)
+            control_passed = True
+        except Exception as e:
+            log("sync-rollback", f"Control check failed: {e}")
+
+        if not control_passed or failing_step == "stall-watch-check":
+            reason_note = (
+                "stall-watch check failed (may be unrelated to goose)"
+                if failing_step == "stall-watch-check"
+                else "failure looks environmental"
+            )
+            log("sync-rollback", f"Treating rollback as environmental ({reason_note})")
+            sync_state["phase"] = "environmental-rollback"
+            sync_state["step"] = failing_step
+            sync_state["last_error"] = f"{failing_step}: {redact(detail)}"
+            sync_state["ts"] = int(runner.now())
+            runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+            notify(
+                runner,
+                "warning",
+                f"goose-cutover sync ({host}): rolled back to {old_target}; {reason_note} ({failing_step}: {detail}); will retry next night",
+                instance=notify_instance,
+                event="environmental-rollback",
+            )
+            return 1
+
+        log("sync-rollback", "Control check passed; marking candidate failed until pin changes or --force")
+        sync_state["phase"] = "rolled-back"
+        sync_state["step"] = failing_step
+        sync_state["failed_candidate"] = cand
+        sync_state["last_error"] = f"{failing_step}: {redact(detail)}"
+        sync_state["ts"] = int(runner.now())
+        runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+        notify(
+            runner,
+            "error",
+            f"goose-cutover sync ({host}): failed at {failing_step} ({detail}); rolled back to {old_target}; skipping {cand} until pin changes or --force",
+            instance=notify_instance,
+            event="rolled-back",
+        )
+        return 1
+
+    except Exception as e:
+        log("sync-rollback", f"Rollback step failed: {e}")
+        sync_state["phase"] = "rollback-failed"
+        sync_state["step"] = f"rollback-failed-{failing_step}"
+        sync_state["last_error"] = redact(str(e))
+        sync_state["ts"] = int(runner.now())
+        runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+        notify(
+            runner,
+            "error",
+            f"goose-cutover sync ({host}): ROLLBACK FAILED at {failing_step}; goose-serve state unknown",
+            instance=notify_instance,
+            event="rollback-failed",
+        )
+        return 3
+
+
+def run_sync(
+    runner: Runner,
+    dry_run: bool = False,
+    nightly: bool = False,
+    force: bool = False,
+) -> int:
+    """Sync /var/lib/goose/current to the pinned goose on origin/main (for follower hosts like devbox).
+
+    Realises packages.<system>.goose from a detached worktree at origin/main
+    (no unattended nixos-rebuild), flips goose-link, restarts and verifies
+    goose-serve, probes via honk and stall-watch, and rolls back automatically
+    on failure without opening a revert PR.
+    """
+    notify_instance = "sync-nightly-1" if nightly else "sync-1"
+    host = runner.get_env("GOOSE_CUTOVER_HOST") or "host"
+    system = runner.get_env("GOOSE_CUTOVER_SYSTEM") or "aarch64-linux"
+    start_wait = runner.now()
+
+    log("S1", "Checking current goose-link target")
+    res_status = runner.run(["goose-link", "status"], check=True)
+    old_target = ""
+    prev_target = ""
+    for line in res_status.stdout.splitlines():
+        if line.startswith("current="):
+            old_target = line.split("current=", 1)[1].strip()
+        elif line.startswith("previous="):
+            prev_target = line.split("previous=", 1)[1].strip()
+    if not old_target or old_target == "<none>":
+        raise RuntimeError(f"goose-link status returned no current target: {res_status.stdout.strip()}")
+
+    sync_state: dict[str, Any] = {}
+    if runner.exists(SYNC_STATE_PATH):
+        try:
+            sync_state = json.loads(runner.read_file(SYNC_STATE_PATH))
+        except Exception:
+            sync_state = {}
+
+    def handle_sigterm_signal(signum, frame):
+        raise SigtermException("SIGTERM received during goose sync")
+
+    old_sigterm = signal.signal(signal.SIGTERM, handle_sigterm_signal)
+    wait_limit = 120 if nightly else 600
+    build_timeout = 180 if nightly else 900
+    pre_flip_budget = 300 if nightly else 2700
+    restarted_goose = False
+    restarted_honkd = False
+    turn_cut_snap: Optional[str] = None
+    turn_cut_bin = runner.get_env("GOOSE_CUTOVER_TURN_CUT_NOTICE")
+
+    try:
+        # Realise pinned goose from origin/main in a detached worktree
+        log("S1", "Fetching origin/main and realising pinned goose")
+        try:
+            runner.run([
+                "git",
+                "-C",
+                WORKSTATION_PATH,
+                "fetch",
+                "origin",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ], user="dev", check=True, timeout=60)
+            main_sha = runner.run(
+                ["git", "-C", WORKSTATION_PATH, "rev-parse", "origin/main"],
+                user="dev",
+                check=True,
+            ).stdout.strip()
+
+            wt_sync = f"/tmp/goose-cutover-sync-{int(runner.now())}"
+            sync_link = f"{GCROOTS_DIR}/sync-pinned"
+            runner.run(
+                ["git", "-C", WORKSTATION_PATH, "worktree", "add", "--detach", wt_sync, "origin/main"],
+                user="dev",
+                check=True,
+            )
+            try:
+                runner.run([
+                    "nix",
+                    "build",
+                    f"{wt_sync}#packages.{system}.goose",
+                    "--out-link",
+                    sync_link,
+                ], user="dev", check=True, timeout=build_timeout)
+                cand = runner.readlink(sync_link)
+            finally:
+                runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_sync], user="dev", check=False)
+        except (Exception, SigtermException) as e:
+            log("S1", f"Failed to realise pinned goose: {e}")
+            sync_state["phase"] = "pre-flip-failed"
+            sync_state["step"] = "realise"
+            sync_state["last_error"] = redact(str(e))
+            sync_state["ts"] = int(runner.now())
+            runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+            notify(
+                runner,
+                "warning",
+                f"goose-cutover sync ({host}): failed before flip while realising pin ({e}); running goose unchanged",
+                instance=notify_instance,
+                event="pre-flip-failed",
+            )
+            return 1
+
+        if cand == old_target:
+            log("S1", f"Already on pinned goose ({cand}); nothing to do")
+            return 0
+
+        if not force and sync_state.get("failed_candidate") == cand:
+            log("S1", f"Skipping previously failed candidate {cand} (use --force to retry)")
+            return 0
+
+        is_env_retry = (
+            sync_state.get("phase") in ("environmental-rollback", "probe-aborted")
+            and sync_state.get("candidate") == cand
+        )
+        if not force and prev_target == cand and not is_env_retry:
+            log("S1", f"Skipping candidate {cand} because goose-link previous points to it (rolled back); use --force to reinstall")
+            return 0
+
+        if dry_run:
+            log("S1", f"dry-run: would sync goose {old_target} -> {cand} (origin/main={main_sha})")
+            return 0
+
+        lock_wait_start = runner.now()
+        blockers: dict[str, int] = {}
+        while True:
+            if runner.now() - lock_wait_start > wait_limit:
+                summary = ", ".join(f"{k}: {v}" for k, v in sorted(blockers.items(), key=lambda kv: -kv[1])) or "none"
+                wait_mins = max(1, wait_limit // 60)
+                log("S2", f"sync timed out waiting for locks after {wait_mins}m; blockers: {summary}")
+                notify(
+                    runner,
+                    "warning",
+                    f"goose-cutover sync ({host}): timed out waiting for locks after {wait_mins}m (blockers: {summary}); will retry next night",
+                    instance=notify_instance,
+                    event="lock-timeout",
+                )
+                return 0
+
+            try:
+                reset_lock_ctx = (
+                    runner.flock("/tmp/reset-workspace.lock", shared=True, nonblocking=True)
+                    if runner.exists("/tmp/reset-workspace.lock")
+                    else nullcontext()
+                )
+                with reset_lock_ctx:
+                    try:
+                        with runner.hold_dev_lock("/run/user/1000/pull-workstation.lock"):
+                            try:
+                                runner.run(
+                                    ["systemctl", "--user", "stop", "stall-watch.timer", "stall-watch-wake.path"],
+                                    user="dev",
+                                    check=True,
+                                )
+
+                                stopped = False
+                                for _ in range(300):
+                                    res_sw = runner.run(
+                                        ["systemctl", "--user", "is-active", "stall-watch.service"],
+                                        user="dev",
+                                        check=False,
+                                    )
+                                    if res_sw.stdout.strip() not in ("active", "activating", "reloading"):
+                                        stopped = True
+                                        break
+                                    runner.sleep(2)
+
+                                if not stopped:
+                                    log("S2", "stall-watch.service failed to stop within 10 min; pre-flip refusal")
+                                    notify(
+                                        runner,
+                                        "warning",
+                                        f"goose-cutover sync ({host}): stall-watch failed to stop; will retry next night",
+                                        instance=notify_instance,
+                                        event="stall-watch-timeout",
+                                    )
+                                    return 0
+
+                                # S3. Backup sessions.db
+                                sessions_db = "/home/dev/.local/share/goose/sessions/sessions.db"
+                                if runner.exists(sessions_db):
+                                    utc_ts = int(runner.now())
+                                    backup_file = f"{BACKUPS_DIR}/sessions-{utc_ts}-sync.db"
+                                    try:
+                                        runner.run(["sqlite3", sessions_db, f".backup {backup_file}"], check=True)
+                                    except Exception as e:
+                                        log("S3", f"backup failed: {e}; pre-flip refusal")
+                                        notify(
+                                            runner,
+                                            "warning",
+                                            f"goose-cutover sync ({host}): sessions.db backup failed; will retry next night",
+                                            instance=notify_instance,
+                                            event="backup-failed",
+                                        )
+                                        return 0
+                                    prune_sync_backups(runner, protected_files={os.path.basename(backup_file)})
+
+                                if nightly and runner.now() - start_wait > pre_flip_budget:
+                                    budget_mins = max(1, pre_flip_budget // 60)
+                                    log("S3", f"nightly sync exceeded {budget_mins}m pre-flip budget; deferring so nightly reset can run")
+                                    notify(
+                                        runner,
+                                        "warning",
+                                        f"goose-cutover sync ({host}): exceeded {budget_mins}m pre-flip budget; will retry next night",
+                                        instance=notify_instance,
+                                        event="nightly-budget-exceeded",
+                                    )
+                                    return 0
+
+                            except (Exception, SigtermException) as e:
+                                log("S2/S3", f"pre-flip failure: {e}")
+                                notify(
+                                    runner,
+                                    "warning",
+                                    f"goose-cutover sync ({host}): pre-flip failure ({e}); will retry next night",
+                                    instance=notify_instance,
+                                    event="pre-flip-failure",
+                                )
+                                return 0
+
+                            # S4. Flip, restart, verify, probe (any failure triggers rollback)
+                            sync_state = {
+                                "phase": "syncing",
+                                "step": "flip",
+                                "candidate": cand,
+                                "old_target": old_target,
+                                "main_sha": main_sha,
+                                "ts": int(runner.now()),
+                            }
+                            runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+
+                            try:
+                                log("S4", f"Flipping goose-link to {cand}")
+                                _flip_goose_link(runner, cand)
+
+                                log("S4", "Restarting goose-serve")
+                                sync_state["step"] = "restart"
+                                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                                restarted_goose = True
+                                turn_cut_snap = _snapshot_turn_cut(runner, turn_cut_bin, runner.now())
+                                restarted_goose_time = _restart_and_verify_goose_serve(runner, cand)
+                                expected_ver = get_candidate_upstream_version(cand)
+
+                                if _check_or_restart_honkd(runner):
+                                    restarted_honkd = True
+
+                                log("S4", "Running PONG probe")
+                                sync_state["step"] = "pong-probe"
+                                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                                _run_pong_probe(runner, step_label="S4", poll=True, max_polls=20 if nightly else 100)
+
+                                log("S4", "Checking stall-watch post-restart tick")
+                                sync_state["step"] = "stall-watch-check"
+                                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                                _wait_for_stall_watch_tick(runner, restarted_goose_time, step_label="S4")
+
+                                log("S4", "Sync successful")
+                                sync_state = {
+                                    "phase": "synced",
+                                    "step": "synced",
+                                    "store_path": cand,
+                                    "old_target": old_target,
+                                    "version": expected_ver,
+                                    "main_sha": main_sha,
+                                    "ts": int(runner.now()),
+                                }
+                                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                                _send_turn_cut_notices(runner, turn_cut_bin, turn_cut_snap)
+                                notify(
+                                    runner,
+                                    "info",
+                                    f"goose-cutover sync ({host}): live: {old_target} -> {cand}",
+                                    instance=notify_instance,
+                                    event="synced",
+                                )
+                                return 0
+
+                            except (Exception, SigtermException) as e:
+                                log("sync", f"Sync failed during {sync_state.get('step')}: {e}")
+                                rb_rc = run_sync_rollback(
+                                    runner,
+                                    old_target,
+                                    cand,
+                                    sync_state.get("step", "unknown"),
+                                    str(e),
+                                    restarted_goose,
+                                    restarted_honkd,
+                                    sync_state,
+                                    notify_instance,
+                                    nightly=nightly,
+                                )
+                                _send_turn_cut_notices(runner, turn_cut_bin, turn_cut_snap)
+                                return rb_rc
+
+                    except BlockingIOError:
+                        log("S2", "pull-workstation.lock busy; retrying")
+                        blockers["pull-workstation.lock busy"] = blockers.get("pull-workstation.lock busy", 0) + 1
+                        runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
+                        runner.sleep(30)
+                        continue
+                    finally:
+                        runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
+
+            except BlockingIOError:
+                log("S2", "reset-workspace.lock busy; retrying")
+                blockers["reset-workspace.lock busy"] = blockers.get("reset-workspace.lock busy", 0) + 1
+                runner.sleep(30)
+                continue
+
+    finally:
+        signal.signal(signal.SIGTERM, old_sigterm)
+
+
 def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -1727,17 +2254,18 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
         runner = RealRunner()
 
     if not argv:
-        print("usage: goose-cutover prepare <pr> [--dry-run] [--allow-noop] [--resume-merged] | deploy [--dry-run] [--recover] [--nightly] | status | --run <instance>", file=sys.stderr)
+        print("usage: goose-cutover prepare <pr> [--dry-run] [--allow-noop] [--resume-merged] | deploy [--dry-run] [--recover] [--nightly] | sync [--dry-run] [--nightly] [--force] | status | --run <instance>", file=sys.stderr)
         return 2
 
     cmd = argv[0]
 
     if cmd == "status":
-        if not runner.exists(STATE_PATH):
+        state_file = STATE_PATH if runner.exists(STATE_PATH) else (SYNC_STATE_PATH if runner.exists(SYNC_STATE_PATH) else None)
+        if not state_file:
             print(f"no state file ({STATE_PATH})")
             return 0
         try:
-            st = json.loads(runner.read_file(STATE_PATH))
+            st = json.loads(runner.read_file(state_file))
             print(json.dumps(st, indent=2))
             return 0
         except Exception as e:
@@ -1770,6 +2298,10 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
 
         try:
             with runner.flock(RUN_LOCK_PATH, shared=False, nonblocking=True):
+                configured_host = runner.get_env("GOOSE_CUTOVER_HOST")
+                if phase in ("prepare", "deploy") and configured_host and configured_host != "cloudbox":
+                    print(f"refusing: {phase} only runs on cloudbox (this host is {configured_host}); use 'goose-cutover sync'", file=sys.stderr)
+                    return 2
                 if phase == "prepare":
                     pr = int(tokens[-1])
                     dry_run = "dry" in tokens
@@ -1781,6 +2313,11 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
                     recover = "recover" in tokens
                     skip_quiet = "nightly" in tokens
                     return run_deploy(runner, dry_run=dry_run, recover=recover, skip_quiet=skip_quiet)
+                elif phase == "sync":
+                    dry_run = "dry" in tokens
+                    nightly = "nightly" in tokens
+                    force = "force" in tokens
+                    return run_sync(runner, dry_run=dry_run, nightly=nightly, force=force)
                 else:
                     print(f"unknown phase in instance: {phase}", file=sys.stderr)
                     return 2
@@ -1792,8 +2329,12 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
             log("error", f"Cutover failed: {e}")
             return 1
 
-    # Launcher commands: prepare and deploy without --run
-    if cmd in ("prepare", "deploy"):
+    # Launcher commands: prepare, deploy, and sync without --run
+    if cmd in ("prepare", "deploy", "sync"):
+        configured_host = runner.get_env("GOOSE_CUTOVER_HOST")
+        if cmd in ("prepare", "deploy") and configured_host and configured_host != "cloudbox":
+            print(f"refusing: {cmd} only runs on cloudbox (this host is {configured_host}); use 'goose-cutover sync'", file=sys.stderr)
+            return 2
         try:
             cgroup = runner.read_file("/proc/self/cgroup")
             # goose-agent: goose's tool commands run in their own scopes
@@ -1834,7 +2375,7 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
             parts.append(str(pr))
             instance = "-".join(parts)
 
-        else:  # deploy
+        elif cmd == "deploy":
             dry_run = "--dry-run" in argv
             recover = "--recover" in argv
             nightly = "--nightly" in argv
@@ -1846,6 +2387,21 @@ def main(argv: Optional[list[str]] = None, runner: Optional[Runner] = None) -> i
                 parts.append("recover")
             if nightly:
                 parts.append("nightly")
+            parts.append("1")
+            instance = "-".join(parts)
+
+        else:  # sync
+            dry_run = "--dry-run" in argv
+            nightly = "--nightly" in argv
+            force = "--force" in argv
+
+            parts = ["sync"]
+            if dry_run:
+                parts.append("dry")
+            if nightly:
+                parts.append("nightly")
+            if force:
+                parts.append("force")
             parts.append("1")
             instance = "-".join(parts)
 

@@ -3206,16 +3206,38 @@
 
       # L3a (workstation-6w7i.27.3): goose-cutover unit tests.
       goose-cutover = devboxPkgs.runCommand "goose-cutover-tests" {
-        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep devboxPkgs.gnused ];
+        DEVBOX_NIGHTLY_UNIT = "${self.nixosConfigurations.devbox.config.systemd.units."nightly-restart-background.service".unit}/nightly-restart-background.service";
+        DEVBOX_CUTOVER_UNIT = "${self.nixosConfigurations.devbox.config.systemd.units."goose-cutover@.service".unit}/goose-cutover@.service";
       } ''
         cd ${self}
         python3 pkgs/goose-cutover/test_goose_cutover.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q 'Ran 98 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 98 goose-cutover tests." >&2
+        grep -q 'Ran 114 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 114 goose-cutover tests." >&2
           exit 1
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: goose-cutover suite did not pass with OK." >&2
+          exit 1
+        }
+        # Devbox nightly wiring: goose-cutover@ installed with devbox probe model
+        # and nightly-restart-background invokes sync-nightly-1 without blocking reset.
+        grep -q 'goose-cutover' "$DEVBOX_CUTOVER_UNIT" || {
+          echo "GATE FAILURE: devbox missing goose-cutover@.service." >&2
+          exit 1
+        }
+        exec_bin="$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$DEVBOX_CUTOVER_UNIT" | head -n1)"
+        grep -q 'GOOSE_CUTOVER_PROBE_MODEL=.*claude-haiku-5-5' "$exec_bin" || {
+          echo "GATE FAILURE: devbox goose-cutover missing claude-haiku-5-5 probe model." >&2
+          exit 1
+        }
+        grep -q 'GOOSE_CUTOVER_HOST=.*devbox' "$exec_bin" || {
+          echo "GATE FAILURE: devbox goose-cutover missing GOOSE_CUTOVER_HOST=devbox." >&2
+          exit 1
+        }
+        nightly_exec="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$DEVBOX_NIGHTLY_UNIT" | head -n1)"
+        grep -q 'goose-cutover@sync-nightly-1.service' "$nightly_exec" || {
+          echo "GATE FAILURE: devbox nightly-restart-background does not invoke goose-cutover@sync-nightly-1.service." >&2
           exit 1
         }
         touch $out
@@ -4392,6 +4414,7 @@
         sops-nix.nixosModules.sops
         ./hosts/devbox/configuration.nix
         ./modules/goose-current.nix
+        ./modules/goose-cutover.nix
         ./modules/cfp-prefetch.nix
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
