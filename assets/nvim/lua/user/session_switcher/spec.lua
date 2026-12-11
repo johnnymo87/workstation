@@ -197,26 +197,12 @@ function M.format(row, opts)
   }
 end
 
---- SESSION-ID SEARCH MODE (workstation-4osz).
+--- SESSION-ID SEARCH MODE (workstation-4osz; goose-only after workstation-i0hi.12).
 ---
---- WHY THIS IS A PROMPT MODE AND NOT AN ORDINAL FIELD:
---- The ORDINAL EXCLUSION above keeps the unread badge out of the ordinal
---- because it contains digits, so typing "3" would match unread counts instead
---- of titles. A session id is the same hazard, worse: `ses_` plus a long
---- alphanumeric run present on EVERY row. Appending it would make nearly any
---- query match nearly every row, and ordinary title search would quietly stop
---- discriminating -- a regression nobody would attribute to this feature.
----
---- So the id is matched in a MODE instead: a prompt beginning with `ses_`
---- matches ids; every other prompt is handed to telescope's own sorter,
---- untouched.
-M.SESSION_ID_PREFIX = "ses_"
-
 --- Goose sessions are rows with id `goose:<YYYYMMDD>_<n>` (honk-9qf.15.11.4).
---- A prompt beginning with this prefix is an id query too. So is a BARE goose
---- id -- what `honk list` and `honk chat <id>` print -- but only when the
---- whole prompt has that shape (8 digits, `_`, digits): nothing else a person
---- types into a title search looks like it.
+--- A prompt beginning with `goose:` or `gse_` (pigeon's id), or a bare goose id
+--- (`YYYYMMDD_N`), enters id mode; every other prompt is handed to telescope's
+--- own sorter untouched.
 M.GOOSE_ID_PREFIX = "goose:"
 
 --- pigeon's id for a goose session, `gse_<uuid>` (workstation-klqw): what
@@ -231,12 +217,10 @@ M.ID_FILTERED = -1
 
 --- Decide whether a typed prompt is a session-id query, and normalise it.
 ---
---- PREFIX, not substring: a prompt that merely contains `ses_` (a title search
---- like "my ses_ notes") must not flip the mode and blank the user's search.
---- Case-sensitive: real ids are literally lowercase `ses_`, so an
---- upper/mixed-case prompt is far more likely to be a title. The same holds
---- for `goose:`. A bare goose id is returned with `goose:` prepended, so it
---- scores as a prefix match against the row id.
+--- PREFIX, not substring: a prompt that merely contains `goose:` or `gse_`
+--- must not flip the mode and blank the user's search. Case-sensitive. A bare
+--- goose id is returned with `goose:` prepended, so it scores as a prefix match
+--- against the row id.
 ---
 --- @param prompt string|nil The raw telescope prompt
 --- @return string|nil The trimmed query, or nil if this is an ordinary prompt
@@ -245,9 +229,6 @@ function M.id_query(prompt)
     return nil
   end
   local trimmed = prompt:match("^%s*(.-)%s*$")
-  if trimmed:sub(1, #M.SESSION_ID_PREFIX) == M.SESSION_ID_PREFIX then
-    return trimmed
-  end
   if trimmed:sub(1, #M.GOOSE_ID_PREFIX) == M.GOOSE_ID_PREFIX then
     return trimmed
   end

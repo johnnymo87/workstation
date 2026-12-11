@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import {
   GOOSE_ID_PREFIX,
   buildGoosePigeonMap,
+  buildUnreadMap,
   findOnPath,
   gooseRows,
   honkStatePath,
@@ -14,9 +15,10 @@ import {
   parseHonkList,
   resolveHonkBin,
   runHonkList,
-  windowFloor,
   type HonkSession,
-} from "../oc-session-list-goose.js";
+} from "../src/goose.js";
+import { foldRows } from "../src/fold.js";
+import { parseCliArgs } from "../src/oc-session-list.js";
 
 function session(over: Partial<HonkSession> = {}): HonkSession {
   return {
@@ -168,7 +170,6 @@ describe("gooseRows", () => {
       unread: null,
       unread_state: "unavailable",
       last_event_id: null,
-      anchor_msg_id: null,
       origin: null,
       automated: false,
       pigeon_session_id: null,
@@ -327,34 +328,75 @@ describe("gooseRows", () => {
     ]);
   });
 
-  it("unread comes from pigeon through its gse_ id; anchors are never carried", () => {
+  it("unread comes from pigeon through its gse_ id", () => {
     const unread = new Map([
-      ["gse_a", { unread: 3, last_event_id: 41, anchor_msg_id: "msg_x" }],
+      ["gse_a", { unread: 3, last_event_id: 41 }],
     ]);
     const pigeonIds = new Map([["20261019_1", "gse_a"], ["20261019_2", "gse_b"]]);
     const rows = gooseRows(
       [session({ sessionId: "20261019_1" }), session({ sessionId: "20261019_2" }), session({ sessionId: "20261019_3" })],
       { limit: 50, ids: null, unread, pigeonIds },
     );
-    expect(rows.map((r) => [r.unread, r.unread_state, r.last_event_id, r.anchor_msg_id, r.pigeon_session_id])).toEqual([
-      [3, "counted", 41, null, "gse_a"],
-      [null, "absent", null, null, "gse_b"],
-      [null, "absent", null, null, null],
+    expect(rows.map((r) => [r.unread, r.unread_state, r.last_event_id, r.pigeon_session_id])).toEqual([
+      [3, "counted", 41, "gse_a"],
+      [null, "absent", null, "gse_b"],
+      [null, "absent", null, null],
     ]);
   });
 });
 
-describe("windowFloor", () => {
-  const row = (id: string, root: string, t: number) =>
-    ({ id, root_id: root, parent_id: null, title: "", directory: "/", time_updated: t });
-  it("is the oldest tree-max time_updated when the window is full", () => {
-    // tree a: max 50 (child newer than root); tree b: 30.
-    const rows = [row("a", "a", 10), row("a1", "a", 50), row("b", "b", 30)];
-    expect(windowFloor(rows, 2)).toBe(30);
+describe("foldRows (goose rows)", () => {
+  it("pins attention (error/blocked) above non-attention and sorts by descending lastActivity", () => {
+    const rows = gooseRows(
+      [
+        session({ sessionId: "20261019_1", updatedAt: "2026-10-19T22:00:00Z" }),
+        session({ sessionId: "20261019_2", updatedAt: "2026-10-19T18:00:00Z", pendingRequests: 1 }),
+        session({ sessionId: "20261019_3", updatedAt: "2026-10-19T19:00:00Z", lastError: { kind: "provider", message: "500", at: 100 } }),
+        session({ sessionId: "20261019_4", cwd: "/gone", updatedAt: "2026-10-19T21:00:00Z", pendingRequests: 1 }),
+      ],
+      { limit: 50, ids: null, unread: null, pigeonIds: null },
+    );
+    const folded = foldRows(rows, { statDir: (d) => d !== "/gone" });
+    expect(folded.map((r) => [r.id, r.effective_state, r.attention, r.dir_missing])).toEqual([
+      ["goose:20261019_3", "error", true, false],
+      ["goose:20261019_2", "blocked", true, false],
+      ["goose:20261019_1", "idle", false, false],
+      ["goose:20261019_4", "blocked", false, true],
+    ]);
   });
-  it("is null when every root fit (the window has no edge)", () => {
-    expect(windowFloor([row("a", "a", 10)], 2)).toBeNull();
-    expect(windowFloor([], 0)).toBeNull();
+});
+
+describe("buildUnreadMap", () => {
+  it("counts non-mirror events above watermark and warns when DB is missing", () => {
+    const warns: string[] = [];
+    expect(buildUnreadMap(join(dir, "missing.db"), (m) => warns.push(m))).toBeNull();
+    expect(warns.length).toBe(1);
+
+    const p = pigeonDb();
+    const db = new Database(p);
+    db.exec(`
+      INSERT INTO session_events VALUES (1, 'gse_1', 'n1', 'stop', 100, NULL);
+      INSERT INTO session_events VALUES (2, 'gse_1', 'n2', 'stop', 200, NULL);
+      INSERT INTO session_events VALUES (3, 'gse_1', 'n3', 'mirror', 300, NULL);
+      INSERT INTO session_reads VALUES ('gse_1', 1, 150);
+    `);
+    db.close();
+    const map = buildUnreadMap(p);
+    expect(map?.get("gse_1")).toEqual({ unread: 1, last_event_id: 3, last_event_at: 300 });
+  });
+});
+
+describe("parseCliArgs", () => {
+  it("parses --limit, --fold, --with-state, --goose, --routing-db, --ids and --help", () => {
+    const o = parseCliArgs(["--with-state", "--fold", "--goose", "--limit", "25", "--routing-db=/tmp/r.db", "--ids", "goose:20261019_1, goose:20261019_2"]);
+    expect(o.limit).toBe(25);
+    expect(o.withState).toBe(true);
+    expect(o.fold).toBe(true);
+    expect(o.routingDbPath).toBe("/tmp/r.db");
+    expect(o.ids).toEqual(["goose:20261019_1", "goose:20261019_2"]);
+    expect(parseCliArgs(["--limit", "-5"]).limit).toBe(50);
+    expect(parseCliArgs(["--ids="]).ids).toEqual([]);
+    expect(parseCliArgs(["--help"]).help).toBe(true);
   });
 });
 

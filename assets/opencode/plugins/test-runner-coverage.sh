@@ -53,7 +53,7 @@ pass() { echo "PASS: $*"; }
 unowned=()
 while IFS= read -r f; do
   case "$f" in
-    *.test.ts|*.spec.ts) ;;
+    *.test.ts) ;;
     *) unowned+=("$f") ;;
   esac
 done < <(find "$TEST_DIR" -type f -not -path "$TEST_DIR/fixtures/*" | sort)
@@ -62,12 +62,12 @@ if [ ${#unowned[@]} -gt 0 ]; then
   echo "FAIL: file(s) under $TEST_DIR/ that NO test runner will ever execute:" >&2
   printf '  %s\n' "${unowned[@]}" >&2
   echo "" >&2
-  echo "Name it *.test.ts (vitest) or *.spec.ts (bun test), or move it into" >&2
-  echo "$TEST_DIR/fixtures/ if it is data rather than a test. An unclaimed file" >&2
-  echo "is silently never run -- the exact defect this guard exists to prevent." >&2
+  echo "Name it *.test.ts (vitest), or move it into $TEST_DIR/fixtures/ if it is" >&2
+  echo "data rather than a test. An unclaimed file is silently never run -- the" >&2
+  echo "exact defect this guard exists to prevent." >&2
   exit 1
 fi
-pass "every file under $TEST_DIR/ is claimed by a runner (*.test.ts or *.spec.ts)"
+pass "every file under $TEST_DIR/ is claimed by vitest (*.test.ts)"
 
 # ---------------------------------------------------------------------------
 # 1b. No test file hides OUTSIDE test/.
@@ -103,12 +103,10 @@ pass "no *.test.ts / *.spec.ts files outside $TEST_DIR/"
 # ---------------------------------------------------------------------------
 shopt -s nullglob
 vitest_files=("$TEST_DIR"/*.test.ts)
-bun_files=("$TEST_DIR"/*.spec.ts)
 shopt -u nullglob
 
 [ ${#vitest_files[@]} -gt 0 ] || fail "no *.test.ts files -- the plugin-vitest check would cover nothing"
-[ ${#bun_files[@]} -gt 0 ] || fail "no *.spec.ts files -- the plugin-bun check would cover nothing"
-pass "both runners have files to claim (${#vitest_files[@]} vitest, ${#bun_files[@]} bun)"
+pass "vitest runner has files to claim (${#vitest_files[@]} vitest)"
 
 # ---------------------------------------------------------------------------
 # 3. The vitest include pattern still matches the taxonomy asserted above.

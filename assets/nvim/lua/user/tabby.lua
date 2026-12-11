@@ -1,43 +1,36 @@
--- OpenCode and honk session titles as tab labels via tabby.nvim
--- Reads b:term_title set by OpenCode's TUI or honk, displays session name directly.
+-- Goose (honk) session titles as tab labels via tabby.nvim
+-- Reads b:term_title set by honk, displays session name directly.
 
 local M = {}
 
 -- Per-tab cache: { [tabid_string] = title_string }
--- Preserves last-known title when OpenCode temporarily clears b:term_title
--- (e.g. during compaction or state transitions).
+-- Preserves last-known title when honk temporarily clears b:term_title.
 local cache = {}
 
 function M.session_label(term_title, oc_session_id)
-  if type(term_title) == "string" then
-    local session_name = term_title:match("^OC | (.+)$")
-    if session_name then
-      return session_name
+  if type(term_title) == "string"
+    and type(oc_session_id) == "string"
+    and oc_session_id:match("^goose:")
+    and term_title ~= ""
+    and not term_title:match("^term://")
+  then
+    -- Stall-watch coordinator sessions are named `stallwatch-<program>-<epoch_ms>`.
+    -- Display only the program name; leave non-coordinator titles intact.
+    local coord = term_title:match("^stallwatch%-(.+)%-%d+$")
+    if coord then
+      return coord
     end
-    if term_title == "OpenCode" then
-      return "OpenCode"
-    end
-    if type(oc_session_id) == "string" and oc_session_id:match("^goose:") and term_title ~= "" and not term_title:match("^term://") then
-      -- Stall-watch coordinator sessions are named `stallwatch-<program>-<epoch_ms>`.
-      -- Display only the program name; leave non-coordinator titles intact.
-      local coord = term_title:match("^stallwatch%-(.+)%-%d+$")
-      if coord then
-        return coord
-      end
-      return term_title
-    end
+    return term_title
   end
   return nil
 end
 
--- Scan a tab's windows for a terminal buffer with an OpenCode title.
+-- Scan a tab's windows for a terminal buffer with a goose session title.
 -- Returns:
---   oc_title: the raw session title (prefix stripped), or nil
+--   session_title: the display title, or nil
 --   term_title: the raw b:term_title of the last terminal buffer found,
 --               or nil if no terminal buffer exists in the tab.
--- This lets the caller distinguish "no terminal" from "terminal exists
--- but title is empty/non-OpenCode" (e.g. OpenCode temporarily cleared it).
-local function find_opencode_title(tabid)
+local function find_session_title(tabid)
   local ok, wins = pcall(vim.api.nvim_tabpage_list_wins, tabid)
   if not ok then return nil, nil end
   local last_term_title = nil
@@ -60,8 +53,8 @@ end
 
 -- The override function called by tabby on every tabline render.
 -- Returns a tab label string, or nil to fall through to tabby defaults.
-local function opencode_tab_override(tabid)
-  local raw_title, term_title = find_opencode_title(tabid)
+local function session_tab_override(tabid)
+  local raw_title, term_title = find_session_title(tabid)
   local key = tostring(tabid)
 
   if raw_title then
@@ -69,17 +62,15 @@ local function opencode_tab_override(tabid)
     return raw_title
   end
 
-  -- No OpenCode title found. Decide whether to keep cached title.
+  -- No session title found. Decide whether to keep cached title.
   local cached = cache[key]
   if cached then
     if term_title == "" then
-      -- Terminal still running but title is empty (OpenCode temporarily
-      -- cleared it, e.g. during compaction or state transition). Keep the
-      -- last known good title.
+      -- Terminal still running but title is temporarily empty. Keep last known title.
       return cached
     end
     -- Either no terminal buffer (process exited) or terminal has a
-    -- non-OpenCode title (bash regained control). Clear stale cache.
+    -- non-session title (bash regained control). Clear stale cache.
     cache[key] = nil
   end
 
@@ -143,7 +134,7 @@ function M.setup()
     end,
     option = {
       tab_name = {
-        override = opencode_tab_override,
+        override = session_tab_override,
         name_fallback = function(tabid)
           -- Default: show buffer name of current window
           local win = vim.api.nvim_tabpage_get_win(tabid)

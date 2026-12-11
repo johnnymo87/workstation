@@ -915,9 +915,9 @@ if [ -f "$lua_source" ]; then
     lua_out="$(OC_AA_LUA_SOURCE="$lua_source" nvim -l /dev/stdin <<< '
       local M = loadfile(os.getenv("OC_AA_LUA_SOURCE"))()
       assert(type(M.status) == "function", "M.status is function")
-      assert(M.status("ses_test") == "unknown", "unknown sid -> unknown")
+      assert(M.status("goose:20261016_999") == "unknown", "unknown sid -> unknown")
       assert(M.open(nil) == 0, "invalid opts -> 0")
-      assert(M.open({sid="ses_123", dir="/nonexistent/dir", url="http://127.0.0.1:4096"}) == 0, "invalid dir -> 0")
+      assert(M.open({sid="goose:20261016_123", dir="/nonexistent/dir"}) == 0, "invalid dir -> 0")
 
       -- Test pre-settle vs post-settle discriminator
       local last_opts1, last_buf1
@@ -926,22 +926,21 @@ if [ -f "$lua_source" ]; then
         last_buf1 = vim.api.nvim_get_current_buf()
         return 100
       end
-      M.open({sid="ses_test1", dir=".", url="http://127.0.0.1:4096", settle_ms=5000})
+      M.open({sid="goose:20261016_1", dir=".", settle_ms=5000})
       vim.wait(100, function() return last_opts1 ~= nil end)
       last_opts1.on_exit(100, 0, "exit")
-      assert(M.status("ses_test1") == "failed", "pre-settle exit -> status failed")
+      assert(M.status("goose:20261016_1") == "failed", "pre-settle exit -> status failed")
       assert(vim.api.nvim_buf_get_name(last_buf1):find("%[FAILED%]"), "pre-settle exit -> buffer renamed [FAILED]")
-      assert(type(M.errors.ses_test1) == "string" and M.errors.ses_test1:find("code 0"),
+      assert(type(M.errors["goose:20261016_1"]) == "string" and M.errors["goose:20261016_1"]:find("code 0"),
         "workstation-u8xx: full failure text retained in M.errors")
 
-      -- workstation-u8xx: the attach must not inherit BUN_INSPECT, and must
-      -- keep nvim default job-env policy (no clear_env).
+      -- workstation-u8xx: keep nvim default job-env policy (no clear_env).
       local last_cmd3, last_opts3
       vim.fn.jobstart = function(cmd, opts) last_cmd3 = cmd; last_opts3 = opts; return 102 end
-      M.open({sid="ses_test3", dir=".", url="http://127.0.0.1:4096"})
+      M.open({sid="goose:20261016_3", dir="."})
       vim.wait(100, function() return last_cmd3 ~= nil end)
-      assert(last_cmd3[1] == "env" and last_cmd3[2] == "-u" and last_cmd3[3] == "BUN_INSPECT"
-        and last_cmd3[4] == "opencode", "attach argv starts with env -u BUN_INSPECT opencode")
+      assert(last_cmd3[1] == "honk" and last_cmd3[2] == "chat" and last_cmd3[3] == "20261016_3",
+        "attach argv is honk chat <goose-id>")
       assert(not last_opts3.clear_env, "attach does not use clear_env")
 
       -- workstation-u8xx: notify must never exceed v:echospace (hit-enter
@@ -961,11 +960,11 @@ if [ -f "$lua_source" ]; then
         last_buf2 = vim.api.nvim_get_current_buf()
         return 101
       end
-      M.open({sid="ses_test2", dir=".", url="http://127.0.0.1:4096", settle_ms=0})
+      M.open({sid="goose:20261016_2", dir=".", settle_ms=0})
       vim.wait(100, function() return last_opts2 ~= nil end)
       vim.wait(10)
       last_opts2.on_exit(101, 0, "exit")
-      assert(M.status("ses_test2") == "exited", "post-settle exit -> status exited")
+      assert(M.status("goose:20261016_2") == "exited", "post-settle exit -> status exited")
       assert(not vim.api.nvim_buf_get_name(last_buf2):find("%[FAILED%]"), "post-settle exit -> buffer NOT renamed [FAILED]")
 
       print("LUA_TEST_OK")
@@ -975,16 +974,15 @@ if [ -f "$lua_source" ]; then
       *) printf 'FAIL  lua module unit test via nvim -l\n        out: %s\n' "$lua_out"; exit 1 ;;
     esac
 
-    # Goose sessions (honk-9qf.15.11): harness="goose" opens `honk chat`.
+    # Goose-only validation (workstation-i0hi.12): only goose:<digits>_<digits> is accepted.
     lua_goose_out="$(OC_AA_LUA_SOURCE="$lua_source" nvim -l /dev/stdin <<< '
       local M = loadfile(os.getenv("OC_AA_LUA_SOURCE"))()
       vim.notify = function() end
       local cmd, opts, buf
       vim.fn.jobstart = function(c, o) cmd = c; opts = o; buf = vim.api.nvim_get_current_buf(); return 300 end
 
-      assert(M.open({sid="goose:20261016_222", dir=".", url="http://x"}) == 0,
-        "a goose id without harness=goose is refused by the opencode path")
-      assert(M.open({sid="ses_abc", dir=".", harness="goose"}) == 0, "harness=goose with an opencode id is refused")
+      assert(M.open({sid="ses_abc", dir=".", url="http://127.0.0.1:4096"}) == 0, "opencode sid is refused")
+      assert(M.open({sid="ses_abc", dir=".", harness="goose"}) == 0, "opencode sid with harness=goose is refused")
       assert(M.open({sid="goose:2026;rm", dir=".", harness="goose"}) == 0, "a malformed goose id is refused")
       assert(M.open({sid="goose:abc", dir=".", harness="goose"}) == 0, "a non-numeric goose id is refused")
       assert(M.open({sid="goose:1_2;x", dir=".", harness="goose"}) == 0, "trailing junk after a goose id is refused")
@@ -992,23 +990,16 @@ if [ -f "$lua_source" ]; then
       assert(M.open({sid="goose:20261016_222", dir="/nonexistent/dir", harness="goose"}) == 0, "a missing dir is refused")
       assert(cmd == nil, "no job started for any refused open")
 
-      assert(M.open({sid="goose:20261016_222", dir=".", harness="goose",
-        scroll_to_message_id="msg_abc"}) == 1, "goose open needs no url")
+      assert(M.open({sid="goose:20261016_222", dir=".", harness="goose"}) == 1, "goose open needs no url")
       vim.wait(100, function() return cmd ~= nil end)
       assert(#cmd == 3 and cmd[1] == "honk" and cmd[2] == "chat" and cmd[3] == "20261016_222",
         "argv is honk chat <goose-id>, got " .. vim.inspect(cmd))
       assert(opts.cwd == ".", "honk runs in the session dir")
-      assert(opts.env == nil, "no OPENCODE_SCROLL_TO for honk")
+      assert(opts.env == nil, "no extra env for honk")
       assert(vim.b[buf].oc_session_id == "goose:20261016_222", "buffer carries the PICKER id, for discovery")
       assert(M.status("goose:20261016_222") == "running", "status is keyed by the picker id")
       opts.on_exit(300, 1, "exit")
       assert(M.status("goose:20261016_222") == "failed", "honk exiting at once (honkd down) is a failed attach")
-
-      -- The opencode path is untouched by the goose branch.
-      cmd = nil
-      M.open({sid="ses_ok1", dir=".", url="http://127.0.0.1:4096"})
-      vim.wait(100, function() return cmd ~= nil end)
-      assert(cmd[4] == "opencode" and cmd[5] == "attach", "opencode rows still run opencode attach")
       print("LUA_TEST_OK")
     ' 2>&1 || true)"
     case "$lua_goose_out" in

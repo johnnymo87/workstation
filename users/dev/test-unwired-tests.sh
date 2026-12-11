@@ -183,7 +183,7 @@ done
 # ---------------------------------------------------------------------------
 strip_comments() { sed -E 's/^[[:space:]]*(#|--|\/\/).*$//'; }
 
-RUNNERS='(bash|sh|source|\.|exec bash|node|bun|npx|python3?|pytest|lua|nvim( +--clean)?( +-l)?)'
+RUNNERS='(bash|sh|source|\.|exec bash|node|bun( +test)?|npx|python3?|pytest|lua|nvim( +--clean)?( +-l)?)'
 
 refs_in_text() {
   # stdin: file text. stdout: repo-relative paths that the text EXECUTES.
@@ -267,13 +267,12 @@ if [ -d "$PLUGIN_TEST_DIR" ]; then
   # renaming `plugin-vitest = ...` left two prose mentions behind, so a
   # substring test kept honouring the glob for a gate that no longer existed.
   if grep -qE '^[[:space:]]*plugin-vitest[[:space:]]*=' flake.nix \
-     && grep -qE '^[[:space:]]*plugin-bun[[:space:]]*=' flake.nix \
      && grep -qE '^[[:space:]]*plugin-test-coverage[[:space:]]*=' flake.nix; then
-    for f in "$PLUGIN_TEST_DIR"/*.test.ts "$PLUGIN_TEST_DIR"/*.spec.ts; do
+    for f in "$PLUGIN_TEST_DIR"/*.test.ts; do
       [ -f "$f" ] && reached["$f"]=1
     done
   else
-    bad "the plugin-vitest / plugin-bun / test-runner-coverage checks that make"
+    bad "the plugin-vitest / test-runner-coverage checks that make"
     printf '      %s/ reachable are gone from flake.nix. Either restore them or\n' "$PLUGIN_TEST_DIR" >&2
     printf '      stop treating that directory as glob-covered here.\n' >&2
   fi

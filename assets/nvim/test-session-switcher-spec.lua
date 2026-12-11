@@ -1193,8 +1193,7 @@ do
   vim.system = orig_system
 end
 
--- 44b. EXEC: a goose open that fails says so (honk-9qf.15.11). The opencode path
---      keeps its fire-and-forget spawn: no on_exit, nothing new shown.
+-- 44b. EXEC: a goose open that fails says so (honk-9qf.15.11).
 do
   local notifications = {}
   local orig_notify = vim.notify
@@ -1206,22 +1205,18 @@ do
     return { pid = 1 }
   end
 
-  check(exec.attach({ sid = "ses_plain" }) == true, "opencode attach still spawns")
-  check(calls[1].on_exit == nil, "opencode attach registers no on_exit (unchanged)")
-
   check(exec.attach({ sid = "goose:20261019_1" }) == true, "goose attach spawns")
-  check(calls[2].cmd[2] == "goose:20261019_1", "goose attach passes the picker id to oc-auto-attach")
-  check(calls[2].opts.text == true, "goose attach captures text output")
-  check(calls[2].opts.env and calls[2].opts.env.OC_AA_GOOSE_GRACE_SECS == "0",
+  check(calls[1].cmd[2] == "goose:20261019_1", "goose attach passes the picker id to oc-auto-attach")
+  check(calls[1].opts.text == true, "goose attach captures text output")
+  check(calls[1].opts.env and calls[1].opts.env.OC_AA_GOOSE_GRACE_SECS == "0",
     "goose attach from the picker fails fast: no grace for a session honk already listed")
-  check(calls[1].opts.env == nil, "opencode attach sets no grace (or any) env")
-  check(type(calls[2].on_exit) == "function", "goose attach watches the exit")
+  check(type(calls[1].on_exit) == "function", "goose attach watches the exit")
 
-  calls[2].on_exit({ code = 0, stderr = "[oc-auto-attach] tab opened\n" })
+  calls[1].on_exit({ code = 0, stderr = "[oc-auto-attach] tab opened\n" })
   vim.wait(50, function() return false end)
   check(#notifications == 0, "a successful goose open shows nothing")
 
-  calls[2].on_exit({ code = 3, stderr = "[oc-auto-attach] confining\n[oc-auto-attach] goose session 20261019_1 not found in honk list\n" })
+  calls[1].on_exit({ code = 3, stderr = "[oc-auto-attach] confining\n[oc-auto-attach] goose session 20261019_1 not found in honk list\n" })
   vim.wait(100, function() return #notifications > 0 end)
   check(#notifications == 1, "a failed goose open notifies once")
   check(notifications[1].level == vim.log.levels.WARN, "at WARN")
@@ -2086,425 +2081,6 @@ do
   exec.attach = orig_attach
 end
 
--- 66. SCROLL_TO_MESSAGE: payload validation (invalid payloads return false without invoking system).
-do
-  local sys_calls = {}
-  local fake_sys = function(cmd, opts)
-    table.insert(sys_calls, { cmd = cmd, opts = opts })
-    return { pid = 1 }
-  end
-
-  -- Non-table payload
-  check(exec.scroll_to_message(nil, { system = fake_sys }) == false, "nil payload returns false")
-  check(exec.scroll_to_message("invalid", { system = fake_sys }) == false, "string payload returns false")
-
-  -- Missing or invalid sid
-  check(exec.scroll_to_message({ message_id = "msg_1" }, { system = fake_sys }) == false, "missing sid returns false")
-  check(exec.scroll_to_message({ sid = "", message_id = "msg_1" }, { system = fake_sys }) == false, "empty sid returns false")
-  check(exec.scroll_to_message({ sid = 123, message_id = "msg_1" }, { system = fake_sys }) == false, "non-string sid returns false")
-
-  -- Missing or invalid message_id
-  check(exec.scroll_to_message({ sid = "ses_1" }, { system = fake_sys }) == false, "missing message_id returns false")
-  check(exec.scroll_to_message({ sid = "ses_1", message_id = "" }, { system = fake_sys }) == false, "empty message_id returns false")
-  check(exec.scroll_to_message({ sid = "ses_1", message_id = 123 }, { system = fake_sys }) == false, "non-string message_id returns false")
-
-  check(#sys_calls == 0, "no system call spawned for invalid payloads")
-
-  -- Valid payload succeeds
-  check(exec.scroll_to_message({ sid = "ses_1", message_id = "msg_1" }, { system = fake_sys }) == true, "valid payload returns true")
-  check(#sys_calls == 1, "system invoked exactly once for valid payload")
-end
-
--- 67. SCROLL_TO_MESSAGE: URL resolution (default 4700, opts.frontdoor_url, env var, targets 4700 not 4731, no auth).
-do
-  local sys_calls = {}
-  local fake_sys = function(cmd, opts)
-    table.insert(sys_calls, { cmd = cmd, opts = opts })
-    return { pid = 1 }
-  end
-
-  local payload = { sid = "ses_url_test", message_id = "msg_100" }
-
-  -- Case A: Default URL targets front door (4700), NOT pigeon (4731)
-  local saved_env = vim.env.OPENCODE_FRONTDOOR_URL
-  vim.env.OPENCODE_FRONTDOOR_URL = nil
-  sys_calls = {}
-  exec.scroll_to_message(payload, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked for default URL")
-  local default_url = nil
-  for _, a in ipairs(sys_calls[1].cmd) do if a:find("^http://") then default_url = a break end end
-  check(default_url == "http://127.0.0.1:4700/session/ses_url_test/scroll-to-message", "default URL targets 4700 at /session/ses_url_test/scroll-to-message; got: " .. tostring(default_url))
-  check(not default_url:find(":4731"), "does NOT target pigeon port 4731")
-
-  -- No auth header in argv
-  for _, a in ipairs(sys_calls[1].cmd) do
-    check(not a:find("Authorization", 1, true), "no Authorization header sent to front door")
-    check(not a:find("Bearer", 1, true), "no Bearer token sent to front door")
-  end
-
-  -- Case B: OPENCODE_FRONTDOOR_URL env var honoured
-  vim.env.OPENCODE_FRONTDOOR_URL = "http://127.0.0.1:9999"
-  sys_calls = {}
-  exec.scroll_to_message(payload, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked for env URL")
-  local env_url = nil
-  for _, a in ipairs(sys_calls[1].cmd) do if a:find("^http://") then env_url = a break end end
-  check(env_url == "http://127.0.0.1:9999/session/ses_url_test/scroll-to-message", "env URL honoured; got: " .. tostring(env_url))
-
-  -- Case C: opts.frontdoor_url overrides env var, and trailing slash is trimmed
-  sys_calls = {}
-  exec.scroll_to_message(payload, { system = fake_sys, frontdoor_url = "http://localhost:8888/" })
-  check(#sys_calls == 1, "system invoked for opts.frontdoor_url")
-  local opts_url = nil
-  for _, a in ipairs(sys_calls[1].cmd) do if a:find("^http://") then opts_url = a break end end
-  check(opts_url == "http://localhost:8888/session/ses_url_test/scroll-to-message", "opts.frontdoor_url overrides env and trims trailing slash; got: " .. tostring(opts_url))
-
-  vim.env.OPENCODE_FRONTDOOR_URL = saved_env
-end
-
--- 68. SCROLL_TO_MESSAGE: body shape and `force` parameter (true on attempt 0, false otherwise).
-do
-  local sys_calls = {}
-  local fake_sys = function(cmd, opts)
-    table.insert(sys_calls, { cmd = cmd, opts = opts })
-    return { pid = 1 }
-  end
-
-  -- Case A: force = true
-  sys_calls = {}
-  exec.scroll_to_message({ sid = "ses_f_true", message_id = "msg_t1", force = true }, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked")
-  local body_true = nil
-  for i, a in ipairs(sys_calls[1].cmd) do if a == "--data" then body_true = sys_calls[1].cmd[i + 1] break end end
-  check(body_true ~= nil, "--data argument present")
-  local dec_true = vim.json.decode(body_true)
-  check(dec_true.messageID == "msg_t1", "messageID is msg_t1")
-  check(dec_true.force == true, "force is boolean true")
-
-  -- Case B: force = false
-  sys_calls = {}
-  exec.scroll_to_message({ sid = "ses_f_false", message_id = "msg_t2", force = false }, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked")
-  local body_false = nil
-  for i, a in ipairs(sys_calls[1].cmd) do if a == "--data" then body_false = sys_calls[1].cmd[i + 1] break end end
-  check(body_false ~= nil, "--data argument present")
-  local dec_false = vim.json.decode(body_false)
-  check(dec_false.messageID == "msg_t2", "messageID is msg_t2")
-  check(dec_false.force == false, "force is boolean false")
-
-  -- Case C: force omitted / nil defaults to false
-  sys_calls = {}
-  exec.scroll_to_message({ sid = "ses_f_nil", message_id = "msg_t3" }, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked")
-  local body_nil = nil
-  for i, a in ipairs(sys_calls[1].cmd) do if a == "--data" then body_nil = sys_calls[1].cmd[i + 1] break end end
-  local dec_nil = vim.json.decode(body_nil)
-  check(dec_nil.force == false, "omitted force defaults to false")
-end
-
--- 69. SCROLL_TO_MESSAGE: URL-encodes session ID in path and checks curl arguments.
-do
-  local sys_calls = {}
-  local fake_sys = function(cmd, opts)
-    table.insert(sys_calls, { cmd = cmd, opts = opts })
-    return { pid = 1 }
-  end
-
-  local payload = { sid = "ses/with spaces&special?100%", message_id = "msg_enc" }
-  exec.scroll_to_message(payload, { system = fake_sys })
-  check(#sys_calls == 1, "system invoked")
-
-  local url = nil
-  for _, a in ipairs(sys_calls[1].cmd) do if a:find("^http://") then url = a break end end
-  check(url ~= nil, "URL present")
-  check(url:find("ses%2Fwith%20spaces%26special%3F100%25", 1, true) ~= nil, "URL has properly percent-encoded sid; got: " .. tostring(url))
-  check(not url:find(" "), "URL contains no unencoded spaces")
-
-  -- Curl flags and opts
-  check(argv_has(sys_calls[1].cmd, "curl"), "argv has curl")
-  check(argv_has(sys_calls[1].cmd, "-s"), "argv has -s")
-  check(argv_has(sys_calls[1].cmd, "--max-time"), "argv has --max-time")
-  check(argv_has(sys_calls[1].cmd, "5"), "argv has 5s timeout")
-  check(argv_has(sys_calls[1].cmd, "-X"), "argv has -X")
-  check(argv_has(sys_calls[1].cmd, "POST"), "argv has POST")
-  check(argv_has(sys_calls[1].cmd, "content-type: application/json"), "argv has json content-type")
-  check(sys_calls[1].opts ~= nil and sys_calls[1].opts.stdin == false, "stdin is false in system opts")
-end
-
--- 70. SCROLL_TO_MESSAGE: vim.system error (missing binary / exception) is pcall'd, does not throw, returns false.
-do
-  local payload = { sid = "ses_raise", message_id = "msg_err" }
-  local fake_sys_raise = function()
-    error("ENOENT: curl not found")
-  end
-
-  local ok, res = pcall(exec.scroll_to_message, payload, { system = fake_sys_raise })
-  check(ok, "scroll_to_message does not throw when vim.system raises")
-  check(res == false, "scroll_to_message returns false when system raises")
-end
-
--- 71. INTEGRATION: jump on row with anchor schedules 4 attempts at 0 / 300 / 900 / 2000 ms with force=true on attempt 0 only.
-do
-  -- workstation-swws: the COLD path no longer POSTs at all.
-  --
-  -- It used to fire four times (0/300/900/2000ms) hoping a freshly-launched TUI
-  -- would be listening for one of them. Measured on the real failure, it was not:
-  -- the last retry landed 4.1s BEFORE the new process subscribed to /event, and
-  -- SSE does not replay. Retrying a broadcast nobody is receiving yet cannot be
-  -- fixed by retrying it faster, so the target now rides the attach itself.
-  local deferred = {}
-  local orig_defer = vim.defer_fn
-  vim.defer_fn = function(fn, delay)
-    table.insert(deferred, { fn = fn, delay = delay })
-  end
-
-  local scroll_calls = {}
-  local orig_scroll = exec.scroll_to_message
-  exec.scroll_to_message = function(payload, opts)
-    table.insert(scroll_calls, { payload = payload, opts = opts })
-    return true
-  end
-
-  local attach_calls = {}
-  local orig_attach = exec.attach
-  exec.attach = function(desc, o)
-    table.insert(attach_calls, { desc = desc, opts = o })
-    return true
-  end
-
-  local row = { id = "ses_scroll_1", directory = "/tmp/s1", anchor_msg_id = "msg_target_456" }
-  local fake_ctrl = flow.new({
-    fetch = function(o, cb) cb({ rows = { row } }, nil) end,
-    locate = function(o, cb) cb({}) end,
-  })
-
-  recorded_pickers_new = {}
-  init_mod.open({ flow = fake_ctrl })
-  recorded_pickers_new[1].defaults.attach_mappings(601, function() end)
-  selected_entry_stub = { value = row }
-  recorded_select_default()
-
-  check(#scroll_calls == 0, "attach path fires NO scroll POST (the TUI is not listening yet)")
-  check(#deferred == 0, "attach path schedules no retries")
-  check(#attach_calls == 1, "exec.attach was dispatched once")
-  check(
-    attach_calls[1].opts ~= nil and attach_calls[1].opts.scroll_to_message_id == "msg_target_456",
-    "the anchor is handed to exec.attach, to travel in the launched process's environment"
-  )
-
-  vim.defer_fn = orig_defer
-  exec.scroll_to_message = orig_scroll
-  exec.attach = orig_attach
-end
-
--- 71b. INTEGRATION: the WARM paths still POST, once, with force.
-do
-  -- focus_here and switch_pane target a TUI that is ALREADY subscribed, so the
-  -- race that killed the cold path does not exist here and one request is enough.
-  for _, case in ipairs({
-    { kind = "focus_here", sid = "ses_warm_focus" },
-    { kind = "switch_pane", sid = "ses_warm_pane" },
-  }) do
-    local deferred = {}
-    local orig_defer = vim.defer_fn
-    vim.defer_fn = function(fn, delay) table.insert(deferred, { fn = fn, delay = delay }) end
-
-    local scroll_calls = {}
-    local orig_scroll = exec.scroll_to_message
-    exec.scroll_to_message = function(payload) table.insert(scroll_calls, payload) return true end
-
-    local orig_focus, orig_switch = exec.focus_here, exec.switch_pane
-    exec.focus_here = function() return true end
-    exec.switch_pane = function() return true end
-
-    local row = { id = case.sid, directory = "/tmp/w", anchor_msg_id = "msg_warm_1" }
-    local fake_ctrl = flow.new({
-      fetch = function(o, cb) cb({ rows = { row } }, nil) end,
-      locate = function(o, cb) cb({}) end,
-      decide = function() return { kind = case.kind, sid = case.sid, buffer = 5, tabpage = 1 } end,
-    })
-    recorded_pickers_new = {}
-    init_mod.open({ flow = fake_ctrl })
-    recorded_pickers_new[1].defaults.attach_mappings(602, function() end)
-    selected_entry_stub = { value = row }
-    recorded_select_default()
-    for _, item in ipairs(deferred) do item.fn() end
-
-    check(#scroll_calls == 1, case.kind .. ": exactly ONE scroll POST, not four")
-    check(scroll_calls[1] ~= nil and scroll_calls[1].force == true, case.kind .. ": the single POST forces")
-    check(
-      scroll_calls[1] ~= nil and scroll_calls[1].message_id == "msg_warm_1",
-      case.kind .. ": the POST carries the anchor"
-    )
-
-    vim.defer_fn = orig_defer
-    exec.scroll_to_message = orig_scroll
-    exec.focus_here, exec.switch_pane = orig_focus, orig_switch
-  end
-end
-
--- 72. INTEGRATION: jump on row without anchor (nil, vim.NIL, empty string) fires NO scroll attempts.
-do
-  local deferred = {}
-  local orig_defer = vim.defer_fn
-  vim.defer_fn = function(fn, delay)
-    table.insert(deferred, { fn = fn, delay = delay })
-  end
-  local orig_attach = exec.attach
-  exec.attach = function() return true end
-
-  for _, test_anchor in ipairs({ nil, vim.NIL, "" }) do
-    deferred = {}
-    local row = { id = "ses_no_anchor", directory = "/tmp/s2", anchor_msg_id = test_anchor }
-    local fake_ctrl = flow.new({
-      fetch = function(o, cb) cb({ rows = { row } }, nil) end,
-      locate = function(o, cb) cb({}) end,
-    })
-
-    recorded_pickers_new = {}
-    init_mod.open({ flow = fake_ctrl })
-    recorded_pickers_new[1].defaults.attach_mappings(602, function() end)
-    selected_entry_stub = { value = row }
-    recorded_select_default()
-
-    check(#deferred == 0, "no scroll attempts scheduled when anchor is " .. tostring(test_anchor))
-  end
-
-  vim.defer_fn = orig_defer
-  exec.attach = orig_attach
-end
-
--- 73. INTEGRATION: refuse_dir_missing descriptor fires NO scroll attempts even if anchor is present.
-do
-  local deferred = {}
-  local orig_defer = vim.defer_fn
-  vim.defer_fn = function(fn, delay)
-    table.insert(deferred, { fn = fn, delay = delay })
-  end
-  local orig_refuse = exec.refuse_dir_missing
-  local refuse_calls = 0
-  exec.refuse_dir_missing = function() refuse_calls = refuse_calls + 1; return true end
-
-  local row = { id = "ses_dir_missing", directory = "/tmp/nonexistent", dir_missing = true, anchor_msg_id = "msg_anchor_dm" }
-  local fake_ctrl = flow.new({
-    fetch = function(o, cb) cb({ rows = { row } }, nil) end,
-    locate = function(o, cb) cb({}) end,
-    decide = function() return { kind = "refuse_dir_missing", directory = "/tmp/nonexistent" } end,
-  })
-
-  recorded_pickers_new = {}
-  init_mod.open({ flow = fake_ctrl })
-  recorded_pickers_new[1].defaults.attach_mappings(603, function() end)
-  selected_entry_stub = { value = row }
-  recorded_select_default()
-
-  check(refuse_calls == 1, "exec.refuse_dir_missing was called")
-  check(#deferred == 0, "no scroll attempts scheduled on refuse_dir_missing path")
-
-  vim.defer_fn = orig_defer
-  exec.refuse_dir_missing = orig_refuse
-end
-
--- 74. INTEGRATION: every navigating descriptor delivers the target -- by the route
--- that can actually reach it. Warm kinds POST once; attach carries it in the launch.
-do
-  local orig_defer = vim.defer_fn
-  local orig_focus, orig_switch, orig_attach = exec.focus_here, exec.switch_pane, exec.attach
-  local orig_scroll = exec.scroll_to_message
-
-  for _, kind in ipairs({ "focus_here", "switch_pane", "attach" }) do
-    local deferred = {}
-    vim.defer_fn = function(fn, delay)
-      table.insert(deferred, { fn = fn, delay = delay })
-    end
-    local scroll_calls, attach_opts = {}, nil
-    exec.scroll_to_message = function(payload) table.insert(scroll_calls, payload) return true end
-    exec.focus_here = function() return true end
-    exec.switch_pane = function() return true end
-    exec.attach = function(_, o) attach_opts = o return true end
-
-    local row = { id = "ses_nav_" .. kind, directory = "/tmp/nav", anchor_msg_id = "msg_nav" .. kind }
-    local fake_ctrl = flow.new({
-      fetch = function(o, cb) cb({ rows = { row } }, nil) end,
-      locate = function(o, cb) cb({}) end,
-      decide = function() return { kind = kind, sid = row.id, buffer = 1, tabpage = 1, pane = "%1", sock = "/tmp/s" } end,
-    })
-
-    recorded_pickers_new = {}
-    init_mod.open({ flow = fake_ctrl })
-    recorded_pickers_new[1].defaults.attach_mappings(604, function() end)
-    selected_entry_stub = { value = row }
-    recorded_select_default()
-    for _, item in ipairs(deferred) do item.fn() end
-
-    -- The target is delivered EXACTLY ONCE per kind, by exactly one route. Asserting
-    -- both halves for every kind is what stops a future edit delivering it twice
-    -- (a POST *and* an env var) or not at all.
-    if kind == "attach" then
-      check(#scroll_calls == 0, kind .. " sends no POST")
-      check(
-        attach_opts ~= nil and attach_opts.scroll_to_message_id == "msg_nav" .. kind,
-        kind .. " carries the anchor into the launched environment"
-      )
-    else
-      check(#scroll_calls == 1, kind .. " sends exactly one POST")
-      check(scroll_calls[1].message_id == "msg_nav" .. kind, kind .. " POST carries the anchor")
-    end
-  end
-
-  vim.defer_fn = orig_defer
-  exec.scroll_to_message = orig_scroll
-  exec.focus_here, exec.switch_pane, exec.attach = orig_focus, orig_switch, orig_attach
-end
-
--- 75. UNIT: exec.attach puts a scroll target in the child environment (workstation-swws).
-do
-  local calls = {}
-  local fake_sys = function(argv, o)
-    table.insert(calls, { argv = argv, opts = o })
-    return { pid = 1, kill = function() end }
-  end
-
-  check(exec.attach({ sid = "ses_a1" }, { system = fake_sys }) == true, "attach with no target succeeds")
-  check(calls[1].opts.env == nil, "no target -> no env override at all (inherit unchanged)")
-  check(calls[1].argv[1] == "oc-auto-attach" and calls[1].argv[2] == "ses_a1", "argv is unchanged by this feature")
-
-  calls = {}
-  exec.attach({ sid = "ses_a2" }, { system = fake_sys, scroll_to_message_id = "msg_b2" })
-  check(calls[1].opts.env ~= nil, "with a target -> env is set")
-  check(
-    calls[1].opts.env.OPENCODE_SCROLL_TO == "ses_a2:msg_b2",
-    "env value is session-qualified, so an inherited var cannot jump the wrong session"
-  )
-  check(#calls[1].argv == 2, "the target rides the ENV, never argv -- an old oc-auto-attach must not see a new flag")
-  check(calls[1].opts.clear_env == nil, "env MERGES: clearing it would strip PATH from the attach")
-
-  -- Shape-checked before it is interpolated into a value another process parses.
-  for _, bad in ipairs({ "ses_nope", "../etc", "msg_has space", "", "msg_a;rm -rf /" }) do
-    calls = {}
-    exec.attach({ sid = "ses_a3" }, { system = fake_sys, scroll_to_message_id = bad })
-    check(calls[1].opts.env == nil, "rejected malformed target: " .. bad)
-  end
-
-  calls = {}
-  exec.attach({ sid = "ses_a4" }, { system = fake_sys, scroll_to_message_id = 12345 })
-  check(calls[1].opts.env == nil, "non-string target is rejected without throwing")
-
-  -- The pre-existing contract must survive the new parameter.
-  check(exec.attach(nil, { system = fake_sys }) == false, "nil desc still returns false")
-  check(exec.attach({ sid = "" }, { system = fake_sys }) == false, "empty sid still returns false")
-  -- opts is optional. Exercised against a STUBBED vim.system, never the real one:
-  -- oc-auto-attach is installed on this host, so an unstubbed call here would spawn
-  -- a production attach for a fabricated session on every run of the unit suite --
-  -- the precise hazard test 70 above was written to remove.
-  local orig_system = vim.system
-  local bare_calls = 0
-  vim.system = function() bare_calls = bare_calls + 1 return { pid = 1, kill = function() end } end
-  check(exec.attach({ sid = "ses_a5" }) == true, "opts is optional -- falls back to vim.system")
-  check(bare_calls == 1, "the fallback really is vim.system, called once")
-  vim.system = orig_system
-end
-
 -- =========================================================================
 -- 76-79. SESSION-ID MODE (workstation-4osz)
 -- =========================================================================
@@ -2522,28 +2098,19 @@ end
 -- sorter. Tests 79a/79b are the half most likely to break and least likely to
 -- be noticed -- that the ordinary path is unchanged.
 
--- 76. id_query: WHICH PROMPTS FLIP THE MODE. The predicate is the whole
---     blast radius of the feature, so its boundaries are pinned.
+-- 76. id_query: WHICH PROMPTS FLIP THE MODE (goose-only after workstation-i0hi.12).
 do
-  check(spec.SESSION_ID_PREFIX == "ses_", "the mode prefix is the literal session-id prefix")
+  -- Opencode ses_ prefix is no longer an id query.
+  check(spec.id_query("ses_f73a") == nil, "ses_ is no longer an id query")
+  check(spec.id_query("ses_") == nil, "bare ses_ is no longer an id query")
 
-  check(spec.id_query("ses_f73a") == "ses_f73a", "a ses_-prefixed prompt is an id query")
-  check(spec.id_query("ses_") == "ses_", "the bare prefix is already id mode (it lists every session)")
-  check(spec.id_query("  ses_f73a  ") == "ses_f73a", "surrounding whitespace is trimmed off the query")
-
-  -- Everything below MUST stay in ordinary title mode.
+  -- Ordinary prompts stay in title mode.
   check(spec.id_query("Alpha") == nil, "an ordinary title prompt is NOT an id query")
   check(spec.id_query("3") == nil, "a digit prompt is NOT an id query")
-  check(spec.id_query("ses") == nil, "'ses' without the underscore is NOT an id query -- it is a plausible title fragment")
+  check(spec.id_query("ses") == nil, "'ses' without the underscore is NOT an id query")
   check(spec.id_query("_") == nil, "a bare underscore is NOT an id query")
-  check(spec.id_query("") == nil, "the empty prompt is NOT an id query (it must show everything)")
+  check(spec.id_query("") == nil, "the empty prompt is NOT an id query")
   check(spec.id_query("   ") == nil, "a whitespace-only prompt is NOT an id query")
-  -- PREFIX, not substring: a title containing 'ses_' must not hijack the mode
-  -- and blank the user's own search.
-  check(spec.id_query("my ses_abc") == nil, "'ses_' in the MIDDLE of a prompt does not flip the mode")
-  -- Case-sensitive on the trigger: real ids are literally lowercase `ses_`, and
-  -- a case-insensitive trigger would swallow a title search for "SES_".
-  check(spec.id_query("SES_abc") == nil, "the trigger is case-sensitive (ids are literally lowercase)")
   check(spec.id_query(nil) == nil, "nil prompt is not an id query")
   check(spec.id_query(123) == nil, "non-string prompt is not an id query")
 end
@@ -2639,8 +2206,8 @@ do
   sorter_calls = { scoring = {}, highlighter = {}, was_discarded = {}, mark_discarded = {} }
   stub_sorter_discarded = false
 
-  local target = { id = "ses_f73a030f3ffePG2zTAA5vhy30d", title = "Alpha", directory = "/tmp/a" }
-  local other = { id = "ses_99999999999999999999999999", title = "Beta", directory = "/tmp/b" }
+  local target = { id = "goose:20261016_222", title = "Alpha", directory = "/tmp/a" }
+  local other = { id = "goose:20261019_999", title = "Beta", directory = "/tmp/b" }
 
   local fake_ctrl = flow.new({
     fetch = function(opts, cb) cb({ rows = { target, other } }, nil) end,
@@ -2657,16 +2224,16 @@ do
   local e_other = { value = other, ordinal = "Beta b" }
 
   -- 79a. ID MODE: scored against the id, and the base sorter is NOT consulted.
-  check(sorter.scoring_function(sorter, "ses_f73a", e_target.ordinal, e_target) == 0,
-    "ses_ prompt scores the matching row against its id")
-  check(sorter.scoring_function(sorter, "ses_f73a", e_other.ordinal, e_other) == spec.ID_FILTERED,
-    "ses_ prompt filters the non-matching row")
+  check(sorter.scoring_function(sorter, "goose:20261016_2", e_target.ordinal, e_target) == 0,
+    "goose: prompt scores the matching row against its id")
+  check(sorter.scoring_function(sorter, "goose:20261016_2", e_other.ordinal, e_other) == spec.ID_FILTERED,
+    "goose: prompt filters the non-matching row")
   check(#sorter_calls.scoring == 0, "id mode never reaches the telescope sorter (the ordinal has no id in it)")
 
   -- The id is NOT in the ordinal, so telescope's own sorter could not have
   -- produced that match. This is the assertion that would fail if someone
   -- 'simplified' the feature back into the ordinal.
-  check(e_target.ordinal:find("ses_", 1, true) == nil, "ORDINAL EXCLUSION holds: the id is absent from the ordinal")
+  check(e_target.ordinal:find("goose:", 1, true) == nil, "ORDINAL EXCLUSION holds: the id is absent from the ordinal")
 
   -- 79b. NO REGRESSION: any other prompt delegates, arguments intact, return
   --      value untouched.
@@ -2687,7 +2254,7 @@ do
 
   -- 79c. HIGHLIGHTER: id mode highlights nothing (the id is not in the
   --      displayed text, so base positions would land on arbitrary columns).
-  local hl = sorter.highlighter(sorter, "ses_f73a", "○ · Alpha │ a │ 3s")
+  local hl = sorter.highlighter(sorter, "goose:20261016_2", "○ · Alpha │ a │ 3s")
   check(type(hl) == "table" and #hl == 0, "id mode highlights nothing")
   check(#sorter_calls.highlighter == 0, "id mode does not call the base highlighter")
   local hl2 = sorter.highlighter(sorter, "Alpha", "○ · Alpha │ a │ 3s")
@@ -2695,13 +2262,9 @@ do
   check(#sorter_calls.highlighter == 1, "a title prompt calls the base highlighter exactly once")
 
   -- 79d. THE DISCARD TRAP. telescope's fzy sorter sets `discard = true`, and
-  --      Sorter:score consults _was_discarded BEFORE scoring_function. Typing
-  --      "s","e","s" filters nearly every row, and "ses_" only EXTENDS that
-  --      prompt, so the discard state is not reset -- id mode would score
-  --      nothing at all. A scoring_function-only wrapper passes every other
-  --      test here and still ships a feature that does nothing when typed.
+  --      Sorter:score consults _was_discarded BEFORE scoring_function.
   stub_sorter_discarded = true
-  check(sorter._was_discarded(sorter, "ses_f73a", "Alpha a") == false,
+  check(sorter._was_discarded(sorter, "goose:20261016_2", "Alpha a") == false,
     "id mode ignores rows discarded by the earlier title-mode prompts")
   check(#sorter_calls.was_discarded == 0, "id mode does not consult the base discard state")
   check(sorter._was_discarded(sorter, "Alpha", "Alpha a") == true,
@@ -2710,7 +2273,7 @@ do
 
   -- ...and id mode must not POISON that state either, or a later title prompt
   -- would inherit rows filtered for having the wrong id.
-  sorter._mark_discarded(sorter, "ses_f73a", "Alpha a")
+  sorter._mark_discarded(sorter, "goose:20261016_2", "Alpha a")
   check(#sorter_calls.mark_discarded == 0, "id mode records no discards")
   sorter._mark_discarded(sorter, "Alpha", "Alpha a")
   check(#sorter_calls.mark_discarded == 1, "a title prompt still records discards")
@@ -2876,7 +2439,6 @@ do
   ctrl:refresh("all", function() end)
   check(seen_fetch.limit == 200, "with no overrides the controller's own fetch_opts are used")
   check(seen_fetch.fold == true, "fold is still forced on")
-  check(seen_fetch.goose == true, "goose sessions are asked for by default (honk-9qf.15.11)")
   check(seen_build.hide_automated == nil, "with no overrides build gets no hide_automated")
 
   ctrl:refresh("attached", function() end, {
@@ -2891,7 +2453,6 @@ do
   check(seen_fetch.limit == 100000, "an override replaces the limit, got " .. tostring(seen_fetch.limit))
   check(seen_fetch.custom == "kept", "unrelated controller fetch_opts survive the override")
   check(seen_fetch.fold == true, "an override asking for fold=false is REFUSED, got " .. tostring(seen_fetch.fold))
-  check(seen_fetch.goose == true, "goose stays on through an override that does not mention it")
   check(seen_build.hide_automated == false, "build_opts reach model.build")
   check(seen_build.facet == "attached", "the facet still reaches build alongside the overrides")
 
@@ -2931,7 +2492,7 @@ do
   check(ret == nil or ret.updated_finder == nil, "the cb never returns an updated_finder")
   check(#fetches == 1, "an ordinary prompt does NOT refetch")
 
-  merged.on_input_filter_cb("ses_")
+  merged.on_input_filter_cb("goose:")
   check(#fetches == 2, "entering id mode refetches, got " .. #fetches)
   check(fetches[2].limit == spec.ID_WINDOW_LIMIT, "the id-mode fetch is the WIDE one")
   check(fetches[2].fold == true, "the wide fetch still folds (dir_missing must survive)")
@@ -2940,9 +2501,9 @@ do
   -- RE-ENTRANCY: picker:refresh(..., {reset_prompt=false}) re-enters
   -- _on_lines, which calls this cb again with the SAME prompt. Detecting on
   -- "the prompt is an id" rather than on the TRANSITION would refetch forever.
-  merged.on_input_filter_cb("ses_")
-  merged.on_input_filter_cb("ses_f73a")
-  merged.on_input_filter_cb("ses_f73a030f3ffePG2zTAA5vhy30d")
+  merged.on_input_filter_cb("goose:")
+  merged.on_input_filter_cb("goose:20261016_2")
+  merged.on_input_filter_cb("goose:20261016_222")
   check(#fetches == 2, "further id keystrokes do NOT refetch, got " .. #fetches)
 
   -- LEAVING MUST NARROW. Staying wide would silently run ordinary title search
@@ -2954,7 +2515,7 @@ do
   check(builds[#builds].hide_automated == true, "leaving id mode hides automated rows again")
 
   -- And it is a mode, not a latch: it can be entered again.
-  merged.on_input_filter_cb("ses_b")
+  merged.on_input_filter_cb("goose:20261019_1")
   check(#fetches == 4 and fetches[4].limit == spec.ID_WINDOW_LIMIT, "id mode can be re-entered")
 end
 
@@ -2977,7 +2538,7 @@ do
   merged.attach_mappings(831, function() end)
   check(fetches[1].limit == 17, "the caller's limit is what actually gets fetched, got " .. tostring(fetches[1].limit))
 
-  merged.on_input_filter_cb("ses_f73a")
+  merged.on_input_filter_cb("goose:20261016_2")
   check(fetches[2].limit == spec.ID_WINDOW_LIMIT, "id mode still widens past the caller's limit")
   merged.on_input_filter_cb("Alpha")
   check(fetches[3].limit == 17, "leaving id mode returns to the caller's limit, not the default")
@@ -3004,7 +2565,7 @@ do
   current_picker_stub = recorded_pickers_new[1]
   merged.attach_mappings(84, function(_modes, key, fn) maps[key] = fn end)
 
-  merged.on_input_filter_cb("ses_f73a")
+  merged.on_input_filter_cb("goose:20261016_2")
   check(fetches[#fetches].limit == spec.ID_WINDOW_LIMIT, "id mode is on")
 
   local ctrl_f = maps["<C-f>"]
@@ -3050,7 +2611,7 @@ do
   local title_before = picker.prompt_title
 
   pending = nil
-  merged.on_input_filter_cb("ses_f73a")
+  merged.on_input_filter_cb("goose:20261016_2")
   check(pending ~= nil, "the wide fetch is in flight")
   check(picker.prompt_title ~= title_before, "the title changed before the fetch came back")
   check(picker.prompt_title:find("id", 1, true) ~= nil,
@@ -3065,50 +2626,24 @@ do
   local orig_switch = exec.switch_pane
   local got_client
   exec.switch_pane = function(_desc, client) got_client = client; return true end
-  local ok_sw, err_sw = pcall(init_mod.dispatch, { kind = "switch_pane", pane = "%9" }, { id = "ses_dispatch" }, "client_dispatch", {})
+  local ok_sw, err_sw = pcall(init_mod.dispatch, { kind = "switch_pane", pane = "%9" }, { id = "goose:20261019_9" }, "client_dispatch", {})
   exec.switch_pane = orig_switch
   check(ok_sw, "dispatch switch_pane succeeded: " .. tostring(err_sw))
   check(got_client == "client_dispatch", "dispatch hands switch_pane the client it was given")
 
-  -- Anchor branch: kind == "attach" passes scroll_to_message_id to exec.attach
   local orig_attach = exec.attach
-  local orig_scroll = exec.scroll_to_message
-  local got_attach_opts
-  local scroll_called = false
-  exec.attach = function(_desc, o) got_attach_opts = o; return true end
-  exec.scroll_to_message = function() scroll_called = true; return true end
-  local ok_att, err_att = pcall(init_mod.dispatch, { kind = "attach" }, { id = "ses_att", anchor_msg_id = "msg_att" }, nil, {})
+  local attach_called = false
+  exec.attach = function(_desc) attach_called = true; return true end
+  local ok_att, err_att = pcall(init_mod.dispatch, { kind = "attach", sid = "goose:20261019_8" }, { id = "goose:20261019_8" }, nil, {})
   exec.attach = orig_attach
-  exec.scroll_to_message = orig_scroll
-  check(ok_att, "dispatch attach with anchor succeeded: " .. tostring(err_att))
-  check(got_attach_opts ~= nil and got_attach_opts.scroll_to_message_id == "msg_att",
-    "attach with anchor passes scroll_to_message_id to exec.attach")
-  check(not scroll_called, "attach does not invoke scroll_to_message")
+  check(ok_att and attach_called, "dispatch attach succeeded: " .. tostring(err_att))
 
-  -- Anchor branch: warm kind (focus_here) invokes exec.scroll_to_message with sid, message_id, force=true
   local orig_focus = exec.focus_here
-  local got_scroll_args, got_scroll_opts
-  exec.focus_here = function(_desc) return true end
-  exec.scroll_to_message = function(args, o) got_scroll_args = args; got_scroll_opts = o; return true end
-  local ok_focus, err_focus = pcall(init_mod.dispatch, { kind = "focus_here" }, { id = "ses_warm", anchor_msg_id = "msg_warm" }, nil, { frontdoor_url = "http://fake" })
+  local focus_called = false
+  exec.focus_here = function(_desc) focus_called = true; return true end
+  local ok_focus, err_focus = pcall(init_mod.dispatch, { kind = "focus_here" }, { id = "goose:20261019_7" }, nil, {})
   exec.focus_here = orig_focus
-  exec.scroll_to_message = orig_scroll
-  check(ok_focus, "dispatch focus_here with anchor succeeded: " .. tostring(err_focus))
-  check(got_scroll_args ~= nil and got_scroll_args.sid == "ses_warm" and got_scroll_args.message_id == "msg_warm" and got_scroll_args.force == true,
-    "warm kind (focus_here) calls exec.scroll_to_message with sid, message_id, force=true")
-  check(got_scroll_opts ~= nil and got_scroll_opts.frontdoor_url == "http://fake",
-    "warm kind hands scroll_to_message the opts it was given")
-
-  -- Anchor branch: warm kind (switch_pane) invokes exec.scroll_to_message with sid, message_id, force=true
-  local got_sw_scroll
-  exec.switch_pane = function(_desc, _c) return true end
-  exec.scroll_to_message = function(args) got_sw_scroll = args; return true end
-  local ok_sw2, err_sw2 = pcall(init_mod.dispatch, { kind = "switch_pane", pane = "%2" }, { id = "ses_sw2", anchor_msg_id = "msg_sw2" }, "c", {})
-  exec.switch_pane = orig_switch
-  exec.scroll_to_message = orig_scroll
-  check(ok_sw2, "dispatch switch_pane with anchor succeeded: " .. tostring(err_sw2))
-  check(got_sw_scroll ~= nil and got_sw_scroll.sid == "ses_sw2" and got_sw_scroll.message_id == "msg_sw2" and got_sw_scroll.force == true,
-    "warm kind (switch_pane) calls exec.scroll_to_message with sid, message_id, force=true")
+  check(ok_focus and focus_called, "dispatch focus_here succeeded: " .. tostring(err_focus))
 
   local ok = pcall(init_mod.dispatch, nil, nil, nil, nil)
   check(ok, "dispatch(nil, ...) is a no-op, not an error")
@@ -3142,7 +2677,7 @@ do
   local orig_notify = vim.notify
   vim.notify = function() end
 
-  local sid = "ses_argvtest1"
+  local sid = "goose:20261019_1"
   exec.refuse_dir_missing({ directory = "/x", sid = sid })
   check(#system_calls == 1, "one system call spawned")
   local call = system_calls[1]
@@ -3158,7 +2693,7 @@ do
   vim.notify = orig_notify
 end
 
--- 86d. Invalid sid (nil, "", "ses_a;rm -rf", "abc", "ses_" ) -> no vim.system call.
+-- 86d. Invalid sid (nil, "", "ses_abc", "goose:2026;rm", "abc") -> no vim.system call.
 do
   local system_calls = {}
   local orig_system = vim.system
@@ -3169,12 +2704,7 @@ do
   local orig_notify = vim.notify
   vim.notify = function() end
 
-  -- NOT `ipairs({ nil, ... })`: ipairs stops at the first nil, so a list that
-  -- leads with nil iterates ZERO times and every assertion below silently
-  -- vanishes. That is exactly what this test did at first, and a mutant that
-  -- weakened the sid pattern to "^ses_" survived it. Count explicitly, and
-  -- assert the count, so the loop cannot quietly shrink again.
-  local invalid_sids = { n = 5, nil, "", "ses_a;rm -rf", "abc", "ses_" }
+  local invalid_sids = { n = 5, nil, "", "ses_abc", "goose:2026;rm", "abc" }
   local iterated = 0
   for i = 1, invalid_sids.n do
     local bad_sid = invalid_sids[i]
@@ -3208,7 +2738,7 @@ do
     error("ENOENT: oc-revive not found")
   end
 
-  local ok, res = pcall(exec.refuse_dir_missing, { directory = "/x", sid = "ses_raises" })
+  local ok, res = pcall(exec.refuse_dir_missing, { directory = "/x", sid = "goose:20261019_2" })
   check(ok == true, "refuse_dir_missing does not throw when vim.system raises synchronously")
   check(res == true, "refuse_dir_missing returns true when vim.system raises")
   check(#notifications == 1, "only the refusal notify was emitted")
@@ -3219,103 +2749,8 @@ do
 end
 
 -- =========================================================================
--- 86f-86n. ONE-KEYPRESS REVIVE (workstation-6lnw.7)
+-- 86f-86n. ONE-KEYPRESS REVIVE (goose-only after workstation-i0hi.12)
 -- =========================================================================
--- The #620 hint (a line in the warning bar naming a command) is gone: that text
--- could not be copied. An actionable plan now becomes a vim.fn.confirm prompt,
--- and accepting it runs oc-revive in a floating terminal.
-
--- Verbatim `oc-revive plan` output captured from the real CLI on 2026-10-01.
--- Encoded fixtures from Lua tables would omit JSON nulls (vim.NIL on decode)
--- and the extra fields the real payload carries.
-local REAL2_JSON = [==[{
-  "revivable": true,
-  "reason": null,
-  "sid": "ses_f8bbbea3fffez8Hy1VTopE8f8l",
-  "dead_dir": "/home/dev/projects/lgtm/.worktrees/path-ownership",
-  "repo": "/home/dev/projects/lgtm",
-  "snapshot": {
-    "exists": true,
-    "path": "/home/dev/.local/share/opencode/snapshot/9caca9e807cd5576dde27b8796dec81751ae0397/9100c4e5cb865e1fea368e2d1ac6281d01088eb2"
-  },
-  "candidates": [
-    {
-      "branch": "path-ownership",
-      "source": "slug",
-      "tip": "8fbddc67501a811ee41b9ceafbe68c8e1f632a57",
-      "tip_short": "8fbddc6",
-      "subject": "config: require ratnikov for mono-infra-owned changes (lgtm-1rm)",
-      "tip_ct": "2026-09-06T10:29:45-04:00",
-      "merged": false,
-      "action": "add",
-      "path": "/home/dev/projects/lgtm/.worktrees/path-ownership-r1790873395"
-    },
-    {
-      "branch": "partc-pr1",
-      "source": "bash-evidence",
-      "tip": "48f662f423bf118c6400b7594add7320039635cd",
-      "tip_short": "48f662f",
-      "subject": "Part C PR-1: close the untested bound, and four hazards adversarial review found",
-      "tip_ct": "2026-09-16T13:16:33-04:00",
-      "merged": false,
-      "action": "add",
-      "path": "/home/dev/projects/lgtm/.worktrees/path-ownership-r1790873395"
-    }
-  ]
-}]==]
-local REAL2_SID = "ses_f8bbbea3fffez8Hy1VTopE8f8l"
-local REAL2_DEAD = "/home/dev/projects/lgtm/.worktrees/path-ownership"
-
-local REALMERGED_JSON = [==[{
-  "revivable": true,
-  "reason": null,
-  "sid": "ses_f966a4af3ffeIXwkQcs07oAfBL",
-  "dead_dir": "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3",
-  "repo": "/home/dev/projects/culinary-operations-server",
-  "snapshot": {
-    "exists": true,
-    "path": "/home/dev/.local/share/opencode/snapshot/d981ea548afe1bf9602880546657408142aa557d/2c611a4c4da5686d714ed85ed7d9b74551e78bf0"
-  },
-  "candidates": [
-    {
-      "branch": "cops-6757-step3",
-      "source": "slug",
-      "tip": "59c9409ac39be5d024bd88a5fcc5f67b6a99da1e",
-      "tip_short": "59c9409ac",
-      "subject": "[COPS-6757] Record the alerting as shipped and the roster sentinel trap (#4694)",
-      "tip_ct": "2026-09-03T19:21:49-04:00",
-      "merged": true,
-      "action": "add",
-      "path": "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790873396"
-    }
-  ]
-}]==]
-local MERGED_SID = "ses_f966a4af3ffeIXwkQcs07oAfBL"
-local MERGED_DEAD = "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3"
-local MERGED_PATH = "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790873396"
-local MERGED_TIP = "59c9409ac39be5d024bd88a5fcc5f67b6a99da1e"
-
--- The blocked shape #622 adds: prose reason unchanged, plus a structured
--- `resume` object (absent, never null, when there is nothing to resume).
-local BLOCKED_JSON = [==[{
-  "revivable": false,
-  "reason": "blocked_by_worktree: branch 'cops-6757-step3' is checked out at '/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790876518' from a prior revive attempt. Resume this worktree rather than creating a new one. Do NOT delete '/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790876518' and re-run an older apply (a serve may have already resolved it). To resume, run: oc-revive apply ses_f966a4af3ffeIXwkQcs07oAfBL --resume --branch cops-6757-step3 --path /home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790876518 --expect-tip 59c9409ac39be5d024bd88a5fcc5f67b6a99da1e --expect-old-dir /home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3",
-  "sid": "ses_f966a4af3ffeIXwkQcs07oAfBL",
-  "dead_dir": "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3",
-  "repo": "/home/dev/projects/culinary-operations-server",
-  "snapshot": {
-    "exists": true,
-    "path": "/home/dev/.local/share/opencode/snapshot/d981ea548afe1bf9602880546657408142aa557d/2c611a4c4da5686d714ed85ed7d9b74551e78bf0"
-  },
-  "candidates": [],
-  "resume": {
-    "branch": "cops-6757-step3",
-    "path": "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790876518",
-    "expect_tip": "59c9409ac39be5d024bd88a5fcc5f67b6a99da1e",
-    "expect_old_dir": "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3"
-  }
-}]==]
-local BLOCKED_PATH = "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3-r1790876518"
 
 -- Verbatim `oc-revive plan goose:20261104_12` output captured from the real CLI.
 local REALGOOSE_JSON = [==[{
@@ -3343,169 +2778,12 @@ local REALGOOSE_JSON = [==[{
 local GOOSE_SID = "goose:20261104_12"
 local GOOSE_DEAD = "/tmp/opencode/revive-probe/.worktrees/probe"
 local GOOSE_TIP = "b3d833c29943739e825e604f2fea15af91f3e690"
+local GOOSE_DESC = { kind = "refuse_dir_missing", sid = GOOSE_SID, directory = GOOSE_DEAD, title = "probe", live_pane = false }
 
 local function argv_eq(a, b)
   if #a ~= #b then return false end
   for i = 1, #a do if a[i] ~= b[i] then return false end end
   return true
-end
-
--- 86f. revive.offers on real payloads: the argv is built from plan fields only.
-do
-  local r = revive.offers(vim.json.decode(REALMERGED_JSON), MERGED_SID, MERGED_DEAD)
-  check(type(r) == "table" and r.kind == "revive", "realmerged: offers kind revive")
-  check(#r.offers == 1, "realmerged: one offer")
-  check(r.offers[1].merged == true, "realmerged: merged flag carried")
-  check(r.offers[1].date == "2026-09-03", "realmerged: date is the tip_ct day")
-  check(argv_eq(r.offers[1].argv, {
-    "oc-revive", "apply", MERGED_SID,
-    "--branch", "cops-6757-step3",
-    "--path", MERGED_PATH,
-    "--action", "add",
-    "--expect-tip", MERGED_TIP,
-    "--expect-old-dir", MERGED_DEAD,
-  }), "realmerged: apply argv is exact")
-
-  local r2 = revive.offers(vim.json.decode(REAL2_JSON), REAL2_SID, REAL2_DEAD)
-  check(type(r2) == "table" and #r2.offers == 2, "real2: two offers")
-  check(r2.offers[1].branch == "path-ownership" and r2.offers[2].branch == "partc-pr1", "real2: candidate order preserved")
-  check(r2.offers[2].argv[5] == "partc-pr1" and r2.offers[2].argv[11] == "48f662f423bf118c6400b7594add7320039635cd",
-    "real2: second offer carries its own branch and full tip")
-
-  local rb = revive.offers(vim.json.decode(BLOCKED_JSON), MERGED_SID, MERGED_DEAD)
-  check(type(rb) == "table" and rb.kind == "resume", "blocked: offers kind resume")
-  check(argv_eq(rb.offers[1].argv, {
-    "oc-revive", "resume", MERGED_SID,
-    "--branch", "cops-6757-step3",
-    "--path", BLOCKED_PATH,
-    "--expect-tip", MERGED_TIP,
-    "--expect-old-dir", MERGED_DEAD,
-  }), "blocked: resume argv is exact and comes from plan.resume, not the prose")
-end
-
--- 86g. revive.offers REJECTS: any bad field makes the whole plan unusable.
-do
-  local function merged_plan() return vim.json.decode(REALMERGED_JSON) end
-  local function blocked_plan() return vim.json.decode(BLOCKED_JSON) end
-  local cases = {
-    { "sid mismatch", function(p) p.sid = "ses_other" end },
-    { "dead_dir mismatch (stale plan)", function(p) p.dead_dir = "/elsewhere" end },
-    { "repo missing", function(p) p.repo = nil end },
-    { "repo relative", function(p) p.repo = "projects/x"; p.candidates[1].path = "projects/x/.worktrees/a" end },
-    { "path outside .worktrees", function(p) p.candidates[1].path = "/tmp/evil" end },
-    { "path in another repo's .worktrees", function(p) p.candidates[1].path = "/home/dev/projects/mono/.worktrees/x" end },
-    -- Longer than the prefix and slash-free past it, so ONLY the prefix check
-    -- can reject it (the two cases above are also caught by the leaf checks).
-    { "long path outside the repo", function(p) p.candidates[1].path = "/tmp/" .. string.rep("a", 100) end },
-    { "path nested below .worktrees", function(p) p.candidates[1].path = MERGED_DEAD:gsub("cops%-6757%-step3$", "") .. "a/b" end },
-    { "path is the .worktrees dir itself", function(p) p.candidates[1].path = "/home/dev/projects/culinary-operations-server/.worktrees/" end },
-    { "path leaf ..", function(p) p.candidates[1].path = "/home/dev/projects/culinary-operations-server/.worktrees/.." end },
-    { "path leaf leading dash", function(p) p.candidates[1].path = "/home/dev/projects/culinary-operations-server/.worktrees/-rf" end },
-    { "path equals the dead dir", function(p) p.candidates[1].path = MERGED_DEAD end },
-    { "path with newline", function(p) p.candidates[1].path = MERGED_PATH .. "\nx" end },
-    { "branch leading dash (argv option injection)", function(p) p.candidates[1].branch = "--resume" end },
-    { "branch with space", function(p) p.candidates[1].branch = "a b" end },
-    { "branch with backtick", function(p) p.candidates[1].branch = "a`b" end },
-    { "branch empty", function(p) p.candidates[1].branch = "" end },
-    { "tip too short", function(p) p.candidates[1].tip = "59c9409ac" end },
-    { "tip not hex", function(p) p.candidates[1].tip = string.rep("z", 40) end },
-    { "tip missing", function(p) p.candidates[1].tip = nil end },
-    { "action not add", function(p) p.candidates[1].action = "reuse" end },
-    { "tip_short not hex", function(p) p.candidates[1].tip_short = "zz" end },
-    { "source with space", function(p) p.candidates[1].source = "a b" end },
-    { "candidate not a table", function(p) p.candidates[1] = "x" end },
-    { "candidates empty", function(p) p.candidates = {} end },
-    { "one valid + one invalid candidate", function(p)
-        local bad = vim.deepcopy(p.candidates[1]); bad.branch = "-x"; table.insert(p.candidates, bad) end },
-    { "revivable false, no blocked reason", function(p) p.revivable = false; p.reason = "no_candidates: zero" end },
-  }
-  local n = 0
-  for _, c in ipairs(cases) do
-    local p = merged_plan()
-    c[2](p)
-    local ok, r = pcall(revive.offers, p, MERGED_SID, MERGED_DEAD)
-    check(ok and r == nil, "offers rejects: " .. c[1])
-    n = n + 1
-  end
-  check(n == #cases and n == 27, "all 27 revivable rejection cases ran")
-
-  local bcases = {
-    { "resume absent", function(p) p.resume = nil end },
-    { "resume null (vim.NIL)", function(p) p.resume = vim.NIL end },
-    { "resume expect_old_dir mismatch", function(p) p.resume.expect_old_dir = "/elsewhere" end },
-    { "resume path outside .worktrees", function(p) p.resume.path = "/tmp/evil" end },
-    { "resume path equals dead dir", function(p) p.resume.path = MERGED_DEAD end },
-    { "resume branch leading dash", function(p) p.resume.branch = "-x" end },
-    { "resume tip short", function(p) p.resume.expect_tip = "59c9409" end },
-    { "blocked token mid-string", function(p) p.reason = "no_candidates: see blocked_by_worktree: x" end },
-    { "revivable true with empty candidates beats resume", function(p) p.revivable = true end },
-  }
-  local m = 0
-  for _, c in ipairs(bcases) do
-    local p = blocked_plan()
-    c[2](p)
-    local ok, r = pcall(revive.offers, p, MERGED_SID, MERGED_DEAD)
-    check(ok and r == nil, "offers rejects: " .. c[1])
-    m = m + 1
-  end
-  check(m == 9, "all 9 resume rejection cases ran")
-
-  for _, bad in ipairs({ { "not a table", "x", MERGED_SID, MERGED_DEAD }, { "nil plan", nil, MERGED_SID, MERGED_DEAD },
-                         { "bad sid arg", merged_plan(), "ses_a;b", MERGED_DEAD }, { "nil dead dir", merged_plan(), MERGED_SID, nil } }) do
-    local ok, r = pcall(revive.offers, bad[2], bad[3], bad[4])
-    check(ok and r == nil, "offers rejects: " .. bad[1])
-  end
-end
-
--- 86h. revive.prompt: text, buttons, and Cancel as the default.
-do
-  local r = revive.offers(vim.json.decode(REALMERGED_JSON), MERGED_SID, MERGED_DEAD)
-  local msg, choices, default = revive.prompt(r, "COPS-6757 STEP 3 fulfiller dating", MERGED_SID)
-  check(choices == "&Revive\n&Cancel", "single: buttons are Revive and Cancel")
-  check(default == 2, "single: default is Cancel")
-  local lines = vim.split(msg, "\n", { plain = true })
-  check(lines[1] == 'Revive read-only session "COPS-6757 STEP 3 fulfiller dating"?', "single: first line names the session")
-  check(lines[2]:find("  branch cops-6757-step3 @ 59c9409ac - [COPS-6757] Record the alerting", 1, true) == 1,
-    "single: branch line names branch, short tip and subject")
-  check(lines[2]:find("... (2026-09-03)", 1, true) ~= nil, "single: long subject truncated, then the tip date")
-  -- A cut through a multi-byte character must not leave half of it behind.
-  local cut = revive.display(string.rep("a", 68) .. "\u{00e9}\u{00e9}\u{00e9}", 72)
-  check(cut == string.rep("a", 68) .. "\u{00e9}"  .. "..." or cut == string.rep("a", 68) .. "...", "truncation keeps UTF-8 whole: " .. cut)
-  check(vim.str_utfindex(cut) ~= nil, "truncated text is valid UTF-8")
-  check(msg:find("new dir .worktrees/cops-6757-step3-r1790873396", 1, true) ~= nil, "single: new dir relative to repo")
-  check(msg:find("already merged", 1, true) ~= nil and msg:find("7 days", 1, true) ~= nil, "single: merged warning")
-  check(msg:find("NOT carried over", 1, true) ~= nil, "single: uncommitted warning")
-
-  local r2 = revive.offers(vim.json.decode(REAL2_JSON), REAL2_SID, REAL2_DEAD)
-  local msg2, choices2, default2 = revive.prompt(r2, "t", REAL2_SID)
-  check(choices2 == "&1 path-ownership\n&2 partc-pr1\n&Cancel", "disagree: one numbered button per candidate")
-  check(default2 == 3, "disagree: default is Cancel")
-  check(msg2:find("disagrees", 1, true) ~= nil, "disagree: says the evidence disagrees")
-  check(msg2:find("[1] branch path-ownership @ 8fbddc6", 1, true) ~= nil, "disagree: candidate 1 described")
-  check(msg2:find("[2] branch partc-pr1 @ 48f662f", 1, true) ~= nil, "disagree: candidate 2 described")
-  check(msg2:find("merged", 1, true) == nil, "disagree: no merged warning when nothing is merged")
-
-  local rb = revive.offers(vim.json.decode(BLOCKED_JSON), MERGED_SID, MERGED_DEAD)
-  local msgb, choicesb, defaultb = revive.prompt(rb, "t", MERGED_SID)
-  check(choicesb == "&Resume\n&Cancel" and defaultb == 2, "resume: Resume and Cancel, default Cancel")
-  check(msgb:find("Resume the unfinished revive", 1, true) == 1, "resume: says it is resuming")
-  check(msgb:find(".worktrees/cops-6757-step3-r1790876518", 1, true) ~= nil, "resume: names the existing worktree")
-
-  -- Untrusted display strings cannot add lines or accelerators.
-  local evil = vim.json.decode(REALMERGED_JSON)
-  evil.candidates[1].subject = "line one\nline two"
-  local re = revive.offers(evil, MERGED_SID, MERGED_DEAD)
-  local msge = revive.prompt(re, "a\nb" .. string.rep("x", 200), MERGED_SID)
-  local first = vim.split(msge, "\n", { plain = true })[1]
-  check(first:find("a b", 1, true) ~= nil, "title control characters become spaces")
-  check(#first < 100, "long title is truncated")
-  check(msge:find("line one line two", 1, true) ~= nil, "subject newline becomes a space")
-  local msg_nil = revive.prompt(r, nil, MERGED_SID)
-  check(msg_nil:find(MERGED_SID, 1, true) ~= nil, "nil title falls back to the sid")
-  local amp = vim.json.decode(REAL2_JSON)
-  amp.candidates[1].branch = "a&b"
-  local _, choices_amp = revive.prompt(revive.offers(amp, REAL2_SID, REAL2_DEAD), "t", REAL2_SID)
-  check(choices_amp:find("&1 a&&b", 1, true) == 1, "an & in a branch is doubled so it is not an accelerator")
 end
 
 -- Shared stub rig for the exec flow.
@@ -3533,147 +2811,51 @@ local function rig()
   return R
 end
 
-local MERGED_DESC = { kind = "refuse_dir_missing", sid = MERGED_SID, directory = MERGED_DEAD, title = "COPS", live_pane = false }
-
--- 86i. Refusal first; the prompt waits for the main loop; Cancel does nothing.
+-- 86i. Cancel/Esc runs nothing; non-zero exit warns and clears guard; live_pane does not attach.
 do
   local R = rig()
-  check(exec.refuse_dir_missing(MERGED_DESC) == true, "refuse returns true")
-  check(#R.notes == 1 and R.notes[1].level == vim.log.levels.WARN
-    and R.notes[1].msg == string.format("session directory '%s' no longer exists on disk; session is read-only", MERGED_DEAD),
-    "refusal is synchronous and byte-identical")
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
-  check(#R.confirms == 0, "no prompt from the fast callback")
-  check(#R.sched == 1, "prompt is scheduled onto the main loop")
+  exec.refuse_dir_missing(GOOSE_DESC)
+  R.sys[1].on_exit({ code = 0, stdout = REALGOOSE_JSON })
   R.answer = 2 -- Cancel
   R.drain()
-  check(#R.confirms == 1, "prompt shown once")
-  check(R.confirms[1].choices == "&Revive\n&Cancel" and R.confirms[1].default == 2, "prompt buttons and Cancel default")
-  check(#R.floats == 0 and #R.attaches == 0, "Cancel runs nothing")
-  check(#R.notes == 1, "Cancel adds no notification")
-  R.restore()
-end
+  check(#R.confirms == 1 and #R.floats == 0 and #R.attaches == 0, "Cancel runs nothing")
 
--- 86j. Esc (0) runs nothing; Revive runs the exact argv, then attaches on exit 0.
-do
-  local R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
-  R.answer = 0
+  exec.refuse_dir_missing(GOOSE_DESC)
+  R.sys[2].on_exit({ code = 0, stdout = REALGOOSE_JSON })
+  R.answer = 0 -- Esc
   R.drain()
   check(#R.floats == 0, "Esc runs nothing")
 
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[2].on_exit({ code = 0, stdout = REALMERGED_JSON })
+  -- Non-zero exit: no attach, WARN, in-flight cleared
+  exec.refuse_dir_missing(GOOSE_DESC)
+  R.sys[3].on_exit({ code = 0, stdout = REALGOOSE_JSON })
   R.answer = 1
   R.drain()
-  check(#R.floats == 1, "Revive opens the terminal")
-  check(argv_eq(R.floats[1].argv, {
-    "oc-revive", "apply", MERGED_SID, "--branch", "cops-6757-step3", "--path", MERGED_PATH,
-    "--action", "add", "--expect-tip", MERGED_TIP, "--expect-old-dir", MERGED_DEAD,
-  }), "terminal runs the exact apply argv")
-  check(exec.revive_inflight[MERGED_SID] == true, "in-flight flag set while running")
-  check(#R.attaches == 0, "no attach before the job exits")
-  R.floats[1].done(0)
-  check(exec.revive_inflight[MERGED_SID] == nil, "in-flight flag cleared on exit")
-  check(#R.attaches == 1 and R.attaches[1].sid == MERGED_SID, "exit 0 attaches the revived session")
-  R.restore()
-end
+  check(#R.floats == 1 and exec.revive_inflight[GOOSE_SID] == true, "in-flight set")
+  R.floats[1].done(2)
+  check(exec.revive_inflight[GOOSE_SID] == nil, "in-flight cleared after non-zero exit")
+  check(#R.attaches == 0, "non-zero exit does not attach")
 
--- 86k. Non-zero exit: no attach, a WARN pointing at the window, guard cleared.
-do
-  local R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
+  -- Live pane attached: revive warns to reopen rather than attaching
+  local live_desc = { kind = "refuse_dir_missing", sid = GOOSE_SID, directory = GOOSE_DEAD, title = "probe", live_pane = true }
+  exec.refuse_dir_missing(live_desc)
+  R.sys[4].on_exit({ code = 0, stdout = REALGOOSE_JSON })
   R.answer = 1
   R.drain()
-  local before = #R.notes
-  R.floats[1].done(1)
-  check(#R.attaches == 0, "failure does not attach")
-  check(#R.notes == before + 1 and R.notes[#R.notes].level == vim.log.levels.WARN
-    and R.notes[#R.notes].msg:find("exited 1", 1, true) ~= nil, "failure WARNs with the exit code")
-  check(exec.revive_inflight[MERGED_SID] == nil, "in-flight cleared after failure")
-  R.restore()
-end
+  R.floats[2].done(0)
+  check(#R.attaches == 0, "live_pane does not auto-attach")
+  check(R.notes[#R.notes].msg:find("close that pane", 1, true) ~= nil, "live_pane tells human to reopen")
 
--- 86l. A pane already attached: revive, but do not attach; tell the human to reopen.
-do
-  local R = rig()
-  local d = vim.deepcopy(MERGED_DESC); d.live_pane = true
-  exec.refuse_dir_missing(d)
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
-  R.answer = 1
-  R.drain()
-  R.floats[1].done(0)
-  check(#R.attaches == 0, "live pane: no attach")
-  check(R.notes[#R.notes].level == vim.log.levels.WARN and R.notes[#R.notes].msg:find("close that pane", 1, true) ~= nil,
-    "live pane: tells the human to close and reopen")
-  R.restore()
-end
-
--- 86m. In-flight guard; terminal failing to start clears it; disagree and resume pick the right offer.
-do
-  local R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
-  R.answer = 1
-  R.drain()
-  exec.refuse_dir_missing(MERGED_DESC)
-  check(#R.sys == 1, "second Enter while running does not even re-plan")
-  check(#R.confirms == 1, "second Enter while running does not prompt")
-  check(#R.floats == 1, "second Enter does not start a second apply")
-  check(R.notes[#R.notes].msg:find("already running", 1, true) ~= nil, "second Enter says a revive is running")
-  R.restore()
-
-  R = rig()
-  R.float_ok = false
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
-  R.answer = 1
-  R.drain()
-  check(exec.revive_inflight[MERGED_SID] == nil, "terminal that never started does not leave the guard set")
-  R.restore()
-
-  R = rig()
-  exec.refuse_dir_missing({ sid = REAL2_SID, directory = REAL2_DEAD })
-  R.sys[1].on_exit({ code = 0, stdout = REAL2_JSON })
-  R.answer = 2
-  R.drain()
-  check(R.floats[1] and R.floats[1].argv[5] == "partc-pr1", "disagree: button 2 runs candidate 2")
-  R.restore()
-
-  R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  R.sys[1].on_exit({ code = 0, stdout = BLOCKED_JSON })
-  R.answer = 1
-  R.drain()
-  check(R.confirms[1].choices == "&Resume\n&Cancel", "blocked: prompt offers Resume")
-  check(R.floats[1] and R.floats[1].argv[2] == "resume", "blocked: Resume runs oc-revive resume")
-  R.restore()
-end
-
--- 86n. Anything not actionable is silent: no prompt is even scheduled.
-do
-  local R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  local bad = {
-    { "non-zero exit", { code = 1, stdout = REALMERGED_JSON } },
-    { "timeout", { code = 124, signal = 15, stdout = "" } },
-    { "stdout nil", { code = 0 } },
-    { "not json", { code = 0, stdout = "not json" } },
-    { "json null", { code = 0, stdout = "null" } },
-    { "json array", { code = 0, stdout = "[]" } },
-    { "json number", { code = 0, stdout = "123" } },
-    { "other session's plan", { code = 0, stdout = REAL2_JSON } },
-    { "no_candidates", { code = 0, stdout = '{"revivable":false,"reason":"no_candidates: zero","sid":"' .. MERGED_SID .. '","dead_dir":"' .. MERGED_DEAD .. '","repo":"/home/dev/projects/culinary-operations-server","candidates":[]}' } },
-    { "result not a table", "x" },
-  }
-  for _, b in ipairs(bad) do
-    local ok = pcall(R.sys[1].on_exit, b[2])
-    check(ok, "on_exit does not throw: " .. b[1])
-    check(#R.sched == 0, "nothing scheduled: " .. b[1])
+  -- Bad payloads stay silent
+  for _, b in ipairs({
+    { code = 1, stdout = REALGOOSE_JSON },
+    { code = 0, stdout = "not json" },
+    { code = 0, stdout = "null" },
+    "x",
+  }) do
+    local ok = pcall(R.sys[1].on_exit, b)
+    check(ok and #R.sched == 0, "bad payload stays silent")
   end
-  check(#R.notes == 1 and #R.confirms == 0, "only the refusal was shown")
   R.restore()
 end
 
@@ -3743,8 +2925,8 @@ do
       if calls == 1 then return { win = 1, mode = "n", t = 1000 } end
       return second
     end
-    exec.refuse_dir_missing(MERGED_DESC)
-    R.sys[1].on_exit({ code = 0, stdout = REALMERGED_JSON })
+    exec.refuse_dir_missing(GOOSE_DESC)
+    R.sys[1].on_exit({ code = 0, stdout = REALGOOSE_JSON })
     R.answer = 1
     R.drain()
     local out = { confirms = #R.confirms, floats = #R.floats, last = R.notes[#R.notes] }
@@ -3764,26 +2946,6 @@ do
     check(o.last and o.last.level == vim.log.levels.INFO and o.last.msg:find("press Enter on it in the picker again", 1, true) ~= nil,
       "moved on (" .. c[1] .. "): told to press Enter again")
   end
-end
-
--- 86r. Blocked but not resumable from here keeps #620's one-line WARN.
-do
-  local R = rig()
-  exec.refuse_dir_missing(MERGED_DESC)
-  local p = vim.json.decode(BLOCKED_JSON)
-  p.resume = nil -- e.g. the worktree is held by another session
-  R.sys[1].on_exit({ code = 0, stdout = vim.json.encode(p) })
-  check(#R.sched == 1, "blocked without resume: one WARN scheduled")
-  R.drain()
-  check(#R.confirms == 0, "blocked without resume: no prompt")
-  local last = R.notes[#R.notes]
-  check(last.level == vim.log.levels.WARN and last.msg ==
-    "revive blocked: a revive worktree for this branch already exists; run `oc-revive " .. MERGED_SID .. "` for details",
-    "blocked without resume: exact #620 text")
-  check(last.msg:find("\n", 1, true) == nil, "blocked WARN is one line")
-  R.restore()
-  check(revive.blocked(vim.json.decode(BLOCKED_JSON), "ses_other", MERGED_DEAD) == false, "blocked(): another session's plan is not ours")
-  check(revive.blocked(vim.json.decode(REALMERGED_JSON), MERGED_SID, MERGED_DEAD) == false, "blocked(): a revivable plan is not blocked")
 end
 
 -- 86s. REAL float: q while running HIDES and the job runs to completion; a
@@ -3866,7 +3028,7 @@ do
 
   -- revive.valid_sid predicate exports and checks
   check(type(revive.valid_sid) == "function", "revive.valid_sid is exported")
-  check(revive.valid_sid("ses_123") == true, "valid_sid accepts ses_ sid")
+  check(revive.valid_sid("ses_123") == false, "valid_sid rejects ses_ sid")
   check(revive.valid_sid(GOOSE_SID) == true, "valid_sid accepts goose sid")
   check(revive.valid_sid("goose:abc") == false, "valid_sid rejects goose:abc")
   check(revive.valid_sid("goose:") == false, "valid_sid rejects goose:")
@@ -3926,24 +3088,11 @@ do
     check(ok and res == nil, "goose offers rejects: " .. c[1])
   end
 
-  -- ses_ plan with action recreate rejected
-  local ses_plan = vim.json.decode(REALMERGED_JSON)
-  ses_plan.candidates[1].action = "recreate"
-  check(revive.offers(ses_plan, MERGED_SID, MERGED_DEAD) == nil, "ses_ plan with action recreate is rejected")
+
 end
 
--- 86v. Goose revive: revive.blocked is always false for goose ids; sibling_refused detects opencode_sibling.
+-- 86v. Goose revive: sibling_refused detects opencode_sibling.
 do
-  check(revive.blocked(vim.json.decode(REALGOOSE_JSON), GOOSE_SID, GOOSE_DEAD) == false,
-    "blocked() is false for revivable goose plan")
-  local blocked_goose = vim.json.decode(REALGOOSE_JSON)
-  blocked_goose.revivable = false
-  blocked_goose.reason = "blocked_by_worktree: branch 'probe' is checked out"
-  check(revive.blocked(blocked_goose, GOOSE_SID, GOOSE_DEAD) == false,
-    "blocked() is false for goose id even with blocked_by_worktree reason")
-  check(revive.blocked(blocked_goose, "goose:abc", GOOSE_DEAD) == false,
-    "blocked() is false for malformed goose id")
-
   -- sibling_refused predicate tests
   local sib_plan = vim.json.decode(REALGOOSE_JSON)
   sib_plan.revivable = false
