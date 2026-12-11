@@ -710,7 +710,7 @@ describe("S3: nodata (no reporter) vs authoritative idle", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it("warns on a total outage when no live writer is reporting for any session", () => {
+  it("does not warn when no live writer is reporting (serve pool retired)", () => {
     const dir = mkdir("total-outage");
     try {
       const warnings: string[] = [];
@@ -722,10 +722,8 @@ describe("S3: nodata (no reporter) vs authoritative idle", () => {
       expect(result.length).toBe(2);
       expect(result[0].activity).toBe("nodata");
       expect(result[1].activity).toBe("nodata");
-      // Total outage warning fires with exact message
-      expect(warnings).toContain(
-        "no live writer is reporting for any of the 2 session(s) -- the writer fleet may be down; state below is not trustworthy",
-      );
+      // No total-outage warning now that the opencode serve pool is retired
+      expect(warnings.some((w) => /no live writer/i.test(w))).toBe(false);
       // Partial outage warning does not fire
       expect(warnings.some((w) => w.includes("own session(s) but are not writing"))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -909,7 +907,7 @@ describe("S3: outage warnings survive stale files (review finding 3)", () => {
     id, title: id, parent_id: null, directory, time_updated, root_id: id,
   });
 
-  it("warns when files EXIST but none are live -- the un-deploy leaves stale files behind", () => {
+  it("does not warn when files EXIST but none are live (serve pool retired)", () => {
     // A stale-worktree home-manager switch removes the PLUGIN, not the files.
     // The serves keep running, so orphan GC (which requires a dead pid) never
     // collects them; heartbeats simply age out. Sessions named in those stale
@@ -928,7 +926,7 @@ describe("S3: outage warnings survive stale files (review finding 3)", () => {
       });
       expect(r.find((x) => x.id === "s1")!.unknown).toBe(true);   // stale data, not nodata
       expect(r.find((x) => x.id === "s2")!.activity).toBe("nodata");
-      expect(warnings.some((w) => /no live writer/i.test(w))).toBe(true);
+      expect(warnings.some((w) => /no live writer/i.test(w))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -79,12 +79,10 @@ export interface GooseRow extends SessionWithStateRow {
 
 /** Env var naming the honk executable. Unset means `honk` on PATH. */
 export const HONK_ENV = "OC_SESSION_LIST_HONK";
-// Measured 2026-10-19: 0.14-0.36 s for 20 of 20 calls in a row, but single
-// calls of 1.7 s and 3.5 s also seen (goose-serve busy). The call runs in
-// PARALLEL with the opencode DB work (main starts it first), so this bounds the
-// total at max(timeout, DB time) -- well inside the picker's 5 s fetch budget --
-// while 1.5 s would have dropped goose rows, with a warning, on a busy open.
-export const HONK_TIMEOUT_MS = 2500;
+// Measured 2026-12-11 on cloudbox (~1419 sessions): 2.6-4.8s per `honk list --json`
+// call; 2500ms timed out on every open and dropped all goose rows. 8000ms leaves
+// headroom while still sitting inside the picker's 10s fetch budget.
+export const HONK_TIMEOUT_MS = 8000;
 export const RECIPE_ORIGIN = "goose-recipe";
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
