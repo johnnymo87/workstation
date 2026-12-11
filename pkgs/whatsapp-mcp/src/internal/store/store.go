@@ -142,10 +142,7 @@ func (s *Store) InsertMessage(ctx context.Context, msg Message, lids allowlist.L
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO messages (id, chat_jid, timestamp, from_me, origin, body, media_type, read_at, expires_at, pending)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-		ON CONFLICT(id) DO UPDATE SET
-			body = excluded.body,
-			media_type = excluded.media_type,
-			expires_at = COALESCE(excluded.expires_at, messages.expires_at)
+		ON CONFLICT(id) DO NOTHING
 	`, msg.ID, msg.ChatJID.ToNonAD().String(), msg.Timestamp.UTC().Unix(), fromMe, origin, msg.Body, msg.MediaType, readAt, expiresAt)
 	return err
 }
@@ -239,13 +236,25 @@ func (s *Store) CancelAgentSend(ctx context.Context, tempID string) error {
 	return err
 }
 
-func (s *Store) EditMessage(ctx context.Context, id, newBody string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE messages SET body = ? WHERE id = ?`, newBody, id)
+// EditMessage updates a message body ONLY when the editor matches the original
+// message's from_me ownership (preventing a contact from rewriting "from_me" rows).
+func (s *Store) EditMessage(ctx context.Context, id string, fromMe bool, newBody string) error {
+	fm := 0
+	if fromMe {
+		fm = 1
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE messages SET body = ? WHERE id = ? AND from_me = ?`, newBody, id, fm)
 	return err
 }
 
-func (s *Store) DeleteMessage(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, id)
+// DeleteMessage deletes a message ONLY when the revoker matches from_me ownership
+// and never deletes origin='agent' rows (preserving the agent rate-limit audit log).
+func (s *Store) DeleteMessage(ctx context.Context, id string, fromMe bool) error {
+	fm := 0
+	if fromMe {
+		fm = 1
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM messages WHERE id = ? AND from_me = ? AND origin != ?`, id, fm, OriginAgent)
 	return err
 }
 
@@ -260,9 +269,24 @@ func (s *Store) PurgeExpired(ctx context.Context, now time.Time, retentionTTL ti
 	return err
 }
 
-func (s *Store) ReadMessages(ctx context.Context, limit int, since *time.Time, unreadOnly bool, now time.Time) ([]Message, error) {
-	if !s.allow.IsConfigured() {
+func (s *Store) allowedChatJIDStrings(ctx context.Context, lids allowlist.LIDResolver) ([]string, error) {
+	allowedPN, ok := s.allow.AllowedPN()
+	if !ok {
 		return nil, allowlist.ErrNotConfigured
+	}
+	allowed := []string{allowedPN.ToNonAD().String()}
+	if lids != nil {
+		if resolvedLID, err := lids.GetLIDForPN(ctx, allowedPN); err == nil && !resolvedLID.IsEmpty() {
+			allowed = append(allowed, resolvedLID.ToNonAD().String())
+		}
+	}
+	return allowed, nil
+}
+
+func (s *Store) ReadMessages(ctx context.Context, limit int, since *time.Time, unreadOnly bool, now time.Time, lids allowlist.LIDResolver) ([]Message, error) {
+	allowedJIDs, err := s.allowedChatJIDStrings(ctx, lids)
+	if err != nil {
+		return nil, err
 	}
 	_ = s.PurgeExpired(ctx, now, DefaultRetentionTTL)
 
@@ -276,6 +300,12 @@ func (s *Store) ReadMessages(ctx context.Context, limit int, since *time.Time, u
 	var conds []string
 	var args []any
 	conds = append(conds, "pending = 0")
+	placeholders := make([]string, len(allowedJIDs))
+	for i, j := range allowedJIDs {
+		placeholders[i] = "?"
+		args = append(args, j)
+	}
+	conds = append(conds, fmt.Sprintf("chat_jid IN (%s)", strings.Join(placeholders, ",")))
 	if since != nil {
 		conds = append(conds, "timestamp >= ?")
 		args = append(args, since.UTC().Unix())

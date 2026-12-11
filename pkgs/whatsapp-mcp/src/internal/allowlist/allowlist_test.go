@@ -3,14 +3,18 @@ package allowlist
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
+	_ "modernc.org/sqlite"
 )
 
 type fakeLIDResolver struct {
@@ -246,4 +250,81 @@ func TestFilteringContactStoreDropsNonAllowlisted(t *testing.T) {
 	}
 	// Suppress unused time import if needed
 	_ = time.Now()
+}
+
+// TestStoreFiltersSurviveFirstPairingPutDevice exercises a real sqlstore
+// through PutDevice (first-time pairing initialization) and verifies that
+// FilteringContactStore, FilteringChatSettingsStore, and FilteringMsgSecretStore
+// remain installed and drop non-allowlisted contacts before SQLite.
+func TestStoreFiltersSurviveFirstPairingPutDevice(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	stranger := types.NewJID("15559998888", types.DefaultUserServer)
+	own := types.NewJID("15550001111", types.DefaultUserServer)
+
+	al, err := New(allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	container := sqlstore.NewWithDB(db, "sqlite3", nil)
+	if err := container.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	InstallStoreFilters(device, al)
+
+	// Simulate first-time pairing assigning device.ID + Account and calling device.Save(ctx) -> PutDevice().
+	device.ID = &own
+	device.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details:             []byte{1},
+		AccountSignature:    make([]byte, 64),
+		AccountSignatureKey: make([]byte, 32),
+		DeviceSignature:     make([]byte, 64),
+	}
+	if err := device.Save(ctx); err != nil {
+		t.Fatalf("device.Save failed: %v", err)
+	}
+
+	if _, ok := device.Contacts.(*FilteringContactStore); !ok {
+		t.Fatalf("device.Contacts wrapper was overwritten by PutDevice: %T", device.Contacts)
+	}
+	if _, ok := device.ChatSettings.(*FilteringChatSettingsStore); !ok {
+		t.Fatalf("device.ChatSettings wrapper was overwritten by PutDevice: %T", device.ChatSettings)
+	}
+	if _, ok := device.MsgSecrets.(*FilteringMsgSecretStore); !ok {
+		t.Fatalf("device.MsgSecrets wrapper was overwritten by PutDevice: %T", device.MsgSecrets)
+	}
+
+	// Simulate post-pair app-state contact sync with both stranger and allowlisted contact.
+	if err := device.Contacts.PutAllContactNames(ctx, []store.ContactEntry{
+		{JID: stranger, FullName: "Stranger Name"},
+		{JID: allowed, FullName: "Allowed Contact"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM whatsmeow_contacts WHERE their_jid = ?`, stranger.String()).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("stranger contact leaked into whatsmeow_contacts (count=%d)", count)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM whatsmeow_contacts WHERE their_jid = ?`, allowed.String()).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected allowlisted contact in whatsmeow_contacts, got count=%d", count)
+	}
 }

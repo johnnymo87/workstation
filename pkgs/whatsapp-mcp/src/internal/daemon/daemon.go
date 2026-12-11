@@ -190,6 +190,12 @@ func (d *Daemon) HandleEvent(ctx context.Context, evt any) {
 		// downloading history blobs, and any inline history sync payload is
 		// discarded so non-allowlisted chats never reach storage.
 		return
+	case *events.PairSuccess:
+		d.loggedOut.Store(false)
+		// Re-check allowlist against newly paired OwnJID (refuses self-chat if set-contact ran pre-pair).
+		if err := d.ReloadAllowlist(); err != nil {
+			d.log.Warnf("allowlist rejected after pairing: %v", err)
+		}
 	case *events.LoggedOut:
 		d.loggedOut.Store(true)
 		d.log.Warnf("device logged out; entering standby until re-paired")
@@ -217,19 +223,19 @@ func (d *Daemon) handleMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 
-	// Handle protocol revokes (deletes) and edits.
+	// Handle protocol revokes (deletes) and edits (strictly enforcing sender ownership).
 	if pm := raw.GetProtocolMessage(); pm != nil {
 		switch pm.GetType() {
 		case waE2E.ProtocolMessage_REVOKE:
 			if key := pm.GetKey(); key != nil && key.GetID() != "" {
-				_ = d.msgStore.DeleteMessage(ctx, key.GetID())
+				_ = d.msgStore.DeleteMessage(ctx, key.GetID(), evt.Info.IsFromMe)
 			}
 			return
 		case waE2E.ProtocolMessage_MESSAGE_EDIT:
 			if key := pm.GetKey(); key != nil && key.GetID() != "" {
 				body, _ := extractBody(unwrapMessage(pm.GetEditedMessage()))
 				if body != "" {
-					_ = d.msgStore.EditMessage(ctx, key.GetID(), body)
+					_ = d.msgStore.EditMessage(ctx, key.GetID(), evt.Info.IsFromMe, body)
 				}
 			}
 			return
@@ -396,7 +402,11 @@ func (d *Daemon) ReadMessages(ctx context.Context, req ReadRequest) (ReadRespons
 		}
 		since = &t
 	}
-	msgs, err := d.msgStore.ReadMessages(ctx, req.Limit, since, req.UnreadOnly, d.now())
+	var lids allowlist.LIDResolver
+	if d.transport != nil {
+		lids = d.transport.LIDs()
+	}
+	msgs, err := d.msgStore.ReadMessages(ctx, req.Limit, since, req.UnreadOnly, d.now(), lids)
 	if err != nil {
 		return ReadResponse{}, err
 	}
@@ -471,8 +481,11 @@ func (d *Daemon) SendToTarget(ctx context.Context, target types.JID, text string
 
 	msgID, ts, err := d.transport.SendText(ctx, target, fullText)
 	if err != nil {
-		// Leave pending row on ambiguous error? Cancel only if clearly failed before wire.
-		_ = d.msgStore.CancelAgentSend(ctx, tempID)
+		// On context deadline/cancel the message may already have hit the wire;
+		// keep the pending row counted against rate limits so we never undercount.
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			_ = d.msgStore.CancelAgentSend(ctx, tempID)
+		}
 		return SendResponse{}, errors.New(allowlist.RedactJIDs(err.Error()))
 	}
 	if ts.IsZero() {
@@ -840,18 +853,23 @@ func (t *WhatsMeowTransport) initClient(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Wrap contact, chat settings, and msg secret stores to drop non-allowlisted metadata pre-disk.
-	device.Contacts = &allowlist.FilteringContactStore{Inner: device.Contacts, Allow: t.allow, LIDs: device.LIDs}
-	device.ChatSettings = &allowlist.FilteringChatSettingsStore{Inner: device.ChatSettings, Allow: t.allow, LIDs: device.LIDs}
-	device.MsgSecrets = &allowlist.FilteringMsgSecretStore{Inner: device.MsgSecrets, Allow: t.allow, LIDs: device.LIDs}
+	// Wrap contact, chat settings, msg secret stores, AND device.Container so
+	// filters survive PutDevice() during first-time pairing.
+	allowlist.InstallStoreFilters(device, t.allow)
 
 	cli := whatsmeow.NewClient(device, t.log.Sub("client"))
+	// Retry initial connection automatically if network is not ready at boot.
+	cli.InitialAutoReconnect = true
 	// Never download or decompress history sync blobs from other chats.
 	cli.ManualHistorySyncDownload = true
 	// Never write decrypted messages to whatsmeow_event_buffer.
 	cli.EnableDecryptedEventBuffer = false
 	cli.AddEventHandler(func(evt any) {
-		if _, ok := evt.(*events.LoggedOut); ok {
+		switch evt.(type) {
+		case *events.PairSuccess:
+			// Belt-and-suspenders: ensure filtering wrappers are in place after pairing.
+			allowlist.InstallStoreFilters(device, t.allow)
+		case *events.LoggedOut:
 			// Wipe logged-out device so standby is clean and ready for re-pair.
 			_ = device.Delete(context.Background())
 		}
@@ -862,14 +880,22 @@ func (t *WhatsMeowTransport) initClient(ctx context.Context) error {
 
 	t.device = device
 	t.cli = cli
+	return nil
+}
 
-	// If already paired, connect in background (never send PresenceAvailable!).
-	if device.ID != nil {
+// ConnectIfPaired initiates the WhatsApp connection once the daemon and allowlist
+// are fully initialized (avoiding startup ordering races).
+func (t *WhatsMeowTransport) ConnectIfPaired() {
+	t.mu.Lock()
+	device := t.device
+	cli := t.cli
+	t.mu.Unlock()
+	if device != nil && device.ID != nil && cli != nil {
+		// Never send PresenceAvailable (suppresses phone notifications).
 		if err := cli.Connect(); err != nil {
-			t.log.Warnf("initial connect failed (will retry): %v", err)
+			t.log.Warnf("initial connect failed (InitialAutoReconnect will retry): %v", err)
 		}
 	}
-	return nil
 }
 
 func (t *WhatsMeowTransport) SendText(ctx context.Context, target types.JID, text string) (string, time.Time, error) {

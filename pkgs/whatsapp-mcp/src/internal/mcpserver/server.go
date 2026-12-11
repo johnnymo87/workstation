@@ -41,6 +41,19 @@ func newNonce() string {
 	return hex.EncodeToString(b[:])
 }
 
+func sanitizeID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	return b.String()
+}
+
 // FormatMessages formats messages with a fresh per-response random nonce around
 // incoming message bodies so untrusted external content is clearly delimited.
 func FormatMessages(msgs []daemon.MessageDTO, nonce string) string {
@@ -74,7 +87,7 @@ func FormatMessages(msgs []daemon.MessageDTO, nonce string) string {
 				readInfo = " [unread]"
 			}
 		}
-		fmt.Fprintf(&b, "[%s] [%s]%s (id=%s)\n", m.Timestamp, label, readInfo, m.ID)
+		fmt.Fprintf(&b, "[%s] [%s]%s (id=%s)\n", m.Timestamp, label, readInfo, sanitizeID(m.ID))
 		safeBody := strings.ReplaceAll(m.Body, startTag, "[escaped]")
 		safeBody = strings.ReplaceAll(safeBody, endTag, "[escaped]")
 		if m.Direction == "from_contact" {

@@ -61,7 +61,7 @@ The allowlist holds **exactly one** 1:1 DM contact, loaded from:
 
 - **No history sync download:** Set `DeviceProps.RequireFullSync = false` AND `Client.ManualHistorySyncDownload = true`. Zero history sync blobs from any chat are ever downloaded or decompressed; the message store starts from pairing time onward.
 - **No decrypted event buffer:** Explicitly keep `Client.EnableDecryptedEventBuffer = false` so `whatsmeow_event_buffer` is never written.
-- **Filtering store wrappers:** Wrap `Device.Contacts`, `Device.ChatSettings`, and `Device.MsgSecrets` with allowlist-filtering wrappers so non-allowlisted push names, contact names, redacted phones, chat settings, and message secrets are dropped before hitting `whatsmeow.db`. (`Sessions` and `SenderKeys` are intentionally NOT stubbed because Signal protocol health requires them to avoid retry-receipt storms.)
+- **Filtering store wrappers:** Wrap `Device.Contacts`, `Device.ChatSettings`, `Device.MsgSecrets`, and `Device.Container` (so wrappers are synchronously re-installed after `PutDevice` initializes a newly paired device) to drop non-allowlisted push names, contact names, redacted phones, chat settings, and message secrets before hitting `whatsmeow.db`. Note that `whatsmeow_lid_map` (PN↔LID mappings), `Sessions`, `Identities`, and `PrivacyTokens` are intentionally left unfiltered because Signal protocol and LID health require them; they contain protocol metadata only, never message bodies.
 - **SQLite hygiene:** `PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL;` on both `whatsmeow.db` and `messages.db`.
 - **Presence:** Never send `PresenceAvailable` (a linked device appearing online suppresses phone notifications).
 - **Lifecycle & version freshness:**

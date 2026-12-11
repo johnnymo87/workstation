@@ -151,6 +151,9 @@ func runDaemon() error {
 		logger.Warnf("allowlist load error (staying fail-closed): %v", err)
 	}
 
+	// Connect only AFTER daemon + allowlist are initialized.
+	transport.ConnectIfPaired()
+
 	sockPath := filepath.Join(stateDir, "daemon.sock")
 	return daemon.ServeUnix(ctx, sockPath, d.HTTPHandler())
 }

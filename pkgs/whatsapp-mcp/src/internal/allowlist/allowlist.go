@@ -297,6 +297,58 @@ func (l *RedactingLogger) Sub(module string) waLog.Logger {
 // Filtering whatsmeow store wrappers (drop non-allowlisted metadata pre-disk)
 // ---------------------------------------------------------------------------
 
+// InstallStoreFilters wraps device.Contacts, device.ChatSettings, and
+// device.MsgSecrets with allowlist-filtering wrappers and wraps device.Container
+// so that PutDevice (called during first-time pairing) re-applies the wrappers
+// immediately after sqlstore's initializeDevice/SetAllStores replaces them.
+func InstallStoreFilters(device *store.Device, al *Allowlist) {
+	if device == nil {
+		return
+	}
+	if device.Contacts != nil {
+		if _, ok := device.Contacts.(*FilteringContactStore); !ok {
+			device.Contacts = &FilteringContactStore{Inner: device.Contacts, Allow: al, LIDs: device.LIDs}
+		}
+	}
+	if device.ChatSettings != nil {
+		if _, ok := device.ChatSettings.(*FilteringChatSettingsStore); !ok {
+			device.ChatSettings = &FilteringChatSettingsStore{Inner: device.ChatSettings, Allow: al, LIDs: device.LIDs}
+		}
+	}
+	if device.MsgSecrets != nil {
+		if _, ok := device.MsgSecrets.(*FilteringMsgSecretStore); !ok {
+			device.MsgSecrets = &FilteringMsgSecretStore{Inner: device.MsgSecrets, Allow: al, LIDs: device.LIDs}
+		}
+	}
+	if device.Container != nil {
+		if _, ok := device.Container.(*FilteringDeviceContainer); !ok {
+			device.Container = &FilteringDeviceContainer{Inner: device.Container, Allow: al}
+		}
+	}
+}
+
+// FilteringDeviceContainer wraps store.DeviceContainer so that when whatsmeow
+// calls device.Save() -> Container.PutDevice() on first pairing (which runs
+// initializeDevice and overwrites device.Contacts/ChatSettings/MsgSecrets with
+// raw sqlstore instances), the filtering wrappers are synchronously re-installed
+// before app-state sync runs.
+type FilteringDeviceContainer struct {
+	Inner store.DeviceContainer
+	Allow *Allowlist
+}
+
+func (f *FilteringDeviceContainer) PutDevice(ctx context.Context, device *store.Device) error {
+	if err := f.Inner.PutDevice(ctx, device); err != nil {
+		return err
+	}
+	InstallStoreFilters(device, f.Allow)
+	return nil
+}
+
+func (f *FilteringDeviceContainer) DeleteDevice(ctx context.Context, device *store.Device) error {
+	return f.Inner.DeleteDevice(ctx, device)
+}
+
 // FilteringContactStore wraps a store.ContactStore and drops writes/reads for non-allowlisted JIDs.
 type FilteringContactStore struct {
 	Inner store.ContactStore

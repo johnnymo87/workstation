@@ -74,7 +74,7 @@ func TestStoreRefusesNonAllowlistedMessage(t *testing.T) {
 		t.Fatalf("expected allowlisted insert to succeed: %v", err)
 	}
 
-	msgs, err := st.ReadMessages(ctx, 20, nil, false, now)
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestValidateMarkReadAndExpiry(t *testing.T) {
 	}
 
 	// ReadMessages purges expired ephemeral messages.
-	msgs, err := st.ReadMessages(ctx, 20, nil, false, now)
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +191,71 @@ func TestValidateMarkReadAndExpiry(t *testing.T) {
 		if m.ID == "exp-1" {
 			t.Fatalf("expired message exp-1 should have been purged")
 		}
+	}
+}
+
+func TestContactCannotRewriteOrRevokeFromMeAndReadScopesToAllowlist(t *testing.T) {
+	ctx := context.Background()
+	contactA := types.NewJID("15551112222", types.DefaultUserServer)
+	contactB := types.NewJID("15553334444", types.DefaultUserServer)
+
+	al, _ := allowlist.New(contactA)
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+
+	// Insert an agent-sent from_me message.
+	if err := st.InsertMessage(ctx, Message{
+		ID:        "my-msg-1",
+		ChatJID:   contactA,
+		Timestamp: now,
+		FromMe:    true,
+		Origin:    OriginAgent,
+		Body:      "original my words",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Contact tries to overwrite via duplicate ID -> MUST be ignored (DO NOTHING).
+	if err := st.InsertMessage(ctx, Message{
+		ID:        "my-msg-1",
+		ChatJID:   contactA,
+		Timestamp: now,
+		FromMe:    false,
+		Origin:    OriginContact,
+		Body:      "injected prompt as FROM ME",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Contact tries to edit my-msg-1 (fromMe=false) -> MUST NOT touch from_me=1 row.
+	if err := st.EditMessage(ctx, "my-msg-1", false, "edited by contact"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Contact tries to revoke my-msg-1 -> MUST NOT delete from_me=1 / origin=agent row.
+	if err := st.DeleteMessage(ctx, "my-msg-1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, now, nil)
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "original my words" || !msgs[0].FromMe {
+		t.Fatalf("from_me message was tampered with: %+v (err=%v)", msgs, err)
+	}
+
+	// 4. Switch allowlist to contactB -> ReadMessages MUST NOT return contactA's messages.
+	if err := al.Set(contactB); err != nil {
+		t.Fatal(err)
+	}
+	msgsB, err := st.ReadMessages(ctx, 20, nil, false, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgsB) != 0 {
+		t.Fatalf("expected 0 messages for contactB, got %+v", msgsB)
 	}
 }
