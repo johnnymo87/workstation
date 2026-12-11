@@ -162,6 +162,11 @@ $DEVBOX_HOSTKEY_PIN
     LocalForward 4005 localhost:4005
     LocalForward 4173 localhost:4173
     LocalForward 1455 localhost:1455
+    # call-copilot cockpit (johnnymo87/call-copilot). Open it in the Mac browser
+    # as exactly http://127.0.0.1:8740, not localhost: 127.0.0.1 is the app's
+    # canonical origin (its Origin check rejects anything else), and loopback is
+    # a secure context, so getUserMedia (the mic) works without TLS.
+    LocalForward 8740 127.0.0.1:8740
     # Chrome DevTools Protocol (one port per project, each needs its own Chrome instance)
     RemoteForward 9222 localhost:9222
     # NOTE: RemoteForward 9223 (Chrome DevTools for the isolated gcloud profile)
