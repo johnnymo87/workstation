@@ -477,6 +477,13 @@ lib.mkIf isDarwin {
               echo "gcloud-reauth-refresh: Keychain item idp-session-path missing" >&2; exit 1; }
             export REAUTH_REMOTE IDP_ORIGIN IDP_SESSION_PATH
             export REAUTH_NODE="${pkgs.nodejs}/bin/node"
+            nix_sock="${config.home.homeDirectory}/.ssh/nix-agent.sock"
+            if [ -S "$nix_sock" ]; then
+              _loaded=$(SSH_AUTH_SOCK="$nix_sock" ${pkgs.openssh}/bin/ssh-add -l 2>/dev/null || true)
+              case "$_loaded" in
+                *MLDSA44-ED25519*) export SSH_AUTH_SOCK="$nix_sock" ;;
+              esac
+            fi
             exec "${config.home.profileDirectory}/bin/gcloud-reauth-refresh"
           ''
         ];
