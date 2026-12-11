@@ -1,30 +1,14 @@
 { lib
 , stdenvNoCC
 , bun
-, nodejs
-, importNpmLock
 , makeWrapper
 }:
 
-let
-  pluginSrc = ../../assets/opencode/plugins;
-
-  nodeModules = importNpmLock.buildNodeModules {
-    package = lib.importJSON (pluginSrc + "/package.json");
-    packageLock = lib.importJSON (pluginSrc + "/package-lock.json");
-    inherit nodejs;
-    derivationArgs = {
-      pname = "opencode-plugin-node-modules";
-      version = "0.1.0";
-      npmInstallFlags = [ "--omit=dev" ];
-    };
-  };
-in
 stdenvNoCC.mkDerivation {
   pname = "oc-session-list";
-  version = "0.1.0";
+  version = "0.2.0";
 
-  src = pluginSrc;
+  src = ./src;
 
   nativeBuildInputs = [ bun makeWrapper ];
 
@@ -32,8 +16,6 @@ stdenvNoCC.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
-
-    ln -s ${nodeModules}/node_modules ./node_modules
 
     mkdir -p dist
 
@@ -48,13 +30,9 @@ stdenvNoCC.mkDerivation {
 
   doCheck = true;
 
-  # Smoke test only -- this deliberately does NOT run pkgs/oc-session-list/test.sh.
-  #
-  # `doCheck = true` next to a lone `--help` reads like the package is tested.
-  # It is not, and that misreading is exactly how test.sh's 116 lines sat unrun
-  # for months. The real suite runs in the `oc-session-list-bin` flake check,
-  # which hands the BUILT binary to test.sh via OC_SESSION_LIST_BIN; it cannot
-  # run here, because test.sh shells out to `nix build` and this IS that build.
+  # Smoke test only -- the full binary suite runs in the `oc-session-list-bin`
+  # flake check (pkgs/oc-session-list/test.sh) and unit tests run in
+  # `oc-session-list-unit`.
   checkPhase = ''
     runHook preCheck
 
@@ -78,11 +56,9 @@ stdenvNoCC.mkDerivation {
     runHook postInstall
   '';
 
-  passthru = { inherit nodeModules; };
-
   meta = with lib; {
-    description = "CLI tool to query OpenCode sessions per-root recency";
-    homepage = "https://github.com/anomalyco/workstation";
+    description = "Standalone Goose session-list CLI for Neovim session pickers";
+    homepage = "https://github.com/johnnymo87/workstation";
     license = licenses.mit;
     platforms = platforms.all;
   };

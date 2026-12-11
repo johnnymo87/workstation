@@ -177,10 +177,6 @@ cat >"$lua_file" <<'LUA'
   local folded = cli.build_argv({ fold = true })
   check(vim.tbl_contains(folded, "--fold"), "fold=true -> argv contains --fold")
   check(not vim.tbl_contains(cli.build_argv({}), "--fold"), "fold unset -> argv omits --fold")
-  -- 10b'. `--goose` (honk-9qf.15.11) is opt-in too: an older CLI caller (or an
-  --      nvim still running yesterday's Lua) must not get goose rows it cannot open.
-  check(vim.tbl_contains(cli.build_argv({ goose = true }), "--goose"), "goose=true -> argv contains --goose")
-  check(not vim.tbl_contains(cli.build_argv({}), "--goose"), "goose unset -> argv omits --goose")
 
   -- 10c. `--ids` (workstation-p8ch): comma-joined. When opts.ids is a table
   --      and no valid ids survive, emit `--ids=` so the CLI parses an empty set []
@@ -297,7 +293,7 @@ printf 'PASS  tabby unit tests (%s assertions via nvim -l)\n' "$tabby_count"
 # suites stayed green. That is the drift this repo keeps getting bitten by,
 # so it is checked mechanically rather than by convention.
 ts_states="$(sed -n '/^const SEVERITY: Record<EffectiveState, number> = {/,/^};/p' \
-  assets/opencode/plugins/oc-session-list-fold.ts \
+  pkgs/oc-session-list/src/fold.ts \
   | sed -n 's/^  \([a-z]*\):.*/\1/p' | sort | tr '\n' ' ')"
 lua_states="$(sed -n 's/^M.STATES = {\(.*\)}$/\1/p' \
   assets/nvim/lua/user/session_switcher/model.lua \
@@ -311,13 +307,13 @@ if [ -z "$ts_states" ] || [ -z "$lua_states" ]; then
 fi
 if [ "$ts_states" != "$lua_states" ]; then
   printf 'FAIL  effective_state vocabulary DRIFTED between CLI and model.lua\n'
-  printf '        oc-session-list-fold.ts: %s\n        model.lua M.STATES:      %s\n' "$ts_states" "$lua_states"
+  printf '        pkgs/oc-session-list/src/fold.ts: %s\n        model.lua M.STATES:      %s\n' "$ts_states" "$lua_states"
   exit 1
 fi
 printf 'PASS  effective_state vocabulary matches across CLI and model.lua (%s)\n' "$ts_states"
 
 ts_unread="$(sed -n '/^export interface SessionWithStateRow/,/^}/p' \
-  assets/opencode/plugins/oc-session-list-state.ts \
+  pkgs/oc-session-list/src/goose.ts \
   | sed -n 's/^[[:space:]]*unread_state:[[:space:]]*\(.*\);/\1/p' \
   | tr '|' '\n' | tr -d '" ' | sort | tr '\n' ' ')"
 lua_unread="$(sed -n '/^function M\.unread_badge/,/^end/p' \

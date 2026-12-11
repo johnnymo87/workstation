@@ -103,12 +103,10 @@ pass "no *.test.ts / *.spec.ts files outside $TEST_DIR/"
 # ---------------------------------------------------------------------------
 shopt -s nullglob
 vitest_files=("$TEST_DIR"/*.test.ts)
-bun_files=("$TEST_DIR"/*.spec.ts)
 shopt -u nullglob
 
 [ ${#vitest_files[@]} -gt 0 ] || fail "no *.test.ts files -- the plugin-vitest check would cover nothing"
-[ ${#bun_files[@]} -gt 0 ] || fail "no *.spec.ts files -- the plugin-bun check would cover nothing"
-pass "both runners have files to claim (${#vitest_files[@]} vitest, ${#bun_files[@]} bun)"
+pass "vitest runner has files to claim (${#vitest_files[@]} vitest)"
 
 # ---------------------------------------------------------------------------
 # 3. The vitest include pattern still matches the taxonomy asserted above.

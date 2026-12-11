@@ -1,9 +1,10 @@
 -- session_switcher/revive.lua
 --
 -- Pure validation and prompt text for the picker's one-keypress revive
--- (workstation-6lnw.7). Turns an `oc-revive plan` result into a list of OFFERS,
--- each carrying the exact argv the floating terminal will run, and renders the
--- vim.fn.confirm message and buttons for them.
+-- (workstation-6lnw.7; goose-only after workstation-i0hi.12). Turns an
+-- `oc-revive plan` result into a list of OFFERS, each carrying the exact argv
+-- the floating terminal will run, and renders the vim.fn.confirm message and
+-- buttons for them.
 --
 -- PURE: no vim.system, vim.fn, vim.api or vim.notify. exec.lua owns every side
 -- effect; this module only decides what to show and what argv to hand over.
@@ -11,9 +12,7 @@
 -- LUA NEVER COMPUTES A PATH. oc-revive chose the path, and apply re-checks
 -- everything under its lock. This module only REJECTS: any field that fails
 -- validation makes the whole plan unusable, and the caller stays silent exactly
--- as it does for a plan that failed to parse. A partly-valid plan is not offered,
--- because offering only the valid half would hide the disagreement the human is
--- meant to see.
+-- as it does for a plan that failed to parse.
 
 local M = {}
 
@@ -51,12 +50,7 @@ local function valid_full_sha(s)
   return type(s) == "string" and (#s == 40 or #s == 64) and s:match("^%x+$") ~= nil
 end
 
-local SID_OPENCODE_PAT = "^ses_[%w]+$"
 local SID_GOOSE_PAT = "^goose:%d+_%d+$"
-
-local function is_opencode_sid(sid)
-  return type(sid) == "string" and sid:match(SID_OPENCODE_PAT) ~= nil
-end
 
 local function is_goose_sid(sid)
   return type(sid) == "string" and sid:match(SID_GOOSE_PAT) ~= nil
@@ -80,25 +74,18 @@ local function valid_worktree_shape(path, repo)
   return true
 end
 
---- The path must be EXACTLY <repo>/.worktrees/<one component>, and not the dead dir.
---- @return boolean
-function M.valid_path(path, repo, dead_dir)
-  return valid_worktree_shape(path, repo) and path ~= dead_dir
-end
-
 function M.valid_sid(sid)
-  return is_opencode_sid(sid) or is_goose_sid(sid)
+  return is_goose_sid(sid)
 end
 
-M.is_opencode_sid = is_opencode_sid
 M.is_goose_sid = is_goose_sid
 
 --- Validate a decoded plan and build the offers.
 ---
 --- @param plan any decoded `oc-revive plan` JSON
---- @param sid string the row's session id
+--- @param sid string the row's session id (`goose:<digits>_<digits>`)
 --- @param dead_dir string the row's (missing) directory
---- @return table|nil result { kind = "revive"|"resume", offers = { {branch, path, tip_short, subject?, date?, merged, source, argv} } }
+--- @return table|nil result { kind = "revive", offers = { {branch, path, tip_short, subject?, date?, merged, source, argv} }, repo = string }
 function M.offers(plan, sid, dead_dir)
   if type(plan) ~= "table" or not M.valid_sid(sid) or plan.sid ~= sid then
     return nil
@@ -111,17 +98,14 @@ function M.offers(plan, sid, dead_dir)
     return nil
   end
 
-  local is_goose = is_goose_sid(sid)
-  if is_goose then
-    if plan.resume ~= nil and plan.resume ~= vim.NIL then
-      return nil
-    end
-    if type(plan.reason) == "string" and plan.reason:find("blocked_by_worktree:", 1, true) == 1 then
-      return nil
-    end
-    if not valid_worktree_shape(dead_dir, repo) then
-      return nil
-    end
+  if plan.resume ~= nil and plan.resume ~= vim.NIL then
+    return nil
+  end
+  if type(plan.reason) == "string" and plan.reason:find("blocked_by_worktree:", 1, true) == 1 then
+    return nil
+  end
+  if not valid_worktree_shape(dead_dir, repo) then
+    return nil
   end
 
   if plan.revivable == true then
@@ -135,17 +119,10 @@ function M.offers(plan, sid, dead_dir)
         or not valid_full_sha(c.tip)
         or type(c.tip_short) ~= "string" or c.tip_short:match("^%x+$") == nil
         or type(c.source) ~= "string" or c.source:match("^[%w%-]+$") == nil
+        or c.action ~= "recreate"
+        or c.path ~= dead_dir
       then
         return nil
-      end
-      if is_goose then
-        if c.action ~= "recreate" or c.path ~= dead_dir then
-          return nil
-        end
-      else
-        if c.action ~= "add" or not M.valid_path(c.path, repo, dead_dir) then
-          return nil
-        end
       end
       local date = type(c.tip_ct) == "string" and c.tip_ct:match("^(%d%d%d%d%-%d%d%-%d%d)") or nil
       table.insert(offers, {
@@ -169,56 +146,7 @@ function M.offers(plan, sid, dead_dir)
     return { kind = "revive", offers = offers, repo = repo }
   end
 
-  -- Blocked by an earlier revive that created the worktree but never finished.
-  -- A PREFIX token, never a match anywhere in the prose; and only the structured
-  -- `resume` object is used -- the prose command is never parsed.
-  if not is_goose and type(plan.reason) == "string" and plan.reason:find("blocked_by_worktree:", 1, true) == 1 then
-    local r = plan.resume
-    if type(r) ~= "table"
-      or not M.valid_branch(r.branch)
-      or not valid_full_sha(r.expect_tip)
-      or r.expect_old_dir ~= dead_dir
-      or not M.valid_path(r.path, repo, dead_dir)
-    then
-      return nil
-    end
-    return {
-      kind = "resume",
-      repo = repo,
-      offers = {
-        {
-          branch = r.branch,
-          path = r.path,
-          tip_short = r.expect_tip:sub(1, 9),
-          merged = false,
-          argv = {
-            "oc-revive", "resume", sid,
-            "--branch", r.branch,
-            "--path", r.path,
-            "--expect-tip", r.expect_tip,
-            "--expect-old-dir", dead_dir,
-          },
-        },
-      },
-    }
-  end
-
   return nil
-end
-
---- True when the plan says an earlier revive's worktree blocks this one but
---- offers() found nothing resumable (held by another session, an oc-revive
---- without structured resume, or a resume that failed validation). The caller
---- shows #620's one-line WARN for this case rather than nothing.
-function M.blocked(plan, sid, dead_dir)
-  return type(plan) == "table"
-    and is_opencode_sid(sid)
-    and plan.sid == sid
-    and is_str(dead_dir)
-    and plan.dead_dir == dead_dir
-    and plan.revivable ~= true
-    and type(plan.reason) == "string"
-    and plan.reason:find("blocked_by_worktree:", 1, true) == 1
 end
 
 --- True when a goose plan was refused because an opencode session also references
@@ -243,8 +171,6 @@ local function rel(path, repo)
 end
 
 local function button(label)
-  -- "&&" is a literal "&" in a confirm choice; a single one would make the
-  -- following character an accelerator.
   return (label:gsub("&", "&&"))
 end
 
@@ -273,16 +199,9 @@ function M.prompt(result, title, sid)
   local offers = result.offers
   local lines = {}
   local choices = {}
-  local is_goose = is_goose_sid(sid)
-  local dir_label = is_goose and "recreate dir" or "new dir"
+  local dir_label = "recreate dir"
 
-  if result.kind == "resume" then
-    local o = offers[1]
-    table.insert(lines, string.format('Resume the unfinished revive of "%s"?', name))
-    table.insert(lines, "  " .. describe(o))
-    table.insert(lines, "  worktree " .. rel(o.path, result.repo) .. " (made by an earlier attempt that did not finish)")
-    table.insert(choices, "&Resume")
-  elseif #offers == 1 then
+  if #offers == 1 then
     local o = offers[1]
     table.insert(lines, string.format('Revive read-only session "%s"?', name))
     table.insert(lines, "  " .. describe(o))
@@ -313,12 +232,8 @@ function M.prompt(result, title, sid)
     end
   end
 
-  if result.kind ~= "resume" then
-    table.insert(lines, "  Uncommitted files are NOT carried over.")
-  end
-  if is_goose then
-    table.insert(lines, "  The agent is not told: tell it the worktree was recreated and uncommitted work is gone.")
-  end
+  table.insert(lines, "  Uncommitted files are NOT carried over.")
+  table.insert(lines, "  The agent is not told: tell it the worktree was recreated and uncommitted work is gone.")
   table.insert(choices, "&Cancel")
   return table.concat(lines, "\n"), table.concat(choices, "\n"), #choices
 end

@@ -2,29 +2,47 @@ import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import type { SessionRow } from "./oc-session-list-base.js";
-import { buildUnreadMap, type SessionWithStateRow, type UnreadEntry } from "./oc-session-list-state.js";
 
 /**
- * Goose sessions for the session pickers (bead honk-9qf.15.11; design in
- * docs/plans/2026-10-19-goose-sessions-in-pickers.md).
+ * Goose session listing for the nvim session pickers (workstation-i0hi.12).
  *
  * The source is `honk list --json`, i.e. honkd's `session/list`: goose's own
- * session list plus honkd's `held`/`running`. honkd is the only place live goose
- * state exists, and a goose session can only be opened through honkd anyway, so
- * there is no fallback to reading goose's sessions.db: while honkd is down the
- * rows would only offer attaches that cannot work.
- *
- * Rows are built straight into the shape `queryWithState` produces, and the
- * caller appends them AFTER that call, so they never enter the overlay merge,
- * the owner map or the nodata tripwire -- all of which are written for opencode
- * serves and would misread a goose session as an outage.
- *
- * OPT-IN (`--goose`). The picker Lua passes it; nothing else gets goose rows.
- * The CLI and the Lua deploy separately (a running nvim keeps yesterday's
- * modules until it restarts), and a picker without the goose open path would
- * list rows that fail silently on Enter.
+ * session list plus honkd's `held`/`running`/`pendingRequests`/`lastError`.
+ * honkd is the only place live goose state exists, and a goose session can only
+ * be opened through honkd anyway, so there is no fallback to reading goose's
+ * sessions.db: while honkd is down the rows would only offer attaches that
+ * cannot work.
  */
+
+export interface UnreadEntry {
+  unread: number;
+  last_event_id: number | null;
+  last_event_at: number | null;
+}
+
+export type UnreadMap = Map<string, UnreadEntry>;
+
+export interface SessionWithStateRow {
+  id: string;
+  root_id: string;
+  parent_id: string | null;
+  title: string;
+  directory: string;
+  time_updated: number;
+  activity: "idle" | "working" | "retry" | "nodata";
+  error: boolean;
+  pendingPermissions: string[];
+  pendingQuestions: string[];
+  lastActivity: number;
+  updatedAt: number;
+  unknown?: boolean;
+  unread: number | null;
+  unread_state: "counted" | "absent" | "unavailable";
+  last_event_id: number | null;
+  origin: string | null;
+  automated: boolean;
+  matched_ids?: string[];
+}
 
 /**
  * Picker ids for goose sessions are `goose:<goose-id>`: the namespace oc-tags
@@ -153,13 +171,11 @@ export function honkStatePath(env: Record<string, string | undefined>): string |
 }
 
 /**
- * Find honk. Not installed and not set up is ABSENCE, and silent: only
- * cloudbox installs honk, and a warning on every picker open on every other
- * host would train the eye to ignore warnings. But a host where honk IS set up
- * (its secret exists, or HONK_URL/HONK_SECRET is set) and the binary is not on
- * PATH is breakage -- the stripped-PATH class this repo has been bitten by
- * (canonical-path.sh) -- so that warns. So does a configured path that does
- * not work.
+ * Find honk. Not installed and not set up is ABSENCE, and silent: a host where
+ * honk is not configured does not spam warnings on picker open. But a host
+ * where honk IS set up (its secret exists, or HONK_URL/HONK_SECRET is set) and
+ * the binary is not on PATH is breakage, so that warns. So does a configured
+ * path that does not work.
  */
 export function resolveHonkBin(
   env: Record<string, string | undefined>,
@@ -182,12 +198,7 @@ export function resolveHonkBin(
 
 export type HonkListResult = { kind: "ok"; sessions: HonkSession[] } | { kind: "error"; message: string };
 
-/**
- * Run `<bin> list --json` with a hard timeout. Never rejects.
- *
- * Async so main() can start it BEFORE the opencode DB work and await it at the
- * merge: the two overlap instead of adding up.
- */
+/** Run `<bin> list --json` with a hard timeout. Never rejects. */
 export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): Promise<HonkListResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -210,8 +221,6 @@ export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): P
     child.stdout?.on("data", (d: string) => (out += d));
     child.stderr?.on("data", (d: string) => (err += d));
     const timer = setTimeout(() => {
-      // Answer NOW rather than on 'close': a grandchild holding the pipes open
-      // would otherwise keep us (and the process exit) waiting for it.
       try {
         child.kill("SIGKILL");
       } catch {}
@@ -227,8 +236,6 @@ export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): P
     child.on("close", (code: number | null, signal: string | null) => {
       clearTimeout(timer);
       if (code !== 0) {
-        // First line only: the picker renders each stderr line as its own
-        // warning, and clap's usage block would arrive as four.
         const first = err.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
         const how = signal ? `killed by ${signal}` : `exited ${code}`;
         settle({ kind: "error", message: `honk list ${how}${first ? `: ${first}` : ""}` });
@@ -244,11 +251,72 @@ export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): P
 }
 
 /**
+ * Read per-session unread counts from pigeon-daemon.db (`session_events` /
+ * `session_reads`). Returns null if the DB is missing or unreadable (caller
+ * marks every row `unread_state: "unavailable"`).
+ */
+export function buildUnreadMap(
+  routingDbPath: string,
+  onWarn?: (msg: string) => void,
+): UnreadMap | null {
+  if (!routingDbPath || !existsSync(routingDbPath)) {
+    onWarn?.(
+      `routing DB not found at ${routingDbPath || "(unset)"} -- ` +
+        `unread counts unavailable, badges will show unknown`,
+    );
+    return null;
+  }
+
+  let db: Database | undefined;
+  try {
+    db = new Database(routingDbPath, { readonly: true });
+    const query = `
+      SELECT e.session_id,
+             COUNT(*) FILTER (WHERE e.id > COALESCE(r.last_read_id, 0)
+                                AND e.kind <> 'mirror') AS unread,
+             MAX(e.id)      AS last_event_id,
+             MAX(e.sent_at) AS last_event_at
+      FROM session_events e
+      LEFT JOIN session_reads r USING (session_id)
+      GROUP BY e.session_id;
+    `;
+    const rows = db
+      .query<{
+        session_id: string;
+        unread: number;
+        last_event_id: number | null;
+        last_event_at: number | null;
+      }, []>(query)
+      .all();
+    db.close();
+
+    const unreadMap: UnreadMap = new Map();
+    for (const r of rows) {
+      if (r.session_id) {
+        unreadMap.set(r.session_id, {
+          unread: Number(r.unread),
+          last_event_id: r.last_event_id !== null ? Number(r.last_event_id) : null,
+          last_event_at: r.last_event_at !== null ? Number(r.last_event_at) : null,
+        });
+      }
+    }
+    return unreadMap;
+  } catch (err) {
+    try {
+      db?.close();
+    } catch {}
+    onWarn?.(
+      `failed to read unread counts from ${routingDbPath} (${String(err)}) -- ` +
+        `unread counts unavailable, badges will show unknown`,
+    );
+    return null;
+  }
+}
+
+/**
  * goose id -> pigeon session id (`gse_...`). pigeon stores the goose id in
  * `sessions.backend_session_id`; if a session was registered more than once,
- * the newest registration wins. Null when the DB, table or column is missing:
- * unread then reads `absent` (or `unavailable`, decided by buildUnreadMap).
- * Silent, because the opencode rows' path already reports a bad routing DB.
+ * the newest registration wins. Null when the DB, table or column is missing.
  */
 export function buildGoosePigeonMap(routingDbPath: string): Map<string, string> | null {
   if (!routingDbPath || !existsSync(routingDbPath)) return null;
@@ -289,26 +357,6 @@ function recency(s: HonkSession): number {
   return s.lastMessageAt ? ms(s.lastMessageAt) : ms(s.updatedAt);
 }
 
-/**
- * The oldest moment the opencode browse window still covers, or null when the
- * window is not full (every opencode root fit, so it has no edge).
- *
- * Goose rows older than this are left out of browse mode. Without it the two
- * harnesses would have different horizons: measured, the 200th opencode root
- * was 3.9 days old while 100 of 103 listable goose sessions were older than
- * that -- weeks-old probe sessions would fill the bottom of the list and imply
- * coverage opencode rows at the same age do not have.
- */
-export function windowFloor(baseRows: SessionRow[], limit: number): number | null {
-  const treeMax = new Map<string, number>();
-  for (const r of baseRows) {
-    const prev = treeMax.get(r.root_id);
-    if (prev === undefined || r.time_updated > prev) treeMax.set(r.root_id, r.time_updated);
-  }
-  if (treeMax.size < limit || treeMax.size === 0) return null;
-  return Math.min(...treeMax.values());
-}
-
 export interface GooseRowsOptions {
   /** Browse mode: the size of each window -- human sessions, and recipe runs separately. */
   limit: number;
@@ -317,7 +365,7 @@ export interface GooseRowsOptions {
   /** pigeon unread map keyed by pigeon session id; null = routing DB unreadable. */
   unread: Map<string, Pick<UnreadEntry, "unread" | "last_event_id">> | null;
   pigeonIds: Map<string, string> | null;
-  /** Browse mode: drop sessions older than this (see windowFloor). null = no floor. */
+  /** Optional browse-mode recency floor (ms). null = no floor. */
   floorMs?: number | null;
 }
 
@@ -325,13 +373,12 @@ export interface GooseRowsOptions {
  * Turn honk's list into picker rows.
  *
  * Browse mode keeps the `limit` most recent NON-recipe sessions, then, in a
- * separate window of the same size and floor, the most recent recipe runs.
- * Recipe runs (lanes, stall-watch coordinators, some test runs) are 70% of
- * goose sessions and arrive every few minutes, so counting them against the
- * human window would push every human chat out of it. Recipe rows are marked
- * `automated` in both modes: the ordinary picker hides them, ,fs id search
- * finds them, and `--ids` (the stall-watch picker) returns exactly the ids
- * asked for.
+ * separate window of the same size, the most recent recipe runs.
+ * Recipe runs (lanes, stall-watch coordinators, some test runs) arrive every
+ * few minutes, so counting them against the human window would push human chats
+ * out of it. Recipe rows are marked `automated` in both modes: the ordinary
+ * picker hides them, ,fs id search finds them, and `--ids` (the stall-watch
+ * picker) returns exactly the ids asked for.
  */
 export function gooseRows(sessions: HonkSession[], opts: GooseRowsOptions): GooseRow[] {
   let picked: HonkSession[];
@@ -349,17 +396,9 @@ export function gooseRows(sessions: HonkSession[], opts: GooseRowsOptions): Goos
         .slice(0, Math.max(0, opts.limit))
         .map((x) => x.s);
     const human = live.filter((s) => !s.hasRecipe);
-    // A session mid-turn, parked on a prompt, or whose last turn failed is
-    // never windowed out -- the goose counterpart of opencode's overlay-truth
-    // union. A failure older than the window's floor is not news, though: that
-    // session is windowed like any idle one.
     const failedRecently = (s: HonkSession) =>
       errored(s) && (floor === null || (s.lastError?.at ?? recency(s) / 1000) * 1000 >= floor);
     const needsYou = (s: HonkSession) => s.running || (s.pendingRequests ?? 0) > 0 || failedRecently(s);
-    // Recipe runs get a window of their own, so they never push a human chat
-    // out of the human one. They are marked automated, so the ordinary picker
-    // hides them; ,fs id search (everything fetched, hide_automated lifted)
-    // is what reaches them.
     picked = [
       ...human.filter(needsYou),
       ...window(human.filter((s) => !needsYou(s))),
@@ -394,15 +433,8 @@ export function gooseRows(sessions: HonkSession[], opts: GooseRowsOptions): Goos
       title: s.title,
       directory: s.cwd,
       time_updated: t,
-      // honkd's view. A session driven outside honkd (the goose CLI) reads idle
-      // even mid-turn; those are recipe runs, hidden from the browse list.
       activity: s.running ? "working" : "idle",
-      // The picker ranks error above working, and honkd clears the error when
-      // a run starts, so a running session is never shown as errored.
       error: errored(s),
-      // A permission prompt parked in honkd makes the row `blocked`: pinned to
-      // the attention group and piercing the facet, like an opencode one. honkd
-      // counts them without ids, hence the placeholder entries.
       pendingPermissions: Array.from({ length: pending }, () => "honk"),
       pendingQuestions: [],
       lastActivity: t,
@@ -410,9 +442,6 @@ export function gooseRows(sessions: HonkSession[], opts: GooseRowsOptions): Goos
       unread,
       unread_state,
       last_event_id,
-      // honk has no scroll-to-message, and the picker would otherwise POST a
-      // scroll for an opencode message id to the opencode front door.
-      anchor_msg_id: null,
       origin: s.hasRecipe ? RECIPE_ORIGIN : null,
       automated: s.hasRecipe,
       pigeon_session_id: pigeonId,
@@ -432,10 +461,7 @@ export interface StartGooseFetchOptions {
   timeoutMs?: number;
 }
 
-/** Step 1, started before the opencode DB work: find honk and run it. */
 export async function startGooseFetch(opts: StartGooseFetchOptions): Promise<GooseFetch> {
-  // An --ids request that names no goose session must not depend on honkd at
-  // all: the stall-watch picker asks for opencode ids on every open.
   if (opts.ids !== null && !opts.ids.some(isGooseId)) return { kind: "skip" };
   const bin = resolveHonkBin(opts.env, opts.which);
   if (bin.kind === "absent") return { kind: "skip" };
@@ -451,14 +477,13 @@ export interface FinishGooseRowsOptions {
   onWarn: (msg: string) => void;
 }
 
-/** Step 2, at the merge: warn or map, and annotate unread. Never throws. */
 export function finishGooseRows(fetched: GooseFetch, opts: FinishGooseRowsOptions): GooseRow[] {
   if (fetched.kind === "skip") return [];
   if (fetched.kind === "error") {
     opts.onWarn(`goose sessions unavailable: ${fetched.message} -- they are missing from this list`);
     return [];
   }
-  const unread = buildUnreadMap(opts.routingDbPath, []);
+  const unread = buildUnreadMap(opts.routingDbPath, opts.onWarn);
   const pigeonIds = unread === null ? null : buildGoosePigeonMap(opts.routingDbPath);
   return gooseRows(fetched.sessions, {
     limit: opts.limit,
@@ -469,7 +494,6 @@ export function finishGooseRows(fetched: GooseFetch, opts: FinishGooseRowsOption
   });
 }
 
-/** Both steps in one call (tests, and any caller with nothing to overlap). */
 export async function loadGooseRows(
   opts: StartGooseFetchOptions & FinishGooseRowsOptions,
 ): Promise<GooseRow[]> {

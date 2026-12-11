@@ -155,28 +155,16 @@ function M.switch_pane(desc, client)
   return ok
 end
 
---- Attach fresh to an opencode session via the oc-auto-attach binary.
+--- Attach fresh to a goose session via the oc-auto-attach binary.
 ---
 --- Shells out to the oc-auto-attach binary (Contract 10) rather than calling Lua M.open(),
---- because the binary owns health probing, pre-placement, door URLs, and settle logic.
+--- because the binary owns pre-placement, tmux routing, and settle logic.
 ---
 --- The keymap guard checks `oc-session-list` only, so `oc-auto-attach` may be absent.
 --- Missing binary is handled with a warning notification without throwing.
 ---
---- A scroll target, when given, travels in the child's ENVIRONMENT rather than
---- over the wire (workstation-swws). The cold path cannot use the SSE request the
---- warm paths use: this call is what CREATES the TUI, so on the real failure the
---- LAST of four retries was published 4.1s before the new process subscribed (the
---- first, ~6s), and SSE does not replay. An inherited environment variable waits as long as startup
---- takes, and oc-auto-attach forwards it down to the TUI.
----
---- Deliberately an env var and NOT a CLI flag. oc-auto-attach's option loop breaks
---- on an unknown flag and its argument-count check then exits 1, so a new picker
---- against an older oc-auto-attach would fail to attach AT ALL. An unknown env var
---- is ignored, so the worst version-skew outcome is "attached, did not jump".
----
 --- @param desc table { sid: string }
---- @param opts table|nil { scroll_to_message_id?: string, system?: fun(cmd, opts) }
+--- @param opts table|nil { system?: fun(cmd, opts, on_exit) }
 --- @return boolean
 function M.attach(desc, opts)
   if type(desc) ~= "table" or not desc.sid or desc.sid == "" then
@@ -184,48 +172,27 @@ function M.attach(desc, opts)
   end
   opts = (type(opts) == "table") and opts or {}
 
-  -- Session-qualified, because an environment variable is inherited by every
-  -- descendant: a bare message id would be claimed by whichever session read it
-  -- first, turning "no jump" into "jump in the wrong transcript".
-  local env = nil
-  local target = opts.scroll_to_message_id
-  if type(target) == "string" and target:match("^msg_[A-Za-z0-9]+$") then
-    env = { OPENCODE_SCROLL_TO = desc.sid .. ":" .. target }
-  end
-
-  -- A GOOSE open (honk-9qf.15.11) reports its failure. It has failure modes the
-  -- opencode path rarely meets -- honkd down, a project nvim still running
-  -- pre-goose Lua until its next restart -- and without this Enter would do
-  -- nothing visible. The opencode spawn stays fire-and-forget, as it was.
-  local is_goose = desc.sid:sub(1, 6) == "goose:"
-  local on_exit = nil
-  if is_goose then
-    -- Fail fast (honk-9qf.30). oc-auto-attach waits up to 10s for goose to list
-    -- a session a launcher has only just created; the picker only shows
-    -- sessions `honk list` already returned, so for it a miss is real and the
-    -- wait would only delay the warning below.
-    env = env or {}
-    env.OC_AA_GOOSE_GRACE_SECS = "0"
-  end
-  local spawn_opts = { stdin = false, env = env }
-  if is_goose then
-    spawn_opts.text = true
-    on_exit = function(out)
-      if type(out) ~= "table" or out.code == 0 then
-        return
-      end
-      local last = nil
-      for line in tostring(out.stderr or ""):gmatch("[^\r\n]+") do
-        last = line
-      end
-      local reason = last and last:gsub("^%[oc%-auto%-attach%]%s*", "") or "no output"
-      vim.schedule(function()
-        vim.notify(
-          string.format("could not open %s in honk (oc-auto-attach exit %s): %s", desc.sid, tostring(out.code), reason),
-          vim.log.levels.WARN
-        )
-      end)
+  -- Fail fast (honk-9qf.30). oc-auto-attach waits up to 10s for goose to list
+  -- a session a launcher has only just created; the picker only shows sessions
+  -- `honk list` already returned, so for it a miss is real and the wait would
+  -- only delay the warning below.
+  local env = { OC_AA_GOOSE_GRACE_SECS = "0" }
+  local spawn_opts = { stdin = false, env = env, text = true }
+  local on_exit = function(out)
+    if type(out) ~= "table" or out.code == 0 then
+      return
     end
+    local last = nil
+    for line in tostring(out.stderr or ""):gmatch("[^\r\n]+") do
+      last = line
+    end
+    local reason = last and last:gsub("^%[oc%-auto%-attach%]%s*", "") or "no output"
+    vim.schedule(function()
+      vim.notify(
+        string.format("could not open %s in honk (oc-auto-attach exit %s): %s", desc.sid, tostring(out.code), reason),
+        vim.log.levels.WARN
+      )
+    end)
   end
 
   local ok, err_or_handle = pcall(function()
@@ -425,16 +392,14 @@ function M.offer_revive(desc, result)
       )
       return
     end
-    if revive.is_goose_sid(sid) then
-      local msg = string.format(
-        "revived %s: worktree recreated at %s on %s @ %s. Tell the agent uncommitted work is gone.",
-        sid,
-        offer.path,
-        offer.branch,
-        offer.tip_short
-      )
-      vim.notify(msg, vim.log.levels.INFO)
-    end
+    local msg = string.format(
+      "revived %s: worktree recreated at %s on %s @ %s. Tell the agent uncommitted work is gone.",
+      sid,
+      offer.path,
+      offer.branch,
+      offer.tip_short
+    )
+    vim.notify(msg, vim.log.levels.INFO)
     M.attach({ sid = sid })
   end)
   if not started then
@@ -491,15 +456,7 @@ function M.refuse_dir_missing(desc)
         end
         local offers = revive.offers(plan, sid, desc.directory)
         if not offers then
-          if revive.blocked(plan, sid, desc.directory) then
-            local msg = string.format(
-              "revive blocked: a revive worktree for this branch already exists; run `oc-revive %s` for details",
-              sid
-            )
-            vim.schedule(function()
-              pcall(vim.notify, msg, vim.log.levels.WARN)
-            end)
-          elseif revive.sibling_refused(plan, sid, desc.directory) then
+          if revive.sibling_refused(plan, sid, desc.directory) then
             local msg = string.format(
               "revive refused: an opencode session also lives in this directory; run `oc-revive %s` for the options",
               sid
@@ -608,55 +565,6 @@ function M.clear_unread(payload, opts)
 
   table.insert(argv, "--data")
   table.insert(argv, body)
-
-  local ok, _ = pcall(function()
-    local sys = opts.system or vim.system
-    return sys(argv, { stdin = false })
-  end)
-
-  return ok
-end
-
----
---- @param payload table|nil { sid: string, message_id: string, force?: boolean }
---- @param opts table|nil Options:
----   frontdoor_url?: string
----   system?: fun(cmd: table, opts: table): table
---- @return boolean True if request was spawned, false otherwise
-function M.scroll_to_message(payload, opts)
-  if type(payload) ~= "table"
-    or type(payload.sid) ~= "string"
-    or payload.sid == ""
-    or type(payload.message_id) ~= "string"
-    or payload.message_id == ""
-  then
-    return false
-  end
-
-  opts = (type(opts) == "table") and opts or {}
-
-  local frontdoor_base = opts.frontdoor_url or vim.env.OPENCODE_FRONTDOOR_URL or "http://127.0.0.1:4700"
-  frontdoor_base = frontdoor_base:gsub("/+$", "")
-  local url = string.format("%s/session/%s/scroll-to-message", frontdoor_base, url_encode(payload.sid))
-  local body = vim.json.encode({
-    messageID = payload.message_id,
-    force = payload.force == true,
-  })
-
-  local argv = {
-    "curl",
-    "-s",
-    -- Bound the request. Fire-and-forget; bound prevents leaking handles.
-    "--max-time",
-    "5",
-    "-X",
-    "POST",
-    url,
-    "-H",
-    "content-type: application/json",
-    "--data",
-    body,
-  }
 
   local ok, _ = pcall(function()
     local sys = opts.system or vim.system

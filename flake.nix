@@ -3396,8 +3396,8 @@
                "$(grep -c '^PASS  ' "$TMPDIR/out.txt")." >&2
           exit 1
         }
-        grep -q '^PASS  session_switcher\.cli unit tests (41 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: session_switcher.cli did not report expected 41 assertions." >&2
+        grep -q '^PASS  session_switcher\.cli unit tests (39 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: session_switcher.cli did not report expected 39 assertions." >&2
           exit 1
         }
         grep -q '^PASS  session_switcher\.discovery + \.rpc unit tests (69 assertions via nvim -l)' "$TMPDIR/out.txt" || {
@@ -3408,8 +3408,8 @@
           echo "GATE FAILURE: session_switcher.model did not report expected 117 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  session_switcher\.spec unit tests (1031 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: session_switcher.spec did not report expected 1031 assertions." >&2
+        grep -q '^PASS  session_switcher\.spec unit tests (793 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: session_switcher.spec did not report expected 793 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.model unit tests (183 assertions via nvim -l)' "$TMPDIR/out.txt" || {
@@ -3420,12 +3420,16 @@
           echo "GATE FAILURE: stallwatch_picker.spec did not report expected 165 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  stallwatch_picker\.source unit tests (110 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: stallwatch_picker.source did not report expected 110 assertions." >&2
+        grep -q '^PASS  stallwatch_picker\.source unit tests (109 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: stallwatch_picker.source did not report expected 109 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.init unit tests (147 assertions via nvim -l)' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: stallwatch_picker.init did not report expected 147 assertions." >&2
+          exit 1
+        }
+        grep -q '^PASS  tabby unit tests (22 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: tabby did not report expected 22 assertions." >&2
           exit 1
         }
         touch $out
@@ -4042,100 +4046,35 @@
       # The bun half (test/*.spec.ts). Needs no node_modules: that suite's
       # import graph is closed over relative + node: + bun: specifiers only.
       #
-      # The glob is EXPLICIT rather than a bare `bun test` because bun's default
-      # matcher also picks up the *.test.ts files, which import vitest and fail
-      # under it (measured: 43 failures, 4 errors). Globbing is also what makes
-      # a newly added *.spec.ts run automatically -- execution is enumeration.
-      plugin-bun = devboxPkgs.runCommand "plugin-bun-tests" {
+      # Standalone bun unit tests for pkgs/oc-session-list (extracted out of
+      # assets/opencode/plugins/ in workstation-i0hi.12).
+      oc-session-list-unit = devboxPkgs.runCommand "oc-session-list-unit-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.bun devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.coreutils ];
       } ''
         cp -r --no-preserve=mode,ownership ${self} ./repo
-        cd ./repo/assets/opencode/plugins
-
-        # Seed a REAL-looking overlay dir. test/oc-session-list.spec.ts has a
-        # tripwire asserting the live overlay directory is not touched by the
-        # suite; with an empty HOME it compares [] to [] and passes having
-        # tested nothing.
-        #
-        # The sentinel must be GC-ELIGIBLE or the seeding is decoration. An
-        # arbitrary blob (say {"sentinel":true}) is skipped by runOrphanGc at
-        # oc-session-list-state.ts:205 for want of numeric pid/heartbeat, so it
-        # survives even a GC aimed straight at this directory -- i.e. it stays
-        # green through the exact disaster the tripwire exists to catch
-        # (measured). A dead pid plus an epoch heartbeat makes it collectable,
-        # so a mispointed GC deletes it and both this check and the tripwire go
-        # red.
+        cd ./repo
         export HOME="$TMPDIR/home"
-        mkdir -p "$HOME/.local/share/opencode/session-state.d"
-        echo '{"version":1,"serveId":"sentinel","pid":999999,"heartbeat":0,"directory":"/sentinel","sessions":{}}' \
-          > "$HOME/.local/share/opencode/session-state.d/sentinel.json"
+        mkdir -p "$HOME"
 
-        n=0
-        for f in test/*.spec.ts; do
-          echo "== bun test $f =="
-          bun test "$f" 2>&1 | tee "$TMPDIR/bun-out.txt"
-          grep -qE '^ *[1-9][0-9]* pass' "$TMPDIR/bun-out.txt" \
-            || { echo "GATE FAILURE: $f reported no passing tests." >&2; exit 1; }
-          grep -qE '^ *0 fail' "$TMPDIR/bun-out.txt" \
-            || { echo "GATE FAILURE: $f reported failures." >&2; exit 1; }
+        echo "== bun test pkgs/oc-session-list/test/oc-session-list-goose.spec.ts =="
+        bun test pkgs/oc-session-list/test/oc-session-list-goose.spec.ts 2>&1 | tee "$TMPDIR/bun-out.txt"
+        grep -qE '^ *[1-9][0-9]* pass' "$TMPDIR/bun-out.txt" \
+          || { echo "GATE FAILURE: oc-session-list-goose.spec.ts reported no passing tests." >&2; exit 1; }
+        grep -qE '^ *0 fail' "$TMPDIR/bun-out.txt" \
+          || { echo "GATE FAILURE: oc-session-list-goose.spec.ts reported failures." >&2; exit 1; }
 
-          # Assertion count is pinned: a suite whose assertions are deleted or
-          # early-returned would still pass the pass/fail/skip gate above.
-          expects=$(sed -nE 's/^ *([0-9]+) expect\(\) calls.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
-          expects=''${expects:-0}
-          case "$f" in
-            test/oc-session-list.spec.ts)
-              expected_expects=386
-              expected_skips=1
-              ;;
-            test/oc-session-list-goose.spec.ts)
-              expected_expects=77
-              expected_skips=0
-              ;;
-            *)
-              echo "GATE FAILURE: unrecognised spec file $f has no pinned expect() count in flake.nix." >&2
-              echo "Register it in the case block with its measured expect() call count." >&2
-              exit 1
-              ;;
-          esac
-          if [ "$expects" -ne "$expected_expects" ]; then
-            echo "GATE FAILURE: $f reported $expects expect() call(s); exactly $expected_expects is expected." >&2
-            echo "If you added or removed assertions, update this pin with the measured count." >&2
-            exit 1
-          fi
-
-          # Skips are counted, not ignored -- same reasoning as the vitest gate.
-          # The count is pinned PER FILE in the case block above. oc-session-list.spec.ts
-          # expects EXACTLY ONE, a known, reviewed degradation: the
-          # "against the REAL routing DB" case, which
-          # needs a live pigeon daemon DB under $HOME and can never run in a
-          # sandbox. It is marked `it.skipIf` rather than early-returning so it
-          # lands in this count instead of masquerading as a pass.
-          #
-          # Deterministic here because HOME is the sandbox's, so the real DBs are
-          # always absent. A SECOND skip appearing means someone silenced a test
-          # that could have run; make that a decision, not a default.
-          skips=$(sed -nE 's/^ *([0-9]+) skip.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
-          skips=''${skips:-0}
-          if [ "$skips" -ne "$expected_skips" ]; then
-            echo "GATE FAILURE: $f reported $skips skipped test(s); exactly $expected_skips is expected" >&2
-            echo "(oc-session-list.spec.ts: the REAL-routing-DB case). A new skip is a coverage loss that must be" >&2
-            echo "reviewed -- justify it here or un-skip the test." >&2
-            exit 1
-          fi
-          n=$((n + 1))
-        done
-
-        if [ "$n" -eq 0 ]; then
-          echo "GATE FAILURE: no test/*.spec.ts matched, so this check ran nothing." >&2
+        expects=$(sed -nE 's/^ *([0-9]+) expect\(\) calls.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
+        expects=''${expects:-0}
+        if [ "$expects" -ne 86 ]; then
+          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $expects expect() call(s); exactly 86 is expected." >&2
           exit 1
         fi
-
-        # The tripwire above is only meaningful while its subject exists.
-        [ -f "$HOME/.local/share/opencode/session-state.d/sentinel.json" ] \
-          || { echo "GATE FAILURE: the suite deleted the sentinel overlay file." >&2; exit 1; }
-
-        echo "bun: $n spec file(s) executed"
+        skips=$(sed -nE 's/^ *([0-9]+) skip.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
+        skips=''${skips:-0}
+        if [ "$skips" -ne 0 ]; then
+          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $skips skipped test(s); 0 expected." >&2
+          exit 1
+        fi
         touch $out
       '';
 
@@ -4278,19 +4217,16 @@
         cd ${self}
         bash pkgs/oc-session-list/test.sh 2>&1 | tee "$TMPDIR/out.txt"
 
-        # Assert the assertions RAN. The env var above skips stages 1-2 by
-        # design, and a future edit that widened that skip would otherwise leave
-        # this check green over nothing -- the store-prefix lesson.
-        grep -q '^PASS: --with-state distinguishes nodata' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: the nodata-vs-idle assertion did not run." >&2
+        grep -q '^PASS: --with-state --fold lists goose sessions with unread, recipe, and dir_missing' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: the --with-state --fold stage did not run." >&2
           exit 1
         }
-        grep -q '^PASS: --ids resolves child->root' "$TMPDIR/out.txt" || {
+        grep -q '^PASS: --ids resolves explicit goose:<id> rows and drops non-goose ids' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: the --ids stage did not run." >&2
           exit 1
         }
-        grep -q '^PASS: --with-state merges goose sessions from honk' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: the goose stage did not run." >&2
+        grep -q '^PASS: failing honk degrades cleanly with stderr warning' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: the failing-honk stage did not run." >&2
           exit 1
         }
         grep -q '^ALL PASS (oc-session-list)' "$TMPDIR/out.txt" || {

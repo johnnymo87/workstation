@@ -736,8 +736,8 @@ do
   check(sc2(WGSE, gw_e) == 0, "Screen 2: the worker's gse_ id finds it")
   check(sc2(WGSE, a1_e) == ss_spec.ID_FILTERED, "Screen 2: ...and filters other workers")
   check(sc2("20990101_9", gw_e) == 0, "Screen 2: the worker's bare goose id finds it")
-  check(sc2("ses_fixture_a1", a1_e) == 0, "Screen 2: an opencode worker's ses_ id finds it")
-  check(sc2("ses_fixture_a1", gw_e) == ss_spec.ID_FILTERED, "Screen 2: ...and not the goose worker")
+  check(sc2("goose:20990101_9", gw_e) == 0, "Screen 2: the worker's goose: id finds it")
+  check(sc2("goose:20990101_9", a1_e) == ss_spec.ID_FILTERED, "Screen 2: ...and filters other workers")
   check(sc2("A1", a1_e) == 0.77, "Screen 2: a title prompt still goes to the base sorter")
 end
 
