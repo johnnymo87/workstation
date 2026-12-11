@@ -39,6 +39,10 @@
     url = "git@github.com:johnnymo87/reading-archive.git";
     platforms = [ "devbox" ];
   };
+  call-copilot = {
+    url = "git@github.com:johnnymo87/call-copilot.git";
+    platforms = [ "devbox" ];
+  };
   citadels = {
     url = "https://github.com/livia0804/citadels.git";
     platforms = [ "devbox" ];
