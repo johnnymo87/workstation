@@ -1,0 +1,195 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow/types"
+
+	"github.com/johnnymo87/workstation/pkgs/whatsapp-mcp/internal/allowlist"
+)
+
+func TestStoreRefusesNonAllowlistedMessage(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	other := types.NewJID("15559998888", types.DefaultUserServer)
+	group := types.NewJID("120363000000", types.GroupServer)
+
+	al, err := allowlist.New(allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+
+	// Non-allowlisted DM MUST be refused and never written.
+	err = st.InsertMessage(ctx, Message{
+		ID:        "other-1",
+		ChatJID:   other,
+		Timestamp: now,
+		FromMe:    false,
+		Origin:    OriginContact,
+		Body:      "secret from stranger",
+	}, nil)
+	if !errors.Is(err, allowlist.ErrNotAllowlisted) {
+		t.Fatalf("expected ErrNotAllowlisted for other DM, got %v", err)
+	}
+
+	// Group chat MUST be refused and never written.
+	err = st.InsertMessage(ctx, Message{
+		ID:        "group-1",
+		ChatJID:   group,
+		Timestamp: now,
+		FromMe:    false,
+		Origin:    OriginContact,
+		Body:      "group chatter",
+	}, nil)
+	if !errors.Is(err, allowlist.ErrNotAllowlisted) {
+		t.Fatalf("expected ErrNotAllowlisted for group, got %v", err)
+	}
+
+	cnt, err := st.Count(ctx)
+	if err != nil || cnt != 0 {
+		t.Fatalf("expected 0 stored messages, got %d (err=%v)", cnt, err)
+	}
+
+	// Allowlisted message succeeds and is returned.
+	err = st.InsertMessage(ctx, Message{
+		ID:        "ok-1",
+		ChatJID:   allowed,
+		Timestamp: now,
+		FromMe:    false,
+		Origin:    OriginContact,
+		Body:      "hello",
+	}, nil)
+	if err != nil {
+		t.Fatalf("expected allowlisted insert to succeed: %v", err)
+	}
+
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].ID != "ok-1" || msgs[0].Body != "hello" {
+		t.Fatalf("unexpected messages: %+v", msgs)
+	}
+}
+
+func TestRateLimitingCountsOnlyAgentSends(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	al, _ := allowlist.New(allowed)
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	base := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+
+	// 10 phone messages from the user should NOT consume agent rate limit.
+	for i := 0; i < 10; i++ {
+		if err := st.InsertMessage(ctx, Message{
+			ID:        "phone-" + string(rune('a'+i)),
+			ChatJID:   allowed,
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			FromMe:    true,
+			Origin:    OriginPhone,
+			Body:      "from phone",
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 5 agent sends in 10 minutes succeed.
+	for i := 0; i < 5; i++ {
+		tid := "tmp-" + string(rune('a'+i))
+		if err := st.ReserveAgentSend(ctx, tid, allowed, "agent msg", base.Add(time.Duration(i)*time.Second), 5, 20, nil); err != nil {
+			t.Fatalf("agent send %d failed: %v", i, err)
+		}
+		if err := st.FinalizeAgentSend(ctx, tid, "real-"+string(rune('a'+i)), base.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 6th within 10 minutes MUST fail with RateLimitError.
+	err = st.ReserveAgentSend(ctx, "tmp-6", allowed, "too fast", base.Add(2*time.Minute), 5, 20, nil)
+	var rlErr *RateLimitError
+	if !errors.As(err, &rlErr) || rlErr.Window != "10m" {
+		t.Fatalf("expected 10m RateLimitError, got %v", err)
+	}
+
+	// Sending to a non-allowlisted target MUST fail with ErrNotAllowlisted.
+	other := types.NewJID("15559998888", types.DefaultUserServer)
+	err = st.ReserveAgentSend(ctx, "tmp-bad", other, "nope", base.Add(30*time.Minute), 5, 20, nil)
+	if !errors.Is(err, allowlist.ErrNotAllowlisted) {
+		t.Fatalf("expected ErrNotAllowlisted, got %v", err)
+	}
+
+	// 15 more sends spread across hours hit the 24h cap of 20.
+	for i := 0; i < 15; i++ {
+		ts := base.Add(time.Duration(i+1) * 15 * time.Minute)
+		tid := "tmp2-" + string(rune('a'+i))
+		if err := st.ReserveAgentSend(ctx, tid, allowed, "agent msg", ts, 5, 20, nil); err != nil {
+			t.Fatalf("daily send %d failed: %v", i, err)
+		}
+		if err := st.FinalizeAgentSend(ctx, tid, "real2-"+string(rune('a'+i)), ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 21st in 24h MUST fail with 24h RateLimitError.
+	err = st.ReserveAgentSend(ctx, "tmp-21", allowed, "daily cap", base.Add(5*time.Hour), 5, 20, nil)
+	if !errors.As(err, &rlErr) || rlErr.Window != "24h" {
+		t.Fatalf("expected 24h RateLimitError, got %v", err)
+	}
+}
+
+func TestValidateMarkReadAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	al, _ := allowlist.New(allowed)
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+	past := now.Add(-time.Minute)
+
+	_ = st.InsertMessage(ctx, Message{ID: "in-1", ChatJID: allowed, Timestamp: now, FromMe: false, Origin: OriginContact, Body: "hi"}, nil)
+	_ = st.InsertMessage(ctx, Message{ID: "out-1", ChatJID: allowed, Timestamp: now, FromMe: true, Origin: OriginAgent, Body: "yo"}, nil)
+	_ = st.InsertMessage(ctx, Message{ID: "exp-1", ChatJID: allowed, Timestamp: now, FromMe: false, Origin: OriginContact, Body: "vanish", ExpiresAt: &past}, nil)
+
+	// MarkRead rejects unknown IDs and from_me IDs.
+	if _, err := st.ValidateMarkRead(ctx, []string{"unknown"}); !errors.Is(err, ErrMessageNotFound) {
+		t.Fatalf("expected ErrMessageNotFound for unknown, got %v", err)
+	}
+	if _, err := st.ValidateMarkRead(ctx, []string{"out-1"}); !errors.Is(err, ErrMessageNotFound) {
+		t.Fatalf("expected ErrMessageNotFound for from_me, got %v", err)
+	}
+	jids, err := st.ValidateMarkRead(ctx, []string{"in-1"})
+	if err != nil || jids["in-1"] != allowed {
+		t.Fatalf("expected valid mark_read for in-1, got %v err=%v", jids, err)
+	}
+
+	// ReadMessages purges expired ephemeral messages.
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.ID == "exp-1" {
+			t.Fatalf("expired message exp-1 should have been purged")
+		}
+	}
+}
