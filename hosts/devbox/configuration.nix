@@ -1618,6 +1618,7 @@ Check:
     shell = pkgs.bashInteractive;
     linger = true;  # Allow user services to run without active login
     openssh.authorizedKeys.keys = [
+      (import ../ssh-keys.nix).jonathanMldsa
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjoX7P9gYCGqSbqoIvy/seqAbtzbLAdhaGCYRRVbDR2 johnnymo87@gmail.com"
     ];
   };
