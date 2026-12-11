@@ -799,22 +799,12 @@ export function queryWithState(
     }
   });
 
-  // Per-row nodata catches a partial outage. These aggregates catch an outage
-  // even for a consumer that ignores the field entirely -- the 2026-08-01
-  // failure, where 886 rows of confident idle went unremarked for ~9 hours.
-  //
-  // The trigger is "no live writer", NOT "every row is nodata". An un-deploy
-  // removes the plugin, not the overlay files: the serves keep running, so orphan
-  // GC (which requires a dead pid) never collects them and their heartbeats
-  // merely age out. Sessions named in those stale files merge as `unknown`
-  // rather than nodata, so a nodataCount === baseRows.length trigger would have
-  // stayed SILENT through exactly the outage it was written for.
-  if (baseRows.length > 0 && !fleetIsReporting) {
-    options.onWarn?.(
-      `no live writer is reporting for any of the ${baseRows.length} session(s) -- ` +
-        `the writer fleet may be down; state below is not trustworthy`,
-    );
-  } else if (baseRows.length > 0) {
+  // Partial-outage warning only when a live writer IS reporting (e.g. break-glass
+  // serve running). The total-outage ("no live writer is reporting") tripwire was
+  // removed after the opencode serve pool was retired (workstation-i0hi.6): with
+  // no opencode writer expected, firing on !fleetIsReporting produced a permanent
+  // warning on every picker open.
+  if (baseRows.length > 0 && fleetIsReporting) {
     // Partial outage: name the serves that own sessions but emit nothing, so the
     // signal is attributable without flooding rows.
     const expected = new Set<string>();

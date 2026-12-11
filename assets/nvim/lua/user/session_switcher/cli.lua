@@ -55,7 +55,7 @@
 local M = {}
 
 M.CMD = "oc-session-list"
-M.DEFAULT_TIMEOUT_MS = 5000
+M.DEFAULT_TIMEOUT_MS = 10000
 
 --- Whether a session ID is valid for CLI querying.
 --- Reused by stallwatch_picker/source.lua to ensure we never invoke
@@ -127,7 +127,7 @@ end
 ---
 --- @param opts table|nil {
 ---   limit?: integer,        -- passed through as --limit (per ROOT TREE)
----   timeout_ms?: integer,   -- default 5000
+---   timeout_ms?: integer,   -- default 10000
 ---   cmd?: string,           -- override the binary name
 ---   system?: function,      -- injection seam for tests (defaults to vim.system)
 --- }
