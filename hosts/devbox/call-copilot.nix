@@ -76,6 +76,10 @@ let
       "CALL_COPILOT_DATA_DIR=${dataDir}"
       "PYTHONUNBUFFERED=1"
       "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+      # The per-call Slack alert mentions Jonathan (his devbox-workspace user
+      # id, not a secret) so it pushes (call-copilot-729.40; the security
+      # coordinator asked for the mention). Delete to post without a push.
+      "CALL_COPILOT_ALERT_SLACK_MENTION=U0CKTGLSULR"
     ];
   };
 

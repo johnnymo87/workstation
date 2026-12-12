@@ -218,9 +218,12 @@ in
         mode = "0400";
       };
       # Incoming-webhook URL for #alerts in the devbox Slack workspace
-      # (pigeon-4ogz.7/.15). Only the daemon start script reads it, as
-      # PIGEON_SLACK_ALARM_WEBHOOK_URL: the direct-fallback alarm for when the
-      # worker is unreachable. It can post to that one channel and nothing else.
+      # (pigeon-4ogz.7/.15). TWO readers: the pigeon daemon start script, as
+      # PIGEON_SLACK_ALARM_WEBHOOK_URL (the direct-fallback alarm for when the
+      # worker is unreachable), and the call-copilot unit, through the
+      # call-copilot.env template below (the per-call alert, call-copilot-729.40).
+      # Rotating it means restarting both (call-copilot between calls only).
+      # It can post to that one channel and nothing else.
       # A credential, so it is exported in the start script, never Environment=.
       pigeon_slack_alarm_webhook = {
         owner = "dev";
@@ -352,6 +355,9 @@ in
 
     # EnvironmentFile for the call-copilot unit (T13): root:root 0400, read by
     # PID 1 before the service starts. OPENAI/GEMINI reuse the existing keys.
+    # CALL_COPILOT_ALERT_WEBHOOK_URL reuses pigeon_slack_alarm_webhook (SHARED
+    # with pigeon-daemon; agreed with the security coordinator, 729.40): every
+    # Dial posts "call placed" to #alerts first, and refuses to dial if it can't.
     templates."call-copilot.env" = {
       mode = "0400";
       content = ''
@@ -363,6 +369,7 @@ in
         CALL_COPILOT_CALLER_ID=${config.sops.placeholder.call_copilot_caller_id}
         OPENAI_API_KEY=${config.sops.placeholder.openai_api_key}
         GEMINI_API_KEY=${config.sops.placeholder.gemini_api_key}
+        CALL_COPILOT_ALERT_WEBHOOK_URL=${config.sops.placeholder.pigeon_slack_alarm_webhook}
       '';
     };
 
