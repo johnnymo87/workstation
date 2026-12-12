@@ -177,7 +177,6 @@
       hm-deploy-canary-sh = p.callPackage ./pkgs/hm-deploy-canary-sh { };
       nvims = p.callPackage ./pkgs/nvims { };
       oc-auto-attach = p.callPackage ./pkgs/oc-auto-attach { };
-      oc-context = p.callPackage ./pkgs/oc-context { };
       agent-model-signature = p.callPackage ./pkgs/agent-model-signature { };
       oc-search = p.callPackage ./pkgs/oc-search { };
       oc-cost = p.callPackage ./pkgs/oc-cost { };
@@ -3195,13 +3194,6 @@
       # on itself, which a build sandbox cannot do. A side effect worth naming:
       # this is the first time oc-session-list is BUILT in CI rather than merely
       # evaluated.
-      # oc-context's suite: hermetic (stdlib unittest, temp sqlite fixtures, no
-      # network -- the model catalog is injected via --models-json/--no-server),
-      # so it runs as a plain check rather than needing a workflow step.
-      #
-      # A `checks.*` entry rather than leaning on pkgs/oc-context's checkPhase,
-      # because test-unwired-tests.sh deliberately does not accept checkPhase as
-      # evidence -- see the oc-session-list story in its header.
       # agent-model-signature's suite: hermetic stdlib unittest over temp sqlite
       # fixtures, wired here so test-unwired-tests.sh and CI verify it directly.
       agent-model-signature = devboxPkgs.runCommand "agent-model-signature-tests" {
@@ -3219,28 +3211,8 @@
         touch $out
       '';
 
-      oc-context = devboxPkgs.runCommand "oc-context-tests" {
-        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
-      } ''
-        python3 ${self}/pkgs/oc-context/test_oc_context.py 2>&1 | tee "$TMPDIR/out.txt"
-
-        # Assert the assertions RAN. `unittest.main` exits 0 on a suite that
-        # collected nothing, which is exactly the vacuously-green failure the
-        # reachability guard exists to prevent.
-        grep -qE '^Ran [0-9]+ tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: no tests were collected." >&2
-          exit 1
-        }
-        grep -qE '^Ran ([3-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: fewer than 30 tests ran; the suite was gutted." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # oc-search's suite: same shape and same reasoning as oc-context above --
-      # hermetic stdlib unittest over temp sqlite fixtures, wired here rather
-      # than relying on pkgs/oc-search's checkPhase.
+      # oc-search's suite: hermetic stdlib unittest over temp sqlite fixtures,
+      # wired here rather than relying on pkgs/oc-search's checkPhase.
       #
       # The gate is set at 30 because the load-bearing test
       # (test_index_matches_scan_for_every_substring, >1000 substrings checked

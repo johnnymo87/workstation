@@ -12,7 +12,7 @@ python3.pkgs.buildPythonApplication {
   dontBuild = true;
 
   # Stdlib-only on purpose (sqlite3 / argparse / threading), same as
-  # oc-context and oc-cost: this ships to devbox, cloudbox and macOS and must
+  # oc-cost: this ships to devbox, cloudbox and macOS and must
   # not drag a dependency closure along to grep a database.
   #
   # The FTS5 trigram tokenizer this depends on has been in SQLite since 3.34

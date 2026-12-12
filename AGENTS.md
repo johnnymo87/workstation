@@ -131,8 +131,7 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 | [Managing Secrets](.agents/skills/managing-secrets/SKILL.md) | Adding, removing, and using sops-nix secrets |
 | [Growing Neovim Config](.agents/skills/growing-nvim-config/SKILL.md) | How to incrementally add nvim config |
 | [Clipboard (gclpr & OSC 52)](.agents/skills/clipboard/SKILL.md) | Copy/paste over mosh/SSH via gclpr TCP bridge |
-| [Screenshot to Remote OpenCode](.agents/skills/screenshot-to-remote-opencode/SKILL.md) | Sharing screenshots with remote OpenCode (devbox/cloudbox over SSH) |
-| [Measuring Session Context](.agents/skills/measuring-session-context/SKILL.md) | `oc-context`: per-session context size / % of window, for deciding who compacts |
+| [Screenshot to Remote](.agents/skills/screenshot-to-remote/SKILL.md) | Sharing screenshots with a remote Goose session (devbox/cloudbox over SSH) |
 | [Configuring GWS](.agents/skills/configuring-gws/SKILL.md) | Adding, debugging gws accounts and OAuth credentials |
 | [Scrubbing Company References](.agents/skills/scrubbing-company-references/SKILL.md) | Policy for keeping org metadata out of public source |
 | [Atlassian Multi-Instance](.agents/skills/atlassian-multi-instance/SKILL.md) | Adding, removing, debugging Atlassian instance profiles |

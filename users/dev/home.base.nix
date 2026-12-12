@@ -194,7 +194,7 @@ in
     # Repo-agnostic git worktree helper
     localPkgs.git-work
 
-    # OpenCode usage and cost reporting
+    # Goose usage and cost reporting
     localPkgs.oc-cost
     localPkgs.oc-tags
 
@@ -204,8 +204,6 @@ in
     # Revive a read-only session whose git worktree was deleted
     localPkgs.oc-revive
 
-    # OpenCode per-session context-window usage ("who should compact?")
-    localPkgs.oc-context
     # Resolve active agent session's model family (Claude/Gemini/GPT) for post signatures
     localPkgs.agent-model-signature
     localPkgs.oc-search
