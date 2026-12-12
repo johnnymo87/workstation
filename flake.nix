@@ -744,7 +744,8 @@
         unit = n: cfg.systemd.services."container@${n}";
         svc = n: (unit n).serviceConfig;
         runner = n: cfg.containers.${n}.config.services.github-runners.pci;
-        secret = cfg.sops.secrets.${pci.tokenSecret or "pci_runner_token"} or null;
+        secretNameOf = n: pci.runners.${n}.tokenSecret;
+        secretOf = n: cfg.sops.secrets.${secretNameOf n} or null;
         slice = cfg.systemd.slices.machine-pci.sliceConfig or { };
         pre = n: cfg.containers.${n}.config.systemd.services.github-runner-pci.serviceConfig.ExecStartPre;
         # NO CREDENTIAL IN A NIX-DAEMON THAT A RUNNER CAN REACH (bead
@@ -823,7 +824,31 @@
           "cloudbox: every container requires the egress fence" = builtins.all (n: builtins.elem "pci-egress-fence.service" (unit n).requires) names;
           "cloudbox: egress fence drops private and link-local ranges" = lib.hasInfix "169.254.0.0/16" (cfg.systemd.services.pci-egress-fence.script or "")
             && lib.hasInfix "10.0.0.0/8" (cfg.systemd.services.pci-egress-fence.script or "");
-          "cloudbox: token secret root-only" = secret != null && secret.owner == "root" && secret.mode == "0400";
+          "cloudbox: legacy pci_runner_token alias removed" = !(cfg.sops.secrets ? pci_runner_token);
+          "cloudbox: every runner token secret exists and is root-only" =
+            builtins.all (n: let s = secretOf n; in s != null && s.owner == "root" && s.mode == "0400") names;
+          "cloudbox: no runner token secret reuses github_api_token" =
+            builtins.all (n: let s = secretOf n; in
+              secretNameOf n != "github_api_token" && (s.key or "") != "github_api_token") names;
+          "cloudbox: distinct repos use distinct token secrets" =
+            builtins.all (a: builtins.all (b: repoOf a == repoOf b || secretNameOf a != secretNameOf b) names) names;
+          "cloudbox: every container bind-mounts its own token secret read-only" =
+            builtins.all (n: let
+              bm = cfg.containers.${n}.bindMounts."/run/pci/token" or null;
+              s = secretOf n;
+            in bm != null && s != null && bm.hostPath == s.path && bm.isReadOnly) names;
+          "cloudbox: every token secret restarts its containers on rotation" =
+            builtins.all (n: let s = secretOf n; in
+              s != null && builtins.elem "container@${n}.service" (s.restartUnits or [ ])) names;
+          "cloudbox: visibility guard requires fine-grained PAT and passes auth via curl stdin" =
+            builtins.all (n: let
+              g = builtins.readFile (lib.removePrefix "+" (builtins.elemAt (pre n) 1));
+              lines = lib.splitString "\n" g;
+              curlLines = builtins.filter (l: lib.hasInfix "/bin/curl" l || lib.hasInfix "api.github.com" l || lib.hasInfix "-H " l || lib.hasInfix "--header" l) lines;
+            in lib.hasInfix "github_pat_*" g
+              && lib.hasInfix ''printf 'header = "Authorization: Bearer %s"\n' "$tok"'' g
+              && lib.hasInfix "-K -" g
+              && builtins.all (l: !(lib.hasInfix "$tok" l) && !(lib.hasInfix "Authorization" l)) curlLines) names;
           "devbox: private-ci-runners not enabled" = !(devboxCfg.services.private-ci-runners.enable or false);
           "devbox: no pci-* containers" = !(builtins.any (lib.hasPrefix "pci-") (builtins.attrNames devboxCfg.containers));
         } // lib.concatMapAttrs (host: c: let
