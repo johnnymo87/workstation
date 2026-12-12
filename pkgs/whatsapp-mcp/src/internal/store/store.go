@@ -368,7 +368,7 @@ func (s *Store) ReadMessages(ctx context.Context, limit int, since *time.Time, u
 // IncomingMeta returns metadata (ID and timestamp only — never body, JID, media, or read_at)
 // for incoming messages from the single allowlisted contact, ordered newest-first
 // (timestamp DESC, id DESC). Queries limit+1 rows so the caller learns whether older rows
-// were truncated without ever dropping the newest messages.
+// were truncated without ever dropping the newest messages. Strictly read-only (no DELETEs).
 func (s *Store) IncomingMeta(
 	ctx context.Context,
 	since *time.Time,
@@ -380,7 +380,6 @@ func (s *Store) IncomingMeta(
 	if err != nil {
 		return nil, false, err
 	}
-	_ = s.PurgeExpired(ctx, now, DefaultRetentionTTL)
 
 	if limit <= 0 {
 		limit = 50
@@ -402,10 +401,13 @@ func (s *Store) IncomingMeta(
 	conds = append(conds, fmt.Sprintf("chat_jid IN (%s)", strings.Join(placeholders, ",")))
 	conds = append(conds, "(expires_at IS NULL OR expires_at > ?)")
 	args = append(args, now.UTC().Unix())
-	if since != nil {
-		conds = append(conds, "timestamp >= ?")
-		args = append(args, since.UTC().Unix())
+	retentionCutoff := now.UTC().Add(-DefaultRetentionTTL).Unix()
+	effectiveSince := retentionCutoff
+	if since != nil && since.UTC().Unix() > effectiveSince {
+		effectiveSince = since.UTC().Unix()
 	}
+	conds = append(conds, "timestamp >= ?")
+	args = append(args, effectiveSince)
 	args = append(args, limit+1)
 
 	query := fmt.Sprintf(`

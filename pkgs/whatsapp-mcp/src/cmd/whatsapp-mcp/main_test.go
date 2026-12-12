@@ -37,6 +37,22 @@ func TestRunIncomingMetaCLIValidationAndRoundTrip(t *testing.T) {
 	if err := runIncomingMeta([]string{"--limit", "201"}, sockPath, &buf); err == nil {
 		t.Fatal("expected error for --limit 201")
 	}
+	if err := runIncomingMeta([]string{"--since", "not-a-timestamp"}, sockPath, &buf); err == nil {
+		t.Fatal("expected error for invalid --since")
+	} else {
+		var ue usageError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected usageError for invalid --since, got %T: %v", err, err)
+		}
+	}
+	if err := runIncomingMeta([]string{"--since", "1734000000000"}, sockPath, &buf); err == nil {
+		t.Fatal("expected error for millisecond-scale --since")
+	} else {
+		var ue usageError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected usageError for ms --since, got %T: %v", err, err)
+		}
+	}
 
 	// Start a real unix-socket daemon and exercise runIncomingMeta.
 	ctx, cancel := context.WithCancel(context.Background())

@@ -454,18 +454,26 @@ func (d *Daemon) ReadMessages(ctx context.Context, req ReadRequest) (ReadRespons
 	return ReadResponse{Messages: dtos}, nil
 }
 
-func parseSinceFlexible(raw string) (*time.Time, error) {
+// ErrInvalidSince indicates a malformed or out-of-range 'since' timestamp parameter.
+var ErrInvalidSince = errors.New("invalid 'since' timestamp (expected Unix seconds or RFC3339)")
+
+// ParseSinceFlexible parses either a non-negative Unix seconds integer (rejecting
+// millisecond-scale timestamps > 9999999999) or an RFC3339 timestamp.
+func ParseSinceFlexible(raw string) (*time.Time, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil, nil
 	}
 	if sec, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if sec < 0 || sec > 9999999999 {
+			return nil, fmt.Errorf("%w: Unix seconds out of range", ErrInvalidSince)
+		}
 		t := time.Unix(sec, 0).UTC()
 		return &t, nil
 	}
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
-		return nil, errors.New("invalid 'since' timestamp (expected Unix seconds or RFC3339)")
+		return nil, ErrInvalidSince
 	}
 	u := t.UTC()
 	return &u, nil
@@ -474,7 +482,7 @@ func parseSinceFlexible(raw string) (*time.Time, error) {
 // IncomingMeta returns health status plus metadata-only (id, ts) records for incoming
 // messages from the allowlisted contact. Never returns message bodies, JIDs, media, or read_at.
 func (d *Daemon) IncomingMeta(ctx context.Context, req IncomingMetaRequest) (IncomingMetaResponse, error) {
-	since, err := parseSinceFlexible(req.Since)
+	since, err := ParseSinceFlexible(req.Since)
 	if err != nil {
 		return IncomingMetaResponse{}, err
 	}
@@ -663,7 +671,11 @@ func (d *Daemon) HTTPHandler() http.Handler {
 		}
 		resp, err := d.IncomingMeta(r.Context(), req)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrInvalidSince) {
+				status = http.StatusBadRequest
+			}
+			writeErr(w, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)

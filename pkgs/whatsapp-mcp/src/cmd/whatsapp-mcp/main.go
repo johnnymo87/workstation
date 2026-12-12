@@ -282,6 +282,9 @@ func runIncomingMeta(args []string, sockPath string, out io.Writer) error {
 	if *limit < 1 || *limit > 200 {
 		return usageError{err: errors.New("--limit must be between 1 and 200")}
 	}
+	if _, err := daemon.ParseSinceFlexible(*since); err != nil {
+		return usageError{err: err}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	client := daemon.NewClient(sockPath)
