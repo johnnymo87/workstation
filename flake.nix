@@ -4066,8 +4066,8 @@
 
         expects=$(sed -nE 's/^ *([0-9]+) expect\(\) calls.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
         expects=''${expects:-0}
-        if [ "$expects" -ne 86 ]; then
-          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $expects expect() call(s); exactly 86 is expected." >&2
+        if [ "$expects" -ne 98 ]; then
+          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $expects expect() call(s); exactly 98 is expected." >&2
           exit 1
         fi
         skips=$(sed -nE 's/^ *([0-9]+) skip.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
