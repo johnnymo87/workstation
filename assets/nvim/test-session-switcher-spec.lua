@@ -2373,10 +2373,12 @@ do
   local narrow = spec.window_opts(false)
   check(type(narrow) == "table", "window_opts returns a table")
   check(narrow.fetch_opts.limit == spec.WINDOW_LIMIT, "ordinary mode asks for the ordinary limit")
+  check(narrow.fetch_opts.timeout_ms == nil, "ordinary mode uses the default tight timeout")
   check(narrow.build_opts.hide_automated == true, "ordinary mode still hides automated rows")
 
   local wide = spec.window_opts(true)
   check(wide.fetch_opts.limit == spec.ID_WINDOW_LIMIT, "id mode asks for the wide limit")
+  check(wide.fetch_opts.timeout_ms == spec.ID_WINDOW_TIMEOUT_MS, "id mode asks for the wide timeout")
   -- Typing an id is a specific request for ONE session. Hiding it because it
   -- happens to be automated fails silently -- an empty picker reads as "no
   -- such session".

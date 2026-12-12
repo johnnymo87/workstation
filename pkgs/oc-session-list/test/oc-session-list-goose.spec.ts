@@ -641,9 +641,13 @@ describe("buildHonkListExtraArgs & CLI --since", () => {
     });
   });
 
-  it("supports --since all to bypass the default ids recency bound", () => {
+  it("supports --since all to bypass recency and browse limits", () => {
     expect(buildHonkListExtraArgs({ ids: ["goose:20261212_1"], since: "all" })).toEqual({
       extraArgs: ["--no-archived", "--ids", "20261212_1"],
+      wide: true,
+    });
+    expect(buildHonkListExtraArgs({ ids: null, limit: 50, since: "all" })).toEqual({
+      extraArgs: ["--no-archived"],
       wide: true,
     });
     expect(buildHonkListExtraArgs({ ids: ["goose:20261212_1"], since: "7d" })).toEqual({
@@ -652,9 +656,10 @@ describe("buildHonkListExtraArgs & CLI --since", () => {
     });
   });
 
-  it("parses --since CLI option", () => {
+  it("parses --since CLI option without swallowing following flags", () => {
     expect(parseCliArgs(["--since", "7d"]).since).toBe("7d");
     expect(parseCliArgs(["--since=all"]).since).toBe("all");
+    expect(parseCliArgs(["--since", "--fold"])).toMatchObject({ since: null, fold: true });
     expect(parseCliArgs([]).since).toBeNull();
   });
 });

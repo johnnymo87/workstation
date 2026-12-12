@@ -40,10 +40,13 @@ export function parseCliArgs(args: string[]): CliOptions {
     } else if (arg.startsWith("--limit=")) {
       limit = parseInt(arg.slice(8), 10);
     } else if (arg === "--since") {
-      const val = args[++i];
-      if (val) since = val;
+      const next = args[i + 1];
+      if (next && !next.startsWith("-")) {
+        since = args[++i];
+      }
     } else if (arg.startsWith("--since=")) {
-      since = arg.slice(8) || null;
+      const val = arg.slice(8);
+      if (val) since = val;
     } else if (arg === "--with-state") {
       withState = true;
     } else if (arg === "--fold") {

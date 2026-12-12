@@ -228,7 +228,10 @@ export function buildHonkListExtraArgs(opts: {
     return { extraArgs, wide: false };
   }
 
-  if (opts.since && opts.since !== "all") {
+  if (opts.since === "all") {
+    return { extraArgs, wide: true };
+  }
+  if (opts.since) {
     extraArgs.push("--since", opts.since);
   }
   if (opts.limit !== undefined && opts.limit < WIDE_LIMIT_THRESHOLD) {
