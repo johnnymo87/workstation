@@ -97,10 +97,18 @@ export interface GooseRow extends SessionWithStateRow {
 
 /** Env var naming the honk executable. Unset means `honk` on PATH. */
 export const HONK_ENV = "OC_SESSION_LIST_HONK";
-// Measured 2026-12-11 on cloudbox (~1419 sessions): 2.6-4.8s per `honk list --json`
-// call; 2500ms timed out on every open and dropped all goose rows. 8000ms leaves
-// headroom while still sitting inside the picker's 10s fetch budget.
-export const HONK_TIMEOUT_MS = 8000;
+// Bounded `honk list --json` (browse: --limit <=300, ~0.43-0.70s on cloudbox;
+// --ids with --since 14d: ~0.20-1.23s) fits comfortably inside 2500ms.
+export const HONK_TIMEOUT_MS = 2500;
+// Unbounded scans (--limit >= 1000, e.g. <leader>fs ID-search mode, or --since all)
+// fetch all ~1,400+ sessions (2.5-4.8s on cloudbox) and get a wider budget.
+export const HONK_WIDE_TIMEOUT_MS = 8000;
+/** Browse `--limit` at or above this threshold requests an unbounded scan (ID search). */
+export const WIDE_LIMIT_THRESHOLD = 1000;
+/** Upper cap on rows fetched from `honk list` in bounded browse mode (6 pages = 300). */
+export const BROWSE_HONK_LIMIT_CAP = 300;
+/** Default recency bound for `--ids` so missing/deleted IDs don't trigger a full scan. */
+export const IDS_DEFAULT_SINCE = "14d";
 export const RECIPE_ORIGIN = "goose-recipe";
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -198,8 +206,48 @@ export function resolveHonkBin(
 
 export type HonkListResult = { kind: "ok"; sessions: HonkSession[] } | { kind: "error"; message: string };
 
-/** Run `<bin> list --json` with a hard timeout. Never rejects. */
-export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): Promise<HonkListResult> {
+/**
+ * Compute extra CLI flags for `honk list --json` so we stop paginating early
+ * instead of fetching every session in goose's DB.
+ */
+export function buildHonkListExtraArgs(opts: {
+  ids: string[] | null;
+  limit?: number;
+  since?: string | null;
+}): { extraArgs: string[]; wide: boolean } {
+  const extraArgs: string[] = ["--no-archived"];
+  if (opts.ids !== null) {
+    const bareIds = Array.from(
+      new Set(opts.ids.filter(isGooseId).map((id) => id.slice(GOOSE_ID_PREFIX.length))),
+    );
+    extraArgs.push("--ids", bareIds.join(","));
+    if (opts.since === "all") {
+      return { extraArgs, wide: true };
+    }
+    extraArgs.push("--since", opts.since ?? IDS_DEFAULT_SINCE);
+    return { extraArgs, wide: false };
+  }
+
+  if (opts.since === "all") {
+    return { extraArgs, wide: true };
+  }
+  if (opts.since) {
+    extraArgs.push("--since", opts.since);
+  }
+  if (opts.limit !== undefined && opts.limit < WIDE_LIMIT_THRESHOLD) {
+    const honkLimit = Math.min(Math.max(opts.limit * 3, 50), BROWSE_HONK_LIMIT_CAP);
+    extraArgs.push("--limit", String(honkLimit));
+    return { extraArgs, wide: false };
+  }
+  return { extraArgs, wide: true };
+}
+
+/** Run `<bin> list --json [...extraArgs]` with a hard timeout. Never rejects. */
+export function runHonkList(
+  bin: string,
+  timeoutMs: number = HONK_TIMEOUT_MS,
+  extraArgs: string[] = [],
+): Promise<HonkListResult> {
   return new Promise((resolve) => {
     let settled = false;
     const settle = (r: HonkListResult) => {
@@ -209,7 +257,7 @@ export function runHonkList(bin: string, timeoutMs: number = HONK_TIMEOUT_MS): P
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(bin, ["list", "--json"], { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(bin, ["list", "--json", ...extraArgs], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       settle({ kind: "error", message: `could not run ${bin}: ${String(err)}` });
       return;
@@ -458,6 +506,8 @@ export interface StartGooseFetchOptions {
   env: Record<string, string | undefined>;
   which?: (bin: string) => string | null;
   ids: string[] | null;
+  limit?: number;
+  since?: string | null;
   timeoutMs?: number;
 }
 
@@ -466,7 +516,13 @@ export async function startGooseFetch(opts: StartGooseFetchOptions): Promise<Goo
   const bin = resolveHonkBin(opts.env, opts.which);
   if (bin.kind === "absent") return { kind: "skip" };
   if (bin.kind === "error") return { kind: "error", message: bin.message };
-  return runHonkList(bin.bin, opts.timeoutMs ?? HONK_TIMEOUT_MS);
+  const { extraArgs, wide } = buildHonkListExtraArgs({
+    ids: opts.ids,
+    limit: opts.limit,
+    since: opts.since,
+  });
+  const timeoutMs = opts.timeoutMs ?? (wide ? HONK_WIDE_TIMEOUT_MS : HONK_TIMEOUT_MS);
+  return runHonkList(bin.bin, timeoutMs, extraArgs);
 }
 
 export interface FinishGooseRowsOptions {

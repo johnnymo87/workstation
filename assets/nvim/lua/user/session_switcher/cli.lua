@@ -55,7 +55,10 @@
 local M = {}
 
 M.CMD = "oc-session-list"
-M.DEFAULT_TIMEOUT_MS = 10000
+-- Bounded `honk list` in oc-session-list uses a 2500ms timeout (browse ~0.4-0.7s,
+-- --ids --since 14d ~0.2-1.2s on cloudbox); 3500ms gives 1s margin for bun startup
+-- and pigeon-daemon.db reads so the CLI reports its own timeout cleanly.
+M.DEFAULT_TIMEOUT_MS = 3500
 
 --- Whether a session ID is valid for CLI querying.
 --- Reused by stallwatch_picker/source.lua to ensure we never invoke
@@ -119,7 +122,7 @@ end
 ---
 --- @param opts table|nil {
 ---   limit?: integer,        -- passed through as --limit (per ROOT TREE)
----   timeout_ms?: integer,   -- default 10000
+---   timeout_ms?: integer,   -- default 3500
 ---   cmd?: string,           -- override the binary name
 ---   system?: function,      -- injection seam for tests (defaults to vim.system)
 --- }

@@ -432,6 +432,9 @@ M.WINDOW_LIMIT = 200
 --- Measured cost of the widest fetch on a 13 GB opencode.db: 0.34s, 5.5 MB of
 --- JSON, ~70 ms to decode and format -- paid once per mode entry.
 M.ID_WINDOW_LIMIT = 100000
+--- Unbounded ID-search mode scans all goose sessions (no --limit), which takes
+--- ~2.5-4.8s on cloudbox; give only that explicit mode the wider timeout budget.
+M.ID_WINDOW_TIMEOUT_MS = 10000
 
 --- Per-refresh fetch/build overrides for the current prompt mode.
 ---
@@ -460,8 +463,12 @@ M.ID_WINDOW_LIMIT = 100000
 function M.window_opts(id_mode, base_limit)
   local wide = id_mode == true
   local narrow = (type(base_limit) == "number" and base_limit > 0) and base_limit or M.WINDOW_LIMIT
+  local fetch_opts = { limit = wide and M.ID_WINDOW_LIMIT or narrow }
+  if wide then
+    fetch_opts.timeout_ms = M.ID_WINDOW_TIMEOUT_MS
+  end
   return {
-    fetch_opts = { limit = wide and M.ID_WINDOW_LIMIT or narrow },
+    fetch_opts = fetch_opts,
     build_opts = { hide_automated = not wide },
   }
 end

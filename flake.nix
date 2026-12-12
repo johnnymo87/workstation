@@ -3409,8 +3409,8 @@
           echo "GATE FAILURE: session_switcher.model did not report expected 117 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  session_switcher\.spec unit tests (793 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: session_switcher.spec did not report expected 793 assertions." >&2
+        grep -q '^PASS  session_switcher\.spec unit tests (795 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: session_switcher.spec did not report expected 795 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.model unit tests (183 assertions via nvim -l)' "$TMPDIR/out.txt" || {
@@ -4066,8 +4066,8 @@
 
         expects=$(sed -nE 's/^ *([0-9]+) expect\(\) calls.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
         expects=''${expects:-0}
-        if [ "$expects" -ne 86 ]; then
-          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $expects expect() call(s); exactly 86 is expected." >&2
+        if [ "$expects" -ne 100 ]; then
+          echo "GATE FAILURE: oc-session-list-goose.spec.ts reported $expects expect() call(s); exactly 100 is expected." >&2
           exit 1
         fi
         skips=$(sed -nE 's/^ *([0-9]+) skip.*/\1/p' "$TMPDIR/bun-out.txt" | head -1)
