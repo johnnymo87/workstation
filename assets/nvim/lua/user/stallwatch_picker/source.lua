@@ -28,7 +28,8 @@ M.WAKE_ENV = "STALLWATCH_WAKE_CMD"
 M.DEFAULT_WAKE_CMD = "~/projects/eng-agent-platform/stallwatch/wake.sh"
 M.ITEMS_TIMEOUT_MS = 5000
 M.TAGS_TIMEOUT_MS = 5000
-M.LIST_TIMEOUT_MS = 10000
+-- Bounded `honk list --ids --since 14d` (~0.2-1.2s on cloudbox, 2500ms honk timeout).
+M.LIST_TIMEOUT_MS = 3500
 M.WAKE_TIMEOUT_MS = 5000
 M.REREAD_TIMEOUT_MS = 5000
 M.BUSY_MESSAGE = "stall-watch busy, retry"

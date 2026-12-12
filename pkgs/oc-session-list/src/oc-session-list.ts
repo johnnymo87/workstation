@@ -3,6 +3,7 @@ import { finishGooseRows, startGooseFetch } from "./goose.js";
 
 export interface CliOptions {
   limit: number;
+  since: string | null;
   routingDbPath: string;
   withState: boolean;
   fold: boolean;
@@ -18,6 +19,7 @@ export interface CliOptions {
 
 export function parseCliArgs(args: string[]): CliOptions {
   let limit = 50;
+  let since: string | null = null;
   let routingDbPath =
     process.env.OPENCODE_ROUTING_DB ||
     (process.env.HOME ? `${process.env.HOME}/projects/pigeon/packages/daemon/data/pigeon-daemon.db` : "");
@@ -37,6 +39,11 @@ export function parseCliArgs(args: string[]): CliOptions {
       if (val) limit = parseInt(val, 10);
     } else if (arg.startsWith("--limit=")) {
       limit = parseInt(arg.slice(8), 10);
+    } else if (arg === "--since") {
+      const val = args[++i];
+      if (val) since = val;
+    } else if (arg.startsWith("--since=")) {
+      since = arg.slice(8) || null;
     } else if (arg === "--with-state") {
       withState = true;
     } else if (arg === "--fold") {
@@ -62,7 +69,7 @@ export function parseCliArgs(args: string[]): CliOptions {
 
   if (!Number.isFinite(limit) || limit <= 0) limit = 50;
 
-  return { limit, routingDbPath, withState, fold, help, ids };
+  return { limit, since, routingDbPath, withState, fold, help, ids };
 }
 
 export function printHelp(): void {
@@ -73,6 +80,7 @@ annotated with pigeon unread counts and folded/sorted for the nvim session picke
 
 Options:
   --limit <N>           Maximum number of recent human sessions (and separately recipe runs) to return (default: 50)
+  --since <dur|all>     Recency bound forwarded to honk list (e.g. 48h, 14d, or "all" to scan full history; default 14d for --ids)
   --with-state          Emit state fields (always included; retained for caller compatibility)
   --fold                Annotate effective_state, dir_missing, sort_rank, attention and sort by attention + recency
   --routing-db <path>   Path to pigeon-daemon.db (default: \$OPENCODE_ROUTING_DB, else \$HOME/projects/pigeon/packages/daemon/data/pigeon-daemon.db)
@@ -92,7 +100,12 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<void
   }
 
   const warn = (msg: string) => console.error(`oc-session-list: ${msg}`);
-  const fetched = await startGooseFetch({ env: process.env, ids: options.ids });
+  const fetched = await startGooseFetch({
+    env: process.env,
+    ids: options.ids,
+    limit: options.limit,
+    since: options.since,
+  });
   const rows = finishGooseRows(fetched, {
     limit: options.limit,
     ids: options.ids,

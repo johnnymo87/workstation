@@ -4,8 +4,13 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  BROWSE_HONK_LIMIT_CAP,
   GOOSE_ID_PREFIX,
+  HONK_TIMEOUT_MS,
+  IDS_DEFAULT_SINCE,
+  WIDE_LIMIT_THRESHOLD,
   buildGoosePigeonMap,
+  buildHonkListExtraArgs,
   buildUnreadMap,
   findOnPath,
   gooseRows,
@@ -570,5 +575,86 @@ describe("loadGooseRows", () => {
       onWarn: () => {},
     });
     expect(rows[0].unread_state).toBe("unavailable");
+  });
+
+  it("passes bounded --no-archived --limit to honk in browse mode", async () => {
+    const argsFile = join(dir, "args.txt");
+    const bin = fakeHonk(`printf '%s\\n' "$@" > ${argsFile}; echo '[]'`);
+    await loadGooseRows({
+      env: { OC_SESSION_LIST_HONK: bin },
+      limit: 50,
+      ids: null,
+      routingDbPath: "",
+      onWarn: () => {},
+    });
+    const recorded = await Bun.file(argsFile).text();
+    expect(recorded.trim().split("\n")).toEqual([
+      "list",
+      "--json",
+      "--no-archived",
+      "--limit",
+      "150",
+    ]);
+  });
+
+  it("passes --no-archived --ids --since 14d to honk in ids mode", async () => {
+    const argsFile = join(dir, "args.txt");
+    const bin = fakeHonk(`printf '%s\\n' "$@" > ${argsFile}; echo '[]'`);
+    await loadGooseRows({
+      env: { OC_SESSION_LIST_HONK: bin },
+      limit: 50,
+      ids: ["goose:20261212_1", "ses_legacy", "goose:20261212_2", "goose:20261212_1"],
+      routingDbPath: "",
+      onWarn: () => {},
+    });
+    const recorded = await Bun.file(argsFile).text();
+    expect(recorded.trim().split("\n")).toEqual([
+      "list",
+      "--json",
+      "--no-archived",
+      "--ids",
+      "20261212_1,20261212_2",
+      "--since",
+      IDS_DEFAULT_SINCE,
+    ]);
+  });
+});
+
+describe("buildHonkListExtraArgs & CLI --since", () => {
+  it("caps browse limit and omits --limit for wide ID-search windows", () => {
+    expect(HONK_TIMEOUT_MS).toBe(2500);
+    expect(buildHonkListExtraArgs({ ids: null, limit: 10 })).toEqual({
+      extraArgs: ["--no-archived", "--limit", "50"],
+      wide: false,
+    });
+    expect(buildHonkListExtraArgs({ ids: null, limit: 50 })).toEqual({
+      extraArgs: ["--no-archived", "--limit", "150"],
+      wide: false,
+    });
+    expect(buildHonkListExtraArgs({ ids: null, limit: 200 })).toEqual({
+      extraArgs: ["--no-archived", "--limit", String(BROWSE_HONK_LIMIT_CAP)],
+      wide: false,
+    });
+    expect(buildHonkListExtraArgs({ ids: null, limit: WIDE_LIMIT_THRESHOLD })).toEqual({
+      extraArgs: ["--no-archived"],
+      wide: true,
+    });
+  });
+
+  it("supports --since all to bypass the default ids recency bound", () => {
+    expect(buildHonkListExtraArgs({ ids: ["goose:20261212_1"], since: "all" })).toEqual({
+      extraArgs: ["--no-archived", "--ids", "20261212_1"],
+      wide: true,
+    });
+    expect(buildHonkListExtraArgs({ ids: ["goose:20261212_1"], since: "7d" })).toEqual({
+      extraArgs: ["--no-archived", "--ids", "20261212_1", "--since", "7d"],
+      wide: false,
+    });
+  });
+
+  it("parses --since CLI option", () => {
+    expect(parseCliArgs(["--since", "7d"]).since).toBe("7d");
+    expect(parseCliArgs(["--since=all"]).since).toBe("all");
+    expect(parseCliArgs([]).since).toBeNull();
   });
 });
