@@ -29,12 +29,18 @@
 # the server and is NOT group-readable, which is the call gate (below).
 #
 # WHO CAN TRIGGER A CALL. Dialing needs a cockpit session, which needs a login
-# ticket HMAC'd with cockpit.secret. dev cannot read that file, so an agent
-# cannot mint a ticket or dial without sudo. `call-copilot-login-url` (sudo)
-# mints one for the human. HONEST LIMIT: dev has passwordless sudo on devbox,
-# and the unit executes code from a dev-writable clone, so this is a
-# guard against accidents and against the agent tool surface, not against a
-# deliberately hostile dev-uid process.
+# ticket HMAC'd with cockpit.secret. dev cannot read that file, so without sudo
+# dev cannot mint a ticket or dial. `sudo call-copilot-login-url` mints one for
+# the human; the helper deliberately does not escalate by itself, so using it
+# is an explicit sudo act. WHAT THIS DOES NOT STOP (stated plainly): dev has
+# passwordless sudo on devbox, so any dev process willing to run sudo can mint
+# a ticket and dial. The unit also executes code dev can write (the deploy
+# clone and dev's uv CPython; the login helper runs that code as this user with
+# the secret readable, so a planted change takes effect without a restart).
+# And through the group, dev can write calls.db directly (brief rows
+# included). So the uid split keeps the keys out of dev's ordinary reads and
+# out of /proc/<pid>/environ; it is not a barrier against a deliberate dev-uid
+# actor. Structural follow-ups are beads under call-copilot-729.
 #
 # SECRETS. EnvironmentFile = the root-only sops template from
 # configuration.nix (call-copilot.env); PID 1 reads it, so it is visible only to
@@ -87,28 +93,26 @@ let
     print(f"call-copilot smoke OK: livekit FFI loaded, onnxruntime {onnxruntime.__version__} ran Silero VAD")
   '';
 
+  # The same settings as systemd-run properties, generated from `sandbox` so
+  # the helper and the service cannot drift apart.
+  propValue = v:
+    if builtins.isBool v then (if v then "yes" else "no")
+    else if builtins.isList v then lib.concatStringsSep " " v
+    else toString v;
   sandboxProps = lib.concatMapStringsSep " " (p: "-p ${lib.escapeShellArg p}") (
-    [
-      "User=${sandbox.User}"
-      "Group=${sandbox.Group}"
-      "UMask=${sandbox.UMask}"
-      "WorkingDirectory=${deployDir}"
-      "TemporaryFileSystem=/home:ro"
-      "BindReadOnlyPaths=${deployDir} ${uvPythonDir}"
-      "ProtectSystem=strict"
-      "ReadWritePaths=${dataDir}"
-      "PrivateTmp=yes"
-      "NoNewPrivileges=yes"
-    ]
+    lib.mapAttrsToList (k: v: "${k}=${propValue v}") (removeAttrs sandbox [ "Environment" ])
     ++ map (e: "Environment=${e}") sandbox.Environment
   );
 
   # Mints a single-use cockpit login URL as the service user (cockpit.secret is
-  # unreadable by dev). Run from the Mac as: ssh devbox call-copilot-login-url
+  # unreadable by dev). Run from the Mac as:
+  #   ssh -t devbox sudo call-copilot-login-url
+  # It does not sudo by itself: escalation stays an explicit, visible act.
   loginUrl = pkgs.writeShellScriptBin "call-copilot-login-url" ''
     set -euo pipefail
     if [ "$(id -u)" -ne 0 ]; then
-      exec /run/wrappers/bin/sudo "$0" "$@"
+      echo "call-copilot-login-url: run it as root: sudo call-copilot-login-url" >&2
+      exit 1
     fi
     exec ${pkgs.systemd}/bin/systemd-run --quiet --pipe --wait --collect \
       ${sandboxProps} \
@@ -130,8 +134,13 @@ in
   ];
 
   # dev's callctl / call-copilot-mcp must open the server's DB, not a private
-  # one under ~/.local/share.
+  # one under ~/.local/share. environment.variables reaches login shells only;
+  # goose-serve's tool shells are non-login, so set it on that unit as well
+  # (goose-serve has restartIfChanged = false: picked up at its next restart,
+  # together with dev's new group). opencode-serve is a user unit; its shells
+  # need the variable set by its own config.
   environment.variables.CALL_COPILOT_DATA_DIR = dataDir;
+  systemd.services.goose-serve.environment.CALL_COPILOT_DATA_DIR = dataDir;
   environment.systemPackages = [ loginUrl ];
 
   systemd.services.call-copilot = {
@@ -142,6 +151,9 @@ in
     # A rebuild must never kill a live call. Deploys and secret rotations
     # restart it by hand, between calls (docs/deploy.md).
     restartIfChanged = false;
+    # A broken deploy should stop, not loop forever re-running the smoke.
+    startLimitIntervalSec = 600;
+    startLimitBurst = 3;
 
     serviceConfig = sandbox // {
       Type = "simple";
