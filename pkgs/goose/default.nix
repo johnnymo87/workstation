@@ -48,7 +48,11 @@
 #      read to opt out; never offered to recipe sessions or subagents.
 #  12. Rolling memory (off unless configured per session or by env): folds
 #      older history into a first-person memory at turn start. Rewritten as a
-#      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd).
+#      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd) and ported
+#      to in-band compaction on the session's warm cached prefix (observing
+#      Anthropic cache_creation TTL) with standalone fallback on cold prefix/
+#      overflow/refusal/empty/tool-call/output-limit (johnnymo87/goose#58,
+#      patched-1.62.0.3; opt out with GOOSE_STANDALONE_COMPACTION=true).
 #  13. GOOSE_GLOBAL_SKILLS=false limits skill discovery to project skill dirs:
 #      drops the config dir's skills/ and user-scope plugin skill dirs (commit 1c59ef7a2),
 #      and goose's built-in skills (web-search, goose-doc-guide), which 1.60 otherwise
@@ -211,23 +215,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.62.0-patched.2";
-  tag = "patched-1.62.0.2";
+  version = "1.62.0-patched.3";
+  tag = "patched-1.62.0.3";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-ihwXVgbyE7tYlFHbD4fKxCTvV+JCo9zPd5ko0zpXM4o=";
+      hash = "sha256-lLR+6yq/eFbhBO6KnokozoZUlMhcqU1QJmCM23syzo4=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-C2Dql9D8FmPB7eDxkgvNLMWTOB1hxToE6yqLQDIr2wI=";
+      hash = "sha256-q0gqDMRfpdi4xbmm5xCmqYuBfjzcpwc4iVAGhaehi5Y=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-kvTNhxliLOpv9MQbtOmVgN1vrSNGUn2LJzRmR/V5BBw=";
+      hash = "sha256-1j1RPbDVl4mKNkp/A7Gz91gbkbEjnZBsHNRRuLPE3z4=";
     };
   };
 
