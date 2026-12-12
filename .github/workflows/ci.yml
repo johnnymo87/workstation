@@ -27,6 +27,12 @@ jobs:
           - runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     env:
+      # Pin Determinate nix-installer to v3.24.5 until nix-community/cache-nix-action
+      # supports the 10-column ValidPaths schema (20241024-provenance) introduced in
+      # v3.25.0 (https://github.com/nix-community/cache-nix-action/issues/372).
+      # Also embedded in the cache key so caches from different installer/DB schemas
+      # cannot mix across bumps.
+      NIX_INSTALLER_TAG: "v3.24.5"
       # Flake checks whose transitive closure contains private binaries
       # (claude-failover-proxy, cfp-shaper). Space-separated.
       #
@@ -66,6 +72,7 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v14
         with:
+          source-tag: ${{ env.NIX_INSTALLER_TAG }}
           extra-conf: |
             extra-substituters = https://devenv.cachix.org
             extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
@@ -94,8 +101,8 @@ jobs:
       - name: Restore the Nix store cache
         uses: nix-community/cache-nix-action/restore@v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-
 
       - name: Secret and SOPS-encryption guard
         run: |
@@ -192,7 +199,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: nix-community/cache-nix-action/save@v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', '**/*.nix') }}
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
           gc-max-store-size-linux: 7000000000
           purge: true
           purge-prefixes: nix-${{ runner.os }}-

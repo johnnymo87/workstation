@@ -214,6 +214,7 @@
       self-compact-plugin = p.callPackage ./pkgs/self-compact-plugin { };
       session-state-plugin = p.callPackage ./pkgs/session-state-plugin { };
       slack-mcp-server = p.callPackage ./pkgs/slack-mcp-server { };
+      whatsapp-mcp = p.callPackage ./pkgs/whatsapp-mcp { };
       teamclaude = p.callPackage ./pkgs/teamclaude { };
     } // nixpkgs.lib.optionalAttrs (system == devboxSystem || system == darwinSystem) {
       terraform = p.callPackage ./pkgs/terraform { };
@@ -2617,8 +2618,8 @@
         # directly followed by the path.
         PYTHONWARNINGS=error::ResourceWarning python3 pkgs/em-history-shell/test_server.py 2>&1 | tee "$TMPDIR/hs.txt"
         grep -q '^OK$' "$TMPDIR/hs.txt" || { echo "GATE FAILURE: em-history-shell suite did not pass." >&2; exit 1; }
-        grep -q '^Ran 154 tests' "$TMPDIR/hs.txt" || {
-          echo "GATE FAILURE: expected 'Ran 154 tests'. If you added or removed tests" >&2
+        grep -q '^Ran 163 tests' "$TMPDIR/hs.txt" || {
+          echo "GATE FAILURE: expected 'Ran 163 tests'. If you added or removed tests" >&2
           echo "deliberately, update the count here in the same commit." >&2
           exit 1
         }

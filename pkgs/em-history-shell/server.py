@@ -47,6 +47,9 @@ skills folder. A `run` names a `character` (or null) and how she may use her fol
   swapped in alone (as a `sync` swaps one skill) and only if her journal on disk is
   still as it was copied in. Nothing else of hers can change. `ping` names the modes
   this server takes (`own_modes`), so a client can ask for "journal" only here.
+  `ping` also says `sync_keep: true`: a `sync` may then carry `keep`, a list of paths of
+  files in the skill as it is on disk whose content stays as it is, so a client sends
+  only the files that changed. `files` may then be empty (not when `keep` is absent).
 - /skills/shared: the shared skills AgentOS publishes at boot
   (<base>/skills-shared[-<profile>]/, marker `.agent-skills-shared-root`), read only.
   Missing or unmarked: not mounted.
@@ -178,6 +181,8 @@ RUN_KEYS = frozenset(
 )
 PING_KEYS = frozenset({"v", "op"})
 SYNC_KEYS = frozenset({"v", "op", "root", "character", "skill", "expect_sha256", "files"})
+#: Keys a sync may also carry.
+SYNC_OPTIONAL_KEYS = frozenset({"keep"})
 REMOVE_KEYS = frozenset({"v", "op", "root", "character", "skill", "expect_sha256"})
 
 
@@ -1344,26 +1349,64 @@ def check_expect(value) -> str | None:
     raise Refused("expect_sha256 must be null or 64 lowercase hex digits.")
 
 
-def files_tree(skill: str, files) -> Tree:
+def _check_rel(rel: str) -> list[str]:
+    """The components of a file path inside a skill, or `Refused` when it is not allowed."""
+    parts = rel.split("/")
+    if any(not _COMPONENT.fullmatch(p) for p in parts):
+        raise Refused(f"The file path {rel!r} is not allowed.")
+    return parts
+
+
+def _parent_dirs(skill: str, parts: list[str]) -> set[str]:
+    return {skill + "/" + "/".join(parts[:i]) for i in range(1, len(parts))}
+
+
+def files_tree(skill: str, files, *, allow_empty: bool = False) -> Tree:
     """A skill folder from a sync's `files` ({relative path: UTF-8 text}), as a tree
-    below her folder. Raises `Refused` on a bad shape, `TreeRefused` on a bad name."""
-    if not isinstance(files, dict) or not files:
+    below her folder. Raises `Refused` on a bad shape, `TreeRefused` on a bad name.
+    `allow_empty`: a sync with `keep` may send no files."""
+    if not isinstance(files, dict) or not (files or allow_empty):
         raise Refused("files must be a non-empty object of path to text.")
     dirs = {skill}
     out = []
     for rel, text in files.items():
         if not isinstance(rel, str) or not isinstance(text, str):
             raise Refused("files must map each path to its text.")
-        parts = rel.split("/")
-        if any(not _COMPONENT.fullmatch(p) for p in parts):
-            raise Refused(f"The file path {rel!r} is not allowed.")
-        for i in range(1, len(parts)):
-            dirs.add(skill + "/" + "/".join(parts[:i]))
+        parts = _check_rel(rel)
+        dirs |= _parent_dirs(skill, parts)
         try:
             data = text.encode("utf-8")
         except UnicodeEncodeError:
             raise Refused(f"The text of {rel!r} is not valid UTF-8.") from None
         out.append((skill + "/" + rel, data))
+    return Tree(dirs=tuple(sorted(dirs)), files=tuple(sorted(out)))
+
+
+def check_keep(skill: str, keep, files) -> list[str]:
+    """A sync's `keep` (relative paths of files to carry over from the skill as it is
+    on disk): a list of valid paths, none of them also in `files`. Raises `Refused`.
+    Whether each exists is for `keep_tree`, under the lock."""
+    if not isinstance(keep, list) or not all(isinstance(p, str) for p in keep):
+        raise Refused("keep must be a list of file paths.")
+    for rel in keep:
+        _check_rel(rel)
+        if isinstance(files, dict) and rel in files:
+            raise Refused(f"The file {rel!r} is in both files and keep.")
+    return sorted(set(keep))
+
+
+def keep_tree(skill: str, keep: list[str], current: Tree | None) -> Tree:
+    """The `keep` files, with the content they have now in `current` (her folder's
+    tree, or None when she has no folder), as a tree below her folder. Raises `Refused`
+    when one is not a file there."""
+    have = dict(current.files) if current is not None else {}
+    dirs: set[str] = set()
+    out = []
+    for rel in keep:
+        if rel not in have:
+            raise Refused(f"The file {rel!r} to keep is not in the skill {skill}.")
+        dirs |= _parent_dirs(skill, rel.split("/"))
+        out.append((skill + "/" + rel, have[rel]))
     return Tree(dirs=tuple(sorted(dirs)), files=tuple(sorted(out)))
 
 
@@ -1435,7 +1478,13 @@ def handle_change(msg: dict, base: str) -> dict:
         raise Refused("A sync or remove needs a character.")
     skill = check_skill_name(msg["skill"])
     expect = check_expect(msg["expect_sha256"])
-    new_skill = files_tree(skill, msg["files"]) if op == "sync" else None
+    keep = None
+    fresh = None
+    if op == "sync":
+        if "keep" in msg:
+            keep = check_keep(skill, msg["keep"], msg["files"])
+        fresh = files_tree(skill, msg["files"], allow_empty=bool(keep))
+    new_skill = fresh
     profile = os.path.basename(root)
     with Store(base) as store:
         staged = old = None
@@ -1456,6 +1505,10 @@ def handle_change(msg: dict, base: str) -> dict:
                     f"The skill {skill} is not as expected (it hashes to {now}).", "conflict"
                 )
             if new_skill is not None:
+                if keep:
+                    # Carried over as they are on disk now: the hash above says that
+                    # is the folder the client diffed against.
+                    new_skill = _merge(fresh, keep_tree(skill, keep, current.skill(skill)))
                 try:
                     check_tree(_merge(current.without(skill), new_skill))
                 except TreeRefused as err:
@@ -1837,12 +1890,12 @@ def decode_request(line: bytes) -> dict:
     return msg
 
 
-def check_keys(msg: dict, wanted: frozenset) -> None:
+def check_keys(msg: dict, wanted: frozenset, optional: frozenset = frozenset()) -> None:
     keys = set(msg)
-    if keys == wanted:
+    if wanted <= keys <= wanted | optional:
         return
     missing = sorted(wanted - keys)
-    extra = sorted(keys - wanted)
+    extra = sorted(keys - wanted - optional)
     parts = []
     if missing:
         parts.append("missing " + ", ".join(missing))
@@ -1876,10 +1929,14 @@ def handle_request(
                 "libseccomp_version": config.libseccomp_version,
                 "policy_sha256": config.policy_sha256,
                 "own_modes": list(OWN_MODES),
+                "sync_keep": True,
             },
         )
     if op in ("sync", "remove"):
-        check_keys(msg, SYNC_KEYS if op == "sync" else REMOVE_KEYS)
+        if op == "sync":
+            check_keys(msg, SYNC_KEYS, SYNC_OPTIONAL_KEYS)
+        else:
+            check_keys(msg, REMOVE_KEYS)
         return _answer(config, handle_change(msg, base))
     if op != "run":
         raise Refused(f"Unknown operation {op!r}. Nothing was run.")
