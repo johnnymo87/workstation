@@ -315,7 +315,7 @@ in
         mode = "0400";
       };
       # TypeSafe AI API key (jev decision model). Read by typesafe-sdk as
-      # TYPESAFE_API_KEY; exported in home.devbox.nix and shell-env.ts.
+      # TYPESAFE_API_KEY; exported in home.devbox.nix and agent-secret-env-sh.
       typesafe_api_key = {
         owner = "dev";
         group = "dev";
@@ -323,7 +323,7 @@ in
       };
       # Hetzner Cloud API token (Read & Write, project holding devbox). Lets
       # devbox manage its own volumes/servers with hcloud; read as
-      # HCLOUD_TOKEN, exported in home.devbox.nix and shell-env.ts.
+      # HCLOUD_TOKEN, exported in home.devbox.nix and agent-secret-env-sh.
       hcloud_token = {
         owner = "dev";
         group = "dev";

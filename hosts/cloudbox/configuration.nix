@@ -143,7 +143,7 @@ let
 
   # CLI/tool credentials (gh, Atlassian, BuildBuddy, Datadog, Jenkins, ...) for
   # agent shells -- goose-serve sources it so goose's tool shells see them.
-  # The table is asserted equal to shell-env.ts's by pkgs/agent-secret-env-sh/test.sh.
+  # The table is pinned to a snapshot by pkgs/agent-secret-env-sh/test.sh.
   agent-secret-env-sh = pkgs.callPackage ../../pkgs/agent-secret-env-sh { };
   # GOOSE_SHELL for goose-serve's tool shells (workstation-pp9r.4), each
   # command in its own capped user scope under goose-agent.slice
@@ -329,7 +329,7 @@ in
         mode = "0400";
       };
       # TypeSafe AI API key (jev decision model). Read by typesafe-sdk as
-      # TYPESAFE_API_KEY; exported in home.cloudbox.nix and shell-env.ts.
+      # TYPESAFE_API_KEY; exported in home.cloudbox.nix and agent-secret-env-sh.
       # Work host: TypeSafe offers Zero Data Retention only on enterprise
       # plans, so anything sent from here is retained under their DPA.
       typesafe_api_key = {

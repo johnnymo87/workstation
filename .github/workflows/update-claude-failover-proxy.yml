@@ -2,7 +2,7 @@ name: Update claude-failover-proxy
 
 # Auto-bumps pkgs/claude-failover-proxy/default.nix to the latest cfp release.
 #
-# Unlike update-bb / update-opencode-patched, the source repo
+# Unlike update-bb, the source repo
 # (johnnymo87/claude-failover-proxy) is PRIVATE, so:
 #   - every `gh api`/`gh release` call needs a token with contents:read on it
 #     (the default github.token only covers THIS repo) -> we use UPDATE_TOKEN

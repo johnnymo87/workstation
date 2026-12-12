@@ -249,7 +249,7 @@ lib.mkIf isCloudbox {
 
 
     # TypeSafe AI API key (jev decision model); typesafe-sdk reads
-    # TYPESAFE_API_KEY by default. Mirrors the row in shell-env.ts.
+    # TYPESAFE_API_KEY by default. Mirrors the row in agent-secret-env-sh.
     if [ -r /run/secrets/typesafe_api_key ]; then
       export TYPESAFE_API_KEY="$(cat /run/secrets/typesafe_api_key)"
     fi
