@@ -2,7 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,5 +239,137 @@ func TestUnixSocketRoundTripAndErrorSanitization(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "15551112222") {
 		t.Fatalf("socket error leaked JID: %q", err.Error())
+	}
+}
+
+func TestIncomingMetaEndpointExactJSONKeysAndUnconfigured(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+
+	// 1. Unconfigured daemon: POST /incoming-meta returns HTTP 200 with configured=false and empty list.
+	emptyAL, err := allowlist.New(types.EmptyJID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stUnconf, err := store.Open(filepath.Join(dir, "unconf.db"), emptyAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stUnconf.Close()
+
+	dUnconf := NewDaemon(Config{StateDir: dir, NowFunc: func() time.Time { return now }}, emptyAL, stUnconf, &fakeTransport{paired: false, connected: false}, nil)
+	req := httptest.NewRequest(http.MethodPost, "/incoming-meta", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	dUnconf.HTTPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unconfigured /incoming-meta status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var unconfRaw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &unconfRaw); err != nil {
+		t.Fatalf("decode unconfigured JSON: %v", err)
+	}
+	if unconfRaw["configured"] != false {
+		t.Fatalf("expected configured=false, got %v", unconfRaw["configured"])
+	}
+	msgsAny, ok := unconfRaw["messages"].([]any)
+	if !ok || len(msgsAny) != 0 {
+		t.Fatalf("expected messages=[], got %#v", unconfRaw["messages"])
+	}
+
+	// 2. Configured daemon with incoming + outgoing messages: pin exact JSON key set (no body/jid/read_at).
+	al, _ := allowlist.New(allowed)
+	st, err := store.Open(filepath.Join(dir, "conf.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.InsertMessage(ctx, store.Message{
+		ID: "secret-in-1", ChatJID: allowed, Timestamp: now.Add(-10 * time.Second),
+		FromMe: false, Origin: store.OriginContact, Body: "TOP_SECRET_BODY_DO_NOT_LEAK", MediaType: "image",
+	}, nil)
+	_ = st.InsertMessage(ctx, store.Message{
+		ID: "out-1", ChatJID: allowed, Timestamp: now.Add(-5 * time.Second),
+		FromMe: true, Origin: store.OriginAgent, Body: "my outbound",
+	}, nil)
+
+	d := NewDaemon(Config{StateDir: dir, NowFunc: func() time.Time { return now }}, al, st, &fakeTransport{paired: true, connected: true}, nil)
+
+	// Test Unix-seconds since AND exact JSON schema over HTTP handler.
+	sinceBody := fmt.Sprintf(`{"since":"%d","limit":50}`, now.Add(-20*time.Second).Unix())
+	req2 := httptest.NewRequest(http.MethodPost, "/incoming-meta", strings.NewReader(sinceBody))
+	rec2 := httptest.NewRecorder()
+	d.HTTPHandler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("configured /incoming-meta status = %d, want 200 (body=%s)", rec2.Code, rec2.Body.String())
+	}
+	rawStr := rec2.Body.String()
+	if strings.Contains(rawStr, "TOP_SECRET_BODY_DO_NOT_LEAK") || strings.Contains(rawStr, "15551112222") {
+		t.Fatalf("response leaked body or JID: %s", rawStr)
+	}
+
+	var top map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &top); err != nil {
+		t.Fatal(err)
+	}
+	wantTopKeys := map[string]bool{
+		"v": true, "configured": true, "paired": true, "connected": true,
+		"logged_out": true, "outdated": true, "truncated": true, "messages": true,
+	}
+	if len(top) != len(wantTopKeys) {
+		t.Fatalf("top-level keys = %v, want exact set %v", top, wantTopKeys)
+	}
+	for k := range wantTopKeys {
+		if _, ok := top[k]; !ok {
+			t.Fatalf("missing top-level key %q", k)
+		}
+	}
+	items := top["messages"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 incoming message, got %d (%v)", len(items), items)
+	}
+	m0 := items[0].(map[string]any)
+	if len(m0) != 2 || m0["id"] != "secret-in-1" || int64(m0["ts"].(float64)) != now.Add(-10*time.Second).Unix() {
+		t.Fatalf("expected exact keys {id, ts}, got %#v", m0)
+	}
+
+	// RFC3339 since also works, and invalid since returns HTTP 400.
+	rfcBody := fmt.Sprintf(`{"since":%q}`, now.Add(-10*time.Second).Format(time.RFC3339))
+	req3 := httptest.NewRequest(http.MethodPost, "/incoming-meta", strings.NewReader(rfcBody))
+	rec3 := httptest.NewRecorder()
+	d.HTTPHandler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("RFC3339 since status = %d, want 200", rec3.Code)
+	}
+
+	reqBad := httptest.NewRequest(http.MethodPost, "/incoming-meta", strings.NewReader(`{"since":"not-a-ts"}`))
+	recBad := httptest.NewRecorder()
+	d.HTTPHandler().ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("bad since status = %d, want 400", recBad.Code)
+	}
+
+	// Client round-trip over Unix socket.
+	sockCtx, sockCancel := context.WithCancel(context.Background())
+	defer sockCancel()
+	sockPath := filepath.Join(dir, "meta.sock")
+	go func() {
+		_ = ServeUnix(sockCtx, sockPath, d.HTTPHandler())
+	}()
+	cli := NewClient(sockPath)
+	var resp IncomingMetaResponse
+	for i := 0; i < 20; i++ {
+		resp, err = cli.IncomingMeta(ctx, IncomingMetaRequest{Limit: 50})
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("client.IncomingMeta failed: %v", err)
+	}
+	if resp.V != 1 || !resp.Configured || !resp.Paired || !resp.Connected || len(resp.Messages) != 1 || resp.Messages[0].ID != "secret-in-1" {
+		t.Fatalf("unexpected client IncomingMeta response: %+v", resp)
 	}
 }
