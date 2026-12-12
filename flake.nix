@@ -4361,6 +4361,7 @@
         ./hosts/devbox/em-ci-failover.nix
         ./hosts/devbox/em-stack-monitor.nix
         ./hosts/devbox/nix-gc-floor.nix
+        ./hosts/devbox/call-copilot.nix
         ./hosts/devbox/credo-diff-sweep.nix
         ./hosts/devbox/em-history-shell.nix
       ];
