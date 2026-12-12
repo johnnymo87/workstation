@@ -143,7 +143,7 @@
       # Server half of EM's sandboxed history shell; deployed by hosts/devbox/em-history-shell.nix.
       em-history-shell = p.callPackage ./pkgs/em-history-shell { };
       # DevCycle CLI. Provides BOTH `dvc` (CLI, on PATH via home.base.nix) and
-      # `dvc-mcp` (the local MCP server opencode-config.nix wires up), so the
+      # `dvc-mcp` (the local MCP server users/dev/mcp-catalog.nix wires up), so the
       # two can never drift to different @devcycle/cli versions.
       dvc = p.callPackage ./pkgs/dvc { };
       figma-mcp-server = p.callPackage ./pkgs/figma-mcp-server { };
@@ -2852,45 +2852,6 @@
         touch $out
       '';
 
-      # Locks the serve-canary's staleness comparison to a store-path PREFIX
-      # match. On 2026-08-01 an operator hand-wrote the full-path form
-      # (`readlink -f profile` vs `readlink /proc/<pid>/exe`), which reports
-      # STALE unconditionally because bin/opencode execs bin/.opencode-wrapped,
-      # and restarted the whole serve pool on that false signal, killing live
-      # sessions. The deployed canary was already correct -- and had no test at
-      # all, so nothing would have caught it regressing into that form.
-      # Bash-only; adds seconds. See pkgs/opencode-store-prefix-sh/test.sh.
-      #
-      # The positive path (an executable, correctly shaped reference resolves to
-      # its prefix) needs a REAL /nix/store path: the shape gate is anchored at
-      # the literal /nix/store, and a test may not write there. Without a fixture
-      # the assertion SKIPped -- and SKIPping is what CI actually did, which made
-      # the gate blind to the one regression that fails quiet: a
-      # opencode_reference_prefix that returns "" unconditionally leaves every
-      # pass UNKNOWN, so drift detection is dead forever and no alert ever fires.
-      # Every other assertion expects "", so they all stay green through it.
-      #
-      # So build a throwaway package whose name matches the shape gate and hand
-      # its path to the suite, then assert the assertion RAN. Grepping for the
-      # PASS line is the point: a future edit that drops the env var would
-      # otherwise silently restore the blind spot.
-      # Plugin-load canary logic (E2, workstation-5yox step 2). The canary itself
-      # is a minutely systemd oneshot, and everything hard about it -- byte-offset
-      # windowing over a shared 668MB log, rotation and truncation detection, the
-      # partial-line rule, the latch lifecycle that turns edge detection into
-      # level alerting, and the probe status table -- is invisible in a green
-      # timer. Both of the tempting one-liners for that table are silently wrong
-      # in opposite directions (page on every routine restart, or go permanently
-      # quiet when upstream moves a route), so the table is asserted row by row.
-      #
-      # Registered here because `nix flake check` is all CI runs. That is not a
-      # theoretical concern in this bead: it already shipped a well-designed pin
-      # guard wired into no CI path at all, and #292 landed the same day this was
-      # written because three plugin test harnesses were green and unreachable.
-      #
-      # gawk is a real dependency, not incidental: the partial-line rule uses
-      # gawk's RT to tell a terminated record from a final unterminated one, which
-      # is what stops the canary from consuming a half-written failure line.
       # The mono-root fast-forwarder. Worth a check rather than trusting review:
       # the script decides between fast-forwarding and skipping in a SHARED
       # working tree that holds peer sessions' uncommitted data, so the
@@ -3189,25 +3150,8 @@
         touch $out
       '';
 
-      # ---- assets/opencode/plugins TypeScript suites (bead workstation-dmat) ----
-      #
-      # WHY THESE EXIST: this directory held THREE test harnesses and CI ran
-      # NONE of them -- 205 vitest tests, 34 bun tests, and a 116-line
-      # integration script, all invisible to `nix flake check`. Worse than
-      # absent: `npm test` exited GREEN over the bun suite it never loaded
-      # (vitest's `include` matches *.test.ts, and that file is a bun *.spec.ts),
-      # so the pre-push signal actively said "covered". The same sentence the
-      # opacity guard above earned applies to a test nobody runs.
-      #
-      # Split into separate checks on purpose: CI runs `nix flake check
-      # --keep-going`, so three checks report three independent verdicts in one
-      # run, and the check NAME attributes the failure without reading a log.
-
-      # The bun half (test/*.spec.ts). Needs no node_modules: that suite's
-      # import graph is closed over relative + node: + bun: specifiers only.
-      #
       # Standalone bun unit tests for pkgs/oc-session-list (extracted out of
-      # assets/opencode/plugins/ in workstation-i0hi.12).
+      # opencode's plugin directory in workstation-i0hi.12).
       oc-session-list-unit = devboxPkgs.runCommand "oc-session-list-unit-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.bun devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.coreutils ];
       } ''

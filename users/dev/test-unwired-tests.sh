@@ -36,7 +36,7 @@
 # even though it is the obvious nix instinct, and even though it is sometimes
 # genuinely executed (packages inside the home/system closures built by
 # checks.home-dev, checks.home-cloudbox and checks.nixos-devbox really do run
-# their checkPhase in CI -- pkgs/opencode-plugin-bundle is a live example).
+# their checkPhase in CI).
 #
 # It is rejected because it is exactly where this repo has been fooled before.
 # oc-session-list set doCheck = true and its checkPhase ran `--help`; the
@@ -223,7 +223,7 @@ frontier=()
 
 # Resolve a raw reference against the repo, and against the referrer's dir for
 # the `"$(dirname "${BASH_SOURCE[0]}")/../other/test.sh"` delegation shape used
-# by pkgs/session-state-plugin/test.sh and pkgs/self-compact-plugin/test.sh.
+# by package test scripts that delegate to a sibling's test.sh.
 resolve_ref() {
   local raw="$1" from_dir="$2" cleaned
   cleaned="$(printf '%s' "$raw" | sed -E 's/\$\{[^}]*\}//g; s/\$\([^)]*\)//g; s|^/+||')"
@@ -254,76 +254,20 @@ done
 # ---------------------------------------------------------------------------
 # 4b. Runner-glob channel, with a tripwire.
 #
-# assets/opencode/plugins/test/*.{test,spec}.ts are executed by vitest and bun,
-# which are pointed at the DIRECTORY, so no individual path is ever named. They
-# are reachable -- but only while the two checks that enforce the globs still
-# enforce them. dmat's whole defect was a runner whose include pattern silently
-# stopped matching a file, so trusting a glob permanently would rebuild the
-# original bug. Assert the gates still exist before honouring the glob.
+# pkgs/lgtm-mono/test/*.test.ts are executed by vitest pointed at the
+# DIRECTORY, so no individual path is ever named. They are reachable -- but
+# only while the check that enforces the glob still exists. dmat's whole defect
+# was a runner whose include pattern silently stopped matching a file, so
+# trusting a glob permanently would rebuild the original bug: assert the gate
+# still exists before honouring the glob. Match the ATTRIBUTE DEFINITION, not a
+# bare mention (a renamed attribute leaves prose mentions behind).
+#
+# The scope is *.test.ts ONLY, mirroring exactly what the check runs; a stray
+# test/foo.spec.ts is run by nothing and must stay reported. Widen this glob
+# only in the same breath as the check's own file set.
+# (The opencode plugin and frontdoor glob entries were deleted with those
+# directories in workstation-i0hi.8.)
 # ---------------------------------------------------------------------------
-PLUGIN_TEST_DIR="assets/opencode/plugins/test"
-if [ -d "$PLUGIN_TEST_DIR" ]; then
-  # Match the ATTRIBUTE DEFINITIONS, not bare mentions. Verified by mutation:
-  # renaming `plugin-vitest = ...` left two prose mentions behind, so a
-  # substring test kept honouring the glob for a gate that no longer existed.
-  if grep -qE '^[[:space:]]*plugin-vitest[[:space:]]*=' flake.nix \
-     && grep -qE '^[[:space:]]*plugin-test-coverage[[:space:]]*=' flake.nix; then
-    for f in "$PLUGIN_TEST_DIR"/*.test.ts; do
-      [ -f "$f" ] && reached["$f"]=1
-    done
-  else
-    bad "the plugin-vitest / test-runner-coverage checks that make"
-    printf '      %s/ reachable are gone from flake.nix. Either restore them or\n' "$PLUGIN_TEST_DIR" >&2
-    printf '      stop treating that directory as glob-covered here.\n' >&2
-  fi
-fi
-
-# pkgs/opencode-frontdoor/test/*.test.ts, same channel, same tripwire shape
-# (bead workstation-5m47). Run by `checks.frontdoor-vitest`, which invokes
-# vitest against the directory.
-#
-# WHY A SECOND HARDCODED ENTRY IS NOT THE CENTRAL LIST THIS REPO REJECTED.
-# That argument was litigated for DEBT declarations, and it turns on decay
-# DIRECTION. A stale exemption keeps excusing a file: it decays silently, in
-# the dangerous direction, which is why those live as markers in the file. A
-# stale entry HERE decays loudly and safely -- rename or move the directory and
-# the glob stops matching, so its files report as unwired and CI goes red;
-# delete it and the `[ -d ]` test makes the entry inert.
-#
-# The inverse design -- a `.glob-covered-by` dotfile in the test directory
-# naming its check -- was considered and REJECTED for the same reason. That
-# marker would assert "I AM covered", and this script cannot evaluate nix to
-# falsify it, so a wrong one fails SILENTLY: exactly the direction section 3
-# above refuses to accept, and a self-service channel for laundering any
-# directory into "covered" by naming any attribute that happens to exist.
-# Editing this guard is deliberately higher ceremony than dropping a dotfile;
-# a coverage claim should be reviewed in the most sceptical file in the repo.
-#
-# NOTE the scope is *.test.ts ONLY, unlike the plugin entry above, and that is
-# deliberate rather than an omission: it mirrors EXACTLY what that check's own
-# on-disk-vs-actually-ran set diff enforces (`find test -name '*.test.ts'`). A
-# stray test/foo.spec.ts is NOT run by that check, so certifying it here would
-# rebuild the dmat defect inside the fix for it -- covered on paper, executed
-# by nothing. Widen this glob only in the same breath as the check's find(1).
-FRONTDOOR_TEST_DIR="pkgs/opencode-frontdoor/test"
-if [ -d "$FRONTDOOR_TEST_DIR" ]; then
-  # One attribute, where the plugin entry above demands three. Weaker than that
-  # precedent, and worth naming: the plugins have a dependency-free bash
-  # sibling (plugin-test-coverage) that independently audits the runner claims,
-  # and the frontdoor has no equivalent. What backs this entry instead is
-  # INSIDE the check -- a skip census and a set diff of on-disk vs executed
-  # files -- which this script cannot see and cannot enforce.
-  if grep -qE '^[[:space:]]*frontdoor-vitest[[:space:]]*=' flake.nix; then
-    for f in "$FRONTDOOR_TEST_DIR"/*.test.ts; do
-      [ -f "$f" ] && reached["$f"]=1
-    done
-  else
-    bad "the frontdoor-vitest check that makes $FRONTDOOR_TEST_DIR/ reachable is"
-    printf '      gone from flake.nix. Either restore it or stop treating that\n' >&2
-    printf '      directory as glob-covered here.\n' >&2
-  fi
-fi
-
 LGTM_MONO_TEST_DIR="pkgs/lgtm-mono/test"
 if [ -d "$LGTM_MONO_TEST_DIR" ]; then
   if grep -qE '^[[:space:]]*lgtm-mono-vitest[[:space:]]*=' flake.nix; then
