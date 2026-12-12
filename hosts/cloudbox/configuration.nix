@@ -7142,14 +7142,12 @@ EOF
     linger = true;  # Allow user services to run without active login
     openssh.authorizedKeys.keys = [
       (import ../ssh-keys.nix).jonathanMldsa
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjoX7P9gYCGqSbqoIvy/seqAbtzbLAdhaGCYRRVbDR2 johnnymo87@gmail.com"
     ];
   };
 
   # Root SSH key for bootstrap (google-compute-config.nix handles root separately)
   users.users.root.openssh.authorizedKeys.keys = [
     (import ../ssh-keys.nix).jonathanMldsa
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjoX7P9gYCGqSbqoIvy/seqAbtzbLAdhaGCYRRVbDR2 johnnymo87@gmail.com"
   ];
 
   security.sudo.wheelNeedsPassword = false;
