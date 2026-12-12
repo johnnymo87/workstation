@@ -172,7 +172,7 @@ workstation/
 │   ├── home.cloudbox.nix  # Cloudbox-only (identity, sops secrets, work tools)
 │   ├── home.darwin.nix    # macOS-only (launchd, ensure-projects, dotfiles migration)
 │   ├── opencode-config.nix  # OpenCode managed config + agents
-│   └── opencode-skills.nix  # System-wide OpenCode skills deployed to ~/.agents/skills/
+│   └── agent-skills.nix  # System-wide OpenCode skills deployed to ~/.agents/skills/
 ├── pkgs/                  # Self-packaged tools (auto-updated by nix-update)
 │   ├── dd-cli/            # Datadog CLI (installed as editable Python tool via home.activation.installDdCli in home.base.nix)
 │   ├── beads/             # Distributed issue tracker
@@ -248,7 +248,7 @@ Corollary worth internalising: comparing your branch against `main` proves
 nothing if you run *both* with the same broken flag. Identical failures are
 consistent with "pre-existing repo breakage" and with "my invocation is
 wrong," and only varying the invocation separates them. See
-[Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/opencode/skills/attributing-causes/SKILL.md)
+[Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/agents/skills/attributing-causes/SKILL.md)
 on interrogating the instrument.
 
 **A 404 from api.github.com fetching `claude-failover-proxy-<ver>-linux-arm64`

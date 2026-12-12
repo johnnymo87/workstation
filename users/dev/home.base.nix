@@ -392,7 +392,7 @@ let
   #
   # Reads BUILDBUDDY_HOST and BUILDBUDDY_API_KEY from env. Both are provisioned
   # per-platform via the standard secrets pattern (sops on cloudbox, Keychain
-  # on macOS). See assets/opencode/skills/using-buildbuddy/SKILL.md.
+  # on macOS). See assets/agents/skills/using-buildbuddy/SKILL.md.
   bb-test-log = pkgs.writeShellApplication {
     name = "bb-test-log";
     runtimeInputs = [ pkgs.curl pkgs.jq ];

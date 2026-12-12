@@ -14,7 +14,7 @@ For generic skill-authoring discipline (TDD-for-skills, frontmatter rules, struc
 | Skill is about... | Put it in | Deploy |
 |---|---|---|
 | **One specific repo** (its config, its workflows, its conventions) | `<repo>/.agents/skills/<name>/SKILL.md` | None — auto-discovered when CWD is inside that repo |
-| **A workflow usable from any project** (creating PRs, using gws, fetching Atlassian content, etc.) | `~/projects/workstation/assets/opencode/skills/<name>/` + register in `users/dev/opencode-skills.nix` | home-manager switch — symlinks into `~/.agents/skills/` |
+| **A workflow usable from any project** (creating PRs, using gws, fetching Atlassian content, etc.) | `~/projects/workstation/assets/agents/skills/<name>/` + register in `users/dev/agent-skills.nix` | home-manager switch — symlinks into `~/.agents/skills/` |
 
 System-wide skills deploy to `~/.agents/skills/` because it is the cross-tool root: opencode scans it (as an "external" root, alongside `~/.claude/skills/`) and goose treats it as its canonical global skills directory. **Deploy each skill to exactly one root.** opencode keys skills by frontmatter `name`, and on a collision the winner is whichever file finished parsing last (parsing is concurrent), so a second copy under `~/.config/opencode/skills/` gives an undefined winner, not an override. `~/.config/agents/skills/` is scanned by goose but not by opencode, so don't use it either.
 
@@ -50,8 +50,8 @@ That's it.
 
 **Use when:** the skill is general workflow guidance you want available in every project.
 
-1. Create `~/projects/workstation/assets/opencode/skills/<gerund-name>/SKILL.md` (and optional `REFERENCE.md`, helper scripts).
-2. Register in `~/projects/workstation/users/dev/opencode-skills.nix`:
+1. Create `~/projects/workstation/assets/agents/skills/<gerund-name>/SKILL.md` (and optional `REFERENCE.md`, helper scripts).
+2. Register in `~/projects/workstation/users/dev/agent-skills.nix`:
    ```nix
    crossPlatformSkills = [
      # ...
@@ -68,9 +68,9 @@ That's it.
    ```nix
    yourSkillExtras = {
      "${skillsDir}/your-new-skill/REFERENCE.md".source =
-       "${assetsPath}/opencode/skills/your-new-skill/REFERENCE.md";
+       "${assetsPath}/agents/skills/your-new-skill/REFERENCE.md";
      "${skillsDir}/your-new-skill/helper.sh" = {
-       source = "${assetsPath}/opencode/skills/your-new-skill/helper.sh";
+       source = "${assetsPath}/agents/skills/your-new-skill/helper.sh";
        executable = true;
      };
    };
@@ -95,14 +95,14 @@ That's it.
 | Skill location | What to do |
 |---|---|
 | `<repo>/.agents/skills/<name>/SKILL.md` | Edit, commit. Effective immediately for any new OpenCode session run from that repo. |
-| `workstation/assets/opencode/skills/<name>/` | Edit the source, then apply it as in Workflow B step 5 (home-manager switch on NixOS hosts, `home-switch` on macOS) to refresh the symlink target. |
+| `workstation/assets/agents/skills/<name>/` | Edit the source, then apply it as in Workflow B step 5 (home-manager switch on NixOS hosts, `home-switch` on macOS) to refresh the symlink target. |
 | `~/.agents/skills/<name>/` directly | **Don't.** It's either a Nix store symlink (read-only) or it'll be skipped/clobbered on next switch. Edit the source in workstation. |
 | `~/projects/superpowers/skills/<name>/` | That's the upstream superpowers repo (deployed via `mkOutOfStoreSymlink`). Commit and push there separately; live immediately on next session. |
 
 ## Workflow D: Renaming or Removing a Skill
 
 1. Move/delete the directory at the source location.
-2. **If system-wide:** also update `users/dev/opencode-skills.nix` — remove from `crossPlatformSkills`/`workOnlySkills`, drop any custom `*Extras` attrset, drop the merge into `home.file`.
+2. **If system-wide:** also update `users/dev/agent-skills.nix` — remove from `crossPlatformSkills`/`workOnlySkills`, drop any custom `*Extras` attrset, drop the merge into `home.file`.
 3. **If repo-local:** also remove any `AGENTS.md` table row.
 4. Apply home-manager (system-wide only). Stale symlinks get cleaned automatically.
 5. **Manually delete any non-symlink leftovers** at `~/.agents/skills/<old-name>/` — see Gotchas §1.
@@ -111,7 +111,7 @@ That's it.
 
 ### 1. "Existing file ... will be skipped since they are the same"
 
-If you prototyped a skill manually under `~/.agents/skills/<name>/` *before* mirroring to `assets/opencode/skills/`, home-manager will detect that the deployed file already exists with identical content and **skip writing the symlink**. The skill works, but it's not actually under home-manager's management — next time the source changes, the deployed file will be stale.
+If you prototyped a skill manually under `~/.agents/skills/<name>/` *before* mirroring to `assets/agents/skills/`, home-manager will detect that the deployed file already exists with identical content and **skip writing the symlink**. The skill works, but it's not actually under home-manager's management — next time the source changes, the deployed file will be stale.
 
 **Symptom:**
 ```bash
@@ -138,7 +138,7 @@ ls -la ~/.agents/skills/your-skill/   # should now be symlinks
 
 ### 3. Wrong placement: repo-local content deployed system-wide
 
-If you put a repo-specific skill in `assets/opencode/skills/` by mistake, it deploys system-wide and fires in projects where it doesn't apply — confusing scope and noise in `<available_skills>`. Test: would this skill make sense if I were working in some other repo? If no, it belongs in `<repo>/.agents/skills/`.
+If you put a repo-specific skill in `assets/agents/skills/` by mistake, it deploys system-wide and fires in projects where it doesn't apply — confusing scope and noise in `<available_skills>`. Test: would this skill make sense if I were working in some other repo? If no, it belongs in `<repo>/.agents/skills/`.
 
 ### 4. Wrong placement: general workflow buried in one repo
 
@@ -156,8 +156,8 @@ Default `home.file."path".source = ...` deploys read-only and **not executable**
 
 `assetsPath` comes from the flake source, and **Nix flakes only snapshot
 git-tracked files** (tracked or staged in the index). If you register a new
-skill in `opencode-skills.nix` (a tracked file — its edit *is* seen) but never
-`git add` the new `assets/opencode/skills/<name>/SKILL.md`, the switch builds a
+skill in `agent-skills.nix` (a tracked file — its edit *is* seen) but never
+`git add` the new `assets/agents/skills/<name>/SKILL.md`, the switch builds a
 generation that knows to deploy the skill but copies **no content** for it. You
 get a deployed symlink pointing at a store path that lacks the file — a dangling
 link — and OpenCode logs:
@@ -183,8 +183,8 @@ new generation copies real content and the symlink resolves.
 | Action | Where |
 |--------|-------|
 | Repo-local skill source | `<repo>/.agents/skills/<name>/` |
-| System-wide skill source | `~/projects/workstation/assets/opencode/skills/<name>/` |
-| System-wide registration | `~/projects/workstation/users/dev/opencode-skills.nix` |
+| System-wide skill source | `~/projects/workstation/assets/agents/skills/<name>/` |
+| System-wide registration | `~/projects/workstation/users/dev/agent-skills.nix` |
 | Apply system-wide changes (devbox) | `nix run home-manager -- switch --flake .#dev` |
 | Apply system-wide changes (cloudbox) | `nix run home-manager -- switch --flake .#cloudbox` |
 | Apply system-wide changes (macOS) | `home-switch` (no root) |

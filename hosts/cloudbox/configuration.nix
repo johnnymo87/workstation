@@ -449,7 +449,7 @@ in
       };
       # BuildBuddy host + org API key (read-only). Used by `bb` CLI and the
       # bb-test-log helper to fetch raw test logs from the BuildBuddy
-      # enterprise API. See assets/opencode/skills/using-buildbuddy.
+      # enterprise API. See assets/agents/skills/using-buildbuddy.
       buildbuddy_host = {
         owner = "dev";
         group = "dev";
@@ -1786,7 +1786,7 @@ in
         # An absent file disables the feature and logs loudly rather than
         # silently watching nothing.
         "LGTM_ROLLOUT_CONFIG=/home/dev/.config/lgtm/rollout.yml"
-        # The watcher script, deployed by users/dev/opencode-skills.nix. Stated
+        # The watcher script, deployed by users/dev/agent-skills.nix. Stated
         # explicitly so a change to the built-in default (shepherd/src/rollout.ts
         # ROLLOUT_SCRIPT) cannot silently move it. The path is also quoted into
         # wake payloads, so a stale value would both fail the sweep (exit 2 ->

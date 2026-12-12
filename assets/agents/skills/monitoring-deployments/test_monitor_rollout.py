@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for monitor-rollout.py.
 
-Run: python3 assets/opencode/skills/monitoring-deployments/test_monitor_rollout.py
+Run: python3 assets/agents/skills/monitoring-deployments/test_monitor_rollout.py
 
 Wired into CI as the `monitor-rollout` flake check (see flake.nix), which
 invokes this file directly.

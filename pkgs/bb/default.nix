@@ -1,6 +1,6 @@
 # BuildBuddy CLI -- Bazelisk wrapper plus subcommands for BuildBuddy
 # (login, view, download, ...). We use it primarily as a CLI surface to the
-# BuildBuddy enterprise API; see assets/opencode/skills/using-buildbuddy for
+# BuildBuddy enterprise API; see assets/agents/skills/using-buildbuddy for
 # the bb-test-log workflow built on top.
 #
 # Upstream releases prebuilt binaries per OS/arch on GitHub. The binaries are

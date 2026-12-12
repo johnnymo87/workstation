@@ -1,4 +1,4 @@
-# goose role recipes generated from assets/opencode/agents/*.md (one source of
+# goose role recipes generated from assets/agents/roles/*.md (one source of
 # truth with opencode). Output: $out/roles/<role>.yaml + $out/unscoped.yaml.
 # Deployed as ONE directory symlink (users/dev/goose-roles.nix): goose reads
 # recipe files with O_NOFOLLOW, so per-file home-manager symlinks are skipped.

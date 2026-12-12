@@ -2110,7 +2110,7 @@ down and its silence means nothing. This host has no second leg.
     "L+ %h/.local/state/honk/secret - - - - /run/secrets/pigeon_goose_acp_token"
   ];
 
-  # `coordinator` is installed on every host by users/dev/opencode-skills.nix.
+  # `coordinator` is installed on every host by users/dev/agent-skills.nix.
 
   # Single-contact scoped WhatsApp daemon backing the `whatsapp` MCP server
   # (users/dev/mcp-catalog.nix). Owns the single whatsmeow linked-device

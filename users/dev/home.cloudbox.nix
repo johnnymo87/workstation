@@ -1701,7 +1701,7 @@ lib.mkIf isCloudbox {
     executable = true;
   };
 
-  # `coordinator` is installed on every host by users/dev/opencode-skills.nix.
+  # `coordinator` is installed on every host by users/dev/agent-skills.nix.
 
   home.file.".config/lanes/expect-maven-renovate" = lib.mkIf laneWatchExpected {
     text = ''

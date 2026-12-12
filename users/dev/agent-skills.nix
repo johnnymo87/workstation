@@ -22,7 +22,7 @@ let
   # Every skill deploys verbatim on every host. (Until 2026-11-02 devbox got a
   # perl-rendered shepherding-pull-requests naming adversarial-reviewer-astra
   # as its pre-PR reviewer; the opus twin is now the default everywhere.)
-  mkSkillSource = name: "${assetsPath}/opencode/skills/${name}/SKILL.md";
+  mkSkillSource = name: "${assetsPath}/agents/skills/${name}/SKILL.md";
 
   mkSkill = name: {
     "${skillsDir}/${name}/SKILL.md".source = mkSkillSource name;
@@ -167,21 +167,21 @@ let
   # beads has additional reference files
   beadsReferences = {
     "${skillsDir}/beads/references/BOUNDARIES.md".source =
-      "${assetsPath}/opencode/skills/beads/references/BOUNDARIES.md";
+      "${assetsPath}/agents/skills/beads/references/BOUNDARIES.md";
     "${skillsDir}/beads/references/CLI_REFERENCE.md".source =
-      "${assetsPath}/opencode/skills/beads/references/CLI_REFERENCE.md";
+      "${assetsPath}/agents/skills/beads/references/CLI_REFERENCE.md";
     "${skillsDir}/beads/references/DEPENDENCIES.md".source =
-      "${assetsPath}/opencode/skills/beads/references/DEPENDENCIES.md";
+      "${assetsPath}/agents/skills/beads/references/DEPENDENCIES.md";
     "${skillsDir}/beads/references/WORKFLOWS.md".source =
-      "${assetsPath}/opencode/skills/beads/references/WORKFLOWS.md";
+      "${assetsPath}/agents/skills/beads/references/WORKFLOWS.md";
   };
 
   # using-atlassian has a reference file and an executable helper script
   atlassianExtras = {
     "${skillsDir}/using-atlassian/REFERENCE.md".source =
-      "${assetsPath}/opencode/skills/using-atlassian/REFERENCE.md";
+      "${assetsPath}/agents/skills/using-atlassian/REFERENCE.md";
     "${skillsDir}/using-atlassian/confluence-to-md.sh" = {
-      source = "${assetsPath}/opencode/skills/using-atlassian/confluence-to-md.sh";
+      source = "${assetsPath}/agents/skills/using-atlassian/confluence-to-md.sh";
       executable = true;
     };
   };
@@ -193,15 +193,15 @@ let
     "${skillsDir}/reading-jsm-portal-requests/jsm-request.sh".source =
       pkgs.writeShellScript "jsm-request.sh" ''
         export PATH=${lib.makeBinPath [ pkgs.curl pkgs.jq pkgs.coreutils pkgs.gnused ]}:$PATH
-        exec ${pkgs.bash}/bin/bash ${assetsPath}/opencode/skills/reading-jsm-portal-requests/jsm-request.sh "$@"
+        exec ${pkgs.bash}/bin/bash ${assetsPath}/agents/skills/reading-jsm-portal-requests/jsm-request.sh "$@"
       '';
     "${skillsDir}/reading-jsm-portal-requests/jsm-write.sh".source =
       pkgs.writeShellScript "jsm-write.sh" ''
         export PATH=${lib.makeBinPath [ pkgs.curl pkgs.jq pkgs.coreutils pkgs.gnused ]}:$PATH
-        exec ${pkgs.bash}/bin/bash ${assetsPath}/opencode/skills/reading-jsm-portal-requests/jsm-write.sh "$@"
+        exec ${pkgs.bash}/bin/bash ${assetsPath}/agents/skills/reading-jsm-portal-requests/jsm-write.sh "$@"
       '';
     "${skillsDir}/reading-jsm-portal-requests/WRITING.md".source =
-      "${assetsPath}/opencode/skills/reading-jsm-portal-requests/WRITING.md";
+      "${assetsPath}/agents/skills/reading-jsm-portal-requests/WRITING.md";
   };
 
   # shepherding-pull-requests has linked reference files. SKILL.md links to
@@ -209,29 +209,29 @@ let
   # mkSkill deploys SKILL.md only.
   shepherdingExtras = {
     "${skillsDir}/shepherding-pull-requests/reference/lgtm-review-mechanics.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/lgtm-review-mechanics.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/lgtm-review-mechanics.md";
     "${skillsDir}/shepherding-pull-requests/reference/retired-wake-scheduling.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/retired-wake-scheduling.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/retired-wake-scheduling.md";
     "${skillsDir}/shepherding-pull-requests/reference/common-mistakes.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/common-mistakes.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/common-mistakes.md";
     "${skillsDir}/shepherding-pull-requests/reference/pre-pr-checks.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/pre-pr-checks.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/pre-pr-checks.md";
     "${skillsDir}/shepherding-pull-requests/reference/shepherd.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/shepherd.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/shepherd.md";
     "${skillsDir}/shepherding-pull-requests/reference/threads.md".source =
-      "${assetsPath}/opencode/skills/shepherding-pull-requests/reference/threads.md";
+      "${assetsPath}/agents/skills/shepherding-pull-requests/reference/threads.md";
   };
 
   # formatting-slack-messages has a linked reference file (deployed on all hosts)
   formattingSlackExtras = {
     "${skillsDir}/formatting-slack-messages/REFERENCE.md".source =
-      "${assetsPath}/opencode/skills/formatting-slack-messages/REFERENCE.md";
+      "${assetsPath}/agents/skills/formatting-slack-messages/REFERENCE.md";
   };
 
   # monitoring-deployments has an executable rollout-monitoring python script
   monitoringDeploymentsExtras = {
     "${skillsDir}/monitoring-deployments/monitor-rollout.py" = {
-      source = "${assetsPath}/opencode/skills/monitoring-deployments/monitor-rollout.py";
+      source = "${assetsPath}/agents/skills/monitoring-deployments/monitor-rollout.py";
       executable = true;
     };
   };
@@ -420,7 +420,7 @@ let
             echo "fetchConfluenceSkills: WARNING: page $page_id is readable over REST (HTTP 200) but the nvim fetch produced nothing. The fetch uses the GraphQL gateway, not REST, so this is most likely a client-side fault (atlassian.lua / nvim) or a bad ATLASSIAN_CLOUD_ID — see the nvim output below." >&2
             ;;
           404)
-            echo "fetchConfluenceSkills: WARNING: page $page_id not found (HTTP 404) — deleted, moved, or not visible to $ATLASSIAN_EMAIL. Fix or drop the entry for $skill_name in users/dev/opencode-skills.nix." >&2
+            echo "fetchConfluenceSkills: WARNING: page $page_id not found (HTTP 404) — deleted, moved, or not visible to $ATLASSIAN_EMAIL. Fix or drop the entry for $skill_name in users/dev/agent-skills.nix." >&2
             ;;
           *)
             echo "fetchConfluenceSkills: WARNING: page $page_id returned HTTP $page_code." >&2

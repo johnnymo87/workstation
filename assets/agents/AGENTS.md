@@ -15,8 +15,8 @@ silently skips a global hints file whose real path is outside `~/.agents`, which
 a home-manager store link is). Edits made here are overwritten on the next
 switch; change the source.
 
-Skills sources live in `assets/opencode/skills/` of the same repo. They're
-deployed to `~/.agents/skills/` by `users/dev/opencode-skills.nix`, where both
+Skills sources live in `assets/agents/skills/` of the same repo. They're
+deployed to `~/.agents/skills/` by `users/dev/agent-skills.nix`, where both
 opencode and goose discover them.
 
 ## Skills
@@ -24,7 +24,7 @@ opencode and goose discover them.
 Both harnesses discover skills natively (opencode via `available_skills` in the
 system prompt; goose via its `skills` extension) from `~/.agents/skills/`. The
 canonical list and deployment scope (`cross` vs `work-only`) live in
-`users/dev/opencode-skills.nix` — no hand-maintained duplicate table here.
+`users/dev/agent-skills.nix` — no hand-maintained duplicate table here.
 
 **Ending a turn with something owed to the future?** You cannot remember to do
 it — when the turn ends, nothing runs until someone prompts you. Schedule a
@@ -64,7 +64,7 @@ bootstrap path) are in that harness's own instructions file.
 
 The oracle (read-only advisor) and the adversarial reviewer exist in both
 harnesses, generated from the same agent definitions
-(`assets/opencode/agents/*.md`):
+(`assets/agents/roles/*.md`):
 
 - **opencode:** Task-tool agents such as `oracle-opus` and
   `adversarial-reviewer-opus`. Which handle to use on which host, and what to do
@@ -228,7 +228,7 @@ Do this instead:
 **Structural enforcement:** the read-only review/advisor subagents
 (`code-reviewer`, `spec-reviewer`, `adversarial-reviewer-opus`,
 `oracle-opus`, and their `-astra` twins) have these git subcommands denied at
-the permission layer (`assets/opencode/agents/*.md`). The twins are generated
+the permission layer (`assets/agents/roles/*.md`). The twins are generated
 from the same source file as the `-opus` agents and only their model pin is
 rewritten, so the denylist is inherited rather than duplicated — there is no
 second copy to forget to update. goose's read-only delegate roles get the

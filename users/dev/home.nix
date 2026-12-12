@@ -29,7 +29,7 @@
     ./codex-lb.nix
     ./agents-instructions.nix
     ./opencode-config.nix
-    ./opencode-skills.nix
+    ./agent-skills.nix
     ./goose-roles.nix
     ./goose-config.nix
     ./goose-providers.nix

@@ -153,7 +153,7 @@
       worktree-guard-hook = p.callPackage ./pkgs/worktree-guard-hook { };
       inherit goose;
       goose-roles = p.callPackage ./pkgs/goose-roles {
-        agentsDir = ./assets/opencode/agents;
+        agentsDir = ./assets/agents/roles;
         inherit ro-shell goose;
         astraProvider = (import ./users/dev/codex-lb-models.nix).provider;
         astraModel = (import ./users/dev/agent-twin-models.nix).astra;
@@ -2629,7 +2629,7 @@
 
       goose-roles-tests = devboxPkgs.runCommand "goose-roles-tests" {
         nativeBuildInputs = [ (devboxPkgs.python3.withPackages (ps: [ ps.pyyaml ])) devboxPkgs.gnugrep ];
-        GOOSE_ROLES_AGENTS_DIR = "${self}/assets/opencode/agents";
+        GOOSE_ROLES_AGENTS_DIR = "${self}/assets/agents/roles";
         ROLES_OUT = (localPkgsFor devboxSystem).goose-roles;   # forces the build + validate
         # The trees home-manager deploys per host (provider differs; users/dev/goose-roles.nix).
         DEPLOYED_ROLES_DEVBOX = self.homeConfigurations.dev.config.home.file.".config/goose/subagent-roles".source;
@@ -4196,7 +4196,7 @@
         # below as a confusing "expected Ran N tests".
         set -o pipefail
         # unittest writes its summary to STDERR, so 2>&1 is load-bearing here.
-        python3 ${self}/assets/opencode/skills/monitoring-deployments/test_monitor_rollout.py 2>&1 \
+        python3 ${self}/assets/agents/skills/monitoring-deployments/test_monitor_rollout.py 2>&1 \
           | tee "$TMPDIR/out.txt"
 
         grep -q '^Ran 36 tests' "$TMPDIR/out.txt" || {
