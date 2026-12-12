@@ -186,6 +186,7 @@
       llm-ledger = p.callPackage ./pkgs/llm-ledger { };
       worker-scorecard = p.callPackage ./pkgs/worker-scorecard { };
       goose-poll-guard = p.callPackage ./pkgs/goose-poll-guard { };
+      call-copilot-tripwire = p.callPackage ./pkgs/call-copilot-tripwire { };
       # The honk rev the probe tests is the honk this flake deploys.
       goose-upgrade-probe = p.callPackage ./pkgs/goose-upgrade-probe { honkRev = honk.rev; };
       lgtm-mono = p.callPackage ./pkgs/lgtm-mono { };
@@ -1969,6 +1970,26 @@
           exit 1
         }
 
+        touch $out
+      '';
+
+      # call-copilot tripwire (bead call-copilot-729.41): classifier rules and
+      # the exit-2 hook contract, run against the BUILT binary. Count PINNED.
+      call-copilot-tripwire-tests = devboxPkgs.runCommand "call-copilot-tripwire-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 ];
+        TRIPWIRE_BIN = "${(localPkgsFor devboxSystem).call-copilot-tripwire}/bin/call-copilot-tripwire";
+      } ''
+        cd ${self}
+        python3 pkgs/call-copilot-tripwire/test_tripwire.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^Ran 7 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 7 tests'. If you added or removed" >&2
+          echo "tests deliberately, update the count here in the same commit." >&2
+          exit 1
+        }
+        grep -q '^OK$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: call-copilot-tripwire suite did not report OK." >&2
+          exit 1
+        }
         touch $out
       '';
 

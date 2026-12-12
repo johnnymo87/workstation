@@ -34,6 +34,7 @@
     ./goose-providers.nix
     ./goose-agent.nix
     ./goose-poll-guard.nix
+    ./call-copilot-tripwire.nix
     ./mcp-catalog.nix
     ./breakglass.nix
     ./tmux.devbox.nix
