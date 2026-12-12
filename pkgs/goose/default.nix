@@ -48,7 +48,11 @@
 #      read to opt out; never offered to recipe sessions or subagents.
 #  12. Rolling memory (off unless configured per session or by env): folds
 #      older history into a first-person memory at turn start. Rewritten as a
-#      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd).
+#      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd) and ported
+#      to in-band compaction on the session's warm cached prefix (observing
+#      Anthropic cache_creation TTL) with standalone fallback on cold prefix/
+#      overflow/refusal/empty/tool-call/output-limit (johnnymo87/goose#58,
+#      patched-1.62.0.3; opt out with GOOSE_STANDALONE_COMPACTION=true).
 #  13. GOOSE_GLOBAL_SKILLS=false limits skill discovery to project skill dirs:
 #      drops the config dir's skills/ and user-scope plugin skill dirs (commit 1c59ef7a2),
 #      and goose's built-in skills (web-search, goose-doc-guide), which 1.60 otherwise
