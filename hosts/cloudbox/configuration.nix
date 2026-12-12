@@ -264,12 +264,11 @@ in
         group = "dev";
         mode = "0400";
       };
-      # Personal Anthropic subscription token. Consumed by the
-      # @ex-machina/opencode-anthropic-auth opencode plugin (loaded by
-      # opencode-serve below) to authenticate against the Anthropic API as
-      # the personal subscription. Despite the secret name and the
-      # CLAUDE_CODE_OAUTH_TOKEN env-var name (which the plugin requires
-      # verbatim), Claude Code itself is not installed.
+      # Personal Anthropic subscription token. Formerly consumed by the
+      # opencode-anthropic-auth plugin; now its only consumer is agent-secret-env,
+      # which goose skips (goose uses Vertex via ADC). Kept in sops. Despite the
+      # secret name and the CLAUDE_CODE_OAUTH_TOKEN env-var name, Claude Code
+      # itself is not installed.
       claude_personal_oauth_token = {
         owner = "dev";
         group = "dev";
@@ -323,7 +322,7 @@ in
           group = "dev";
           mode = "0400";
         };
-      # Google Gemini API key for OpenCode (direct API)
+      # Google Gemini API key (direct API)
       gemini_api_key = {
         owner = "dev";
         group = "dev";
@@ -660,8 +659,8 @@ in
   #
   #  3. Restart=always, not on-failure. systemd counts death by SIGTERM/SIGINT
   #     as a CLEAN exit, so an external `kill` (or an OOM sweep) under
-  #     on-failure leaves pigeon with no serve until someone notices. The
-  #     opencode-serve units use `always` for the same reason.
+  #     on-failure leaves pigeon with no serve until someone notices. Long-running
+  #     daemon units use `always` for the same reason.
   #
   # PROVIDER: cloudbox resolves models through GCP Vertex (active_provider:
   # gcp_vertex_ai in ~/.config/goose/config.yaml), NOT OpenAI as devbox does.
@@ -780,7 +779,7 @@ in
         # instead of 1.60's default 225k limit. Inert on 1.54.
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT=800000"
         # GCP_VERTEX_GEMINI_HOST (Gemini-only host override) is set in ExecStart
-        # from the aigateway intent flag, like opencode's gemini baseURL.
+        # from the aigateway intent flag.
         # cfp's Vertex leg goes through a gateway that attributes each request by the
         # caller's identity, so goose's token must carry the email scope as gcloud's
         # does; with cloud-platform alone the gateway answers 503.
@@ -906,23 +905,22 @@ in
         fi
         export GCP_VERTEX_GEMINI_HOST
 
-        # CLI/tool credentials for goose's tool shells: the same table opencode's
-        # shell-env plugin injects into every bash tool call (GH_TOKEN, Atlassian,
-        # BuildBuddy, DD_PAT, Jenkins, Cloudflare, GOOGLE_CLOUD_PROJECT, ...).
+        # CLI/tool credentials for goose's tool shells: the credential table
+        # (GH_TOKEN, Atlassian, BuildBuddy, DD_PAT, Jenkins, Cloudflare,
+        # GOOGLE_CLOUD_PROJECT, ...).
         # All optional; a missing secret exports nothing and never fails start.
         #
         # SKIPPED: model-provider credentials. goose's provider is Vertex via ADC
         # (above) and no tool a goose shell runs needs them, so this is least
         # privilege (goose itself reads none of these three names).
         #
-        # READ ONCE, AT START. opencode re-reads /run/secrets on every bash call;
-        # goose shells get what was there when this unit last started. A rotated
-        # or newly added secret reaches goose only after
+        # READ ONCE, AT START. Goose shells get what was there when this unit
+        # last started. A rotated or newly added secret reaches goose only after
         # `sudo systemctl restart goose-serve`.
         #
         # REACH: every goose session on this serve gets these -- pigeon's goose
         # launches, the stall-watch coordinator and the maven-renovate recipe
-        # lanes alike -- the same exposure every opencode session already has.
+        # lanes alike.
         source ${agent-secret-env-sh}
         AGENT_SECRET_ENV_SKIP="CLAUDE_CODE_OAUTH_TOKEN GOOGLE_GENERATIVE_AI_API_KEY GEMINI_API_KEY" \
           agent_secret_env_export
@@ -967,11 +965,8 @@ in
       # in system.slice. Every goose tool shell is a child in this cgroup, so
       # its usage is goose plus whatever its sessions run.
       #
-      # 14G + MemorySwapMax=1G: the opencode-serve@ numbers below, for the same
-      # Max-only reasons (h1y6: memory.high stalls instead of killing;
-      # unbounded swap lets the cap relocate into zram). Not true parity: an
-      # opencode tool command runs in its own oc-agent scope (10G), outside its
-      # serve's 14G, while goose's 14G holds goose AND every tool command.
+      # 14G + MemorySwapMax=1G: Max-only reasons (h1y6: memory.high stalls
+      # instead of killing; unbounded swap lets the cap relocate into zram).
       # Nightly peaks over the 30 days to 2026-11-05 were 0.9-3.3G; the one
       # outlier was 28.6G (Oct 20, 133.8G written: a session building, and
       # memory.peak counts page cache, so less of it was unreclaimable). 14G
@@ -999,11 +994,10 @@ in
       # /sys/fs/cgroup/system.slice/goose-serve.service/memory.current first.
       OOMPolicy = "continue";
       # Soft open-files limit (workstation-6w7i.30). systemd's default is 1024
-      # soft / 524288 hard, and goose's tool shells inherit the soft one, while
-      # opencode bash gets 524288. Measured 2026-11-23 on devbox: eternal-machinery's
-      # TEC suite (1980 tests) passes under opencode and errors once under goose
-      # with "Too many open files". Applies when goose starts (restart or the
-      # nightly), not at switch.
+      # soft / 524288 hard, and goose's tool shells inherit the soft one.
+      # Measured 2026-11-23 on devbox: eternal-machinery's TEC suite (1980 tests)
+      # errors with "Too many open files" under the default 1024 limit.
+      # Applies when goose starts (restart or the nightly), not at switch.
       LimitNOFILE = 524288;
     };
   };
@@ -1309,7 +1303,7 @@ in
   '';
 
 
-  # LGTM v2 — context-aware AI PR review via OpenCode
+  # LGTM v2 — context-aware AI PR review
   # Gated behind enableLgtm flag (default: false). Flip the let-binding
   # at the top of this file to activate. The service exists in the config
   # only when enabled, so flake evaluation is unaffected when disabled.
@@ -1354,16 +1348,8 @@ in
       # starting the next, so a mid-burst kill loses at most the one in flight
       # (the ~30s launch window in lgtm-4wq), not the burst.
       TimeoutStartSec = 1140;
-      # NB: default KillMode=control-group is correct here. The old
-      # KillMode=process was a run-mode artifact (lgtm-a3r removed run mode):
-      # it kept systemd from SIGKILLing detached `opencode run` review children
-      # when the oneshot ExecStart exited. Serve mode spawns no such children —
-      # opencode-launch is pure HTTP to the serve pool and the sessions run in
-      # opencode-serve-pool.target's own cgroup. (lgtm-j6k)
-      #
-      # But the control-group kill does NOT reach everything the cycle starts,
-      # and the gap is exactly the one that turned one stall into a 3h outage
-      # on 2026-10-16 (lgtm-jeyw). The bazel shim runs every bazel client in its
+      # NB: default KillMode=control-group is correct here.
+      # The bazel shim runs every bazel client in its
       # own `systemd-run --scope` under bazel.slice, OUTSIDE this cgroup. When a
       # timeout killed the cycle, its stuck bazel clients survived, kept their
       # server busy, and every later cycle queued behind them. Nothing the cycle
@@ -2210,7 +2196,7 @@ Check:
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" ];
     # /run/wrappers first so the setuid shims beat the plain copies in
-    # system-path (see the opencode-serve@ path comment above).
+    # system-path.
     path = [ "/run/wrappers" config.system.path "/home/dev/.nix-profile" ];
     serviceConfig = {
       Type = "simple";
@@ -2949,10 +2935,9 @@ EOF
     # missing or the secret is unavailable.
 
     # bazel lives at /home/dev/.local/bin/bazel (symlink into ~/.nix-profile),
-    # docker is in system path, coreutils via system path. Same recipe as
-    # opencode-serve.
+    # docker is in system path, coreutils via system path.
     # /run/wrappers first so the setuid shims beat the plain copies in
-    # system-path (see the opencode-serve@ path comment above).
+    # system-path.
     path = [ "/run/wrappers" config.system.path "/home/dev/.nix-profile" "/home/dev/.local" ];
 
     # Never let `nixos-rebuild switch` restart this unit on a config change:
@@ -3113,7 +3098,7 @@ EOF
           # fire a fresh page) on every transition within one episode.
           alert down "down" "aigateway was '$ACTIVE' while ${aigatewayFlag} says it should be up; the canary is starting it.
 
-While it was down, every opencode gemini turn failed ECONNREFUSED on :8080, and
+While it was down, every Gemini turn failed ECONNREFUSED on :8080, and
 cfp's Vertex leg had no backend (the Claude path only survives this while cfp is
 over budget and routing to Max).
 
@@ -3258,8 +3243,8 @@ Forensics: $DUMP"
   # claude-failover-proxy (cfp) — the budget-gated failover ROUTER that sits in
   # front of the work aigateway (under-budget -> Vertex) and TeamClaude
   # (over-budget -> personal Claude Max), session-sticky with idle migration
-  # (8fe.14 / T13a). Listens on 127.0.0.1:8789. opencode's
-  # google-vertex-anthropic baseURL is flipped to this in T13b.
+  # (8fe.14 / T13a). Listens on 127.0.0.1:8789. Claude requests
+  # through Vertex route to this port.
   #
   # BIND ADDRESS (corrected 2026-07-26). This comment previously claimed cfp
   # "binds all interfaces" but ":8789 stays private via GCP's default-deny
@@ -3409,7 +3394,7 @@ Forensics: $DUMP"
       ''}";
       # Restart=ALWAYS, not on-failure (2026-08-06 outage, 36 minutes).
       #
-      # cfp is the baseURL of opencode's google-vertex-anthropic provider, so a
+      # cfp sits in the Anthropic request path, so a
       # dead :8789 is not a degraded mode — it is an immediate ECONNREFUSED on
       # every Claude request, fleet-wide ("Cannot connect to API: Unable to
       # connect", AI_APICallError).
@@ -3426,10 +3411,9 @@ Forensics: $DUMP"
       # accident of the app's exit path, not of the unit config. See bead
       # workstation-cfp-restart-audit.)
       Restart = "always";
-      # 5s, down from 10s: matches opencode-frontdoor, the other loopback SPOF
-      # in the request path. Every second here is a second of hard failures for
-      # every live session, and cfp's startup is network-tolerant (it binds and
-      # logs before any upstream call), so there is nothing to wait for.
+      # 5s, down from 10s: bounds hard failures for live sessions, and cfp's
+      # startup is network-tolerant (it binds and logs before any upstream
+      # call), so there is nothing to wait for.
       RestartSec = 5;
     };
     # Rate limiting DISABLED deliberately (default is 5 starts / 10s, after
@@ -3553,10 +3537,9 @@ Forensics: $DUMP"
           [ "$DOWN_N" -ge 2 ] || exit 0
 
           DOWN_TEXT=$(cat <<EOF
-claude-failover-proxy is $ACTIVE. EVERY opencode Claude request is failing.
+claude-failover-proxy is $ACTIVE. Claude requests through :8789 are failing.
 
-opencode's google-vertex-anthropic baseURL points at 127.0.0.1:8789, so with
-nothing listening every request is an immediate ECONNREFUSED, surfaced as:
+With nothing listening on 127.0.0.1:8789, every request is an immediate ECONNREFUSED, surfaced as:
   AI_APICallError: Cannot connect to API: Unable to connect.
 
 The unit is Restart=always with no start limit, so if it is still down it was
@@ -3768,19 +3751,16 @@ EOF
     };
   };
 
-  # Nightly workspace reset (3 AM). Replaces the previous serve-only
-  # restart with a full workspace reset (kill nvims, clear opencode
-  # sessions, restart the opencode-serve-pool.target, respawn nvims). The
-  # serve restart still happens — that was the original purpose (memory
-  # hygiene, now across all K pooled serves) — but now it's bundled with
-  # the rest of the reset.
+  # Nightly workspace reset (3 AM). Full workspace reset (kill nvims,
+  # tear down lgtm tmux session, repair ShaDa, prune merged worktrees,
+  # restart goose-serve, and send turn-cut notices).
   #
   # Runs as user `dev` so it can drive the user's tmux server.
-  # Passwordless `sudo systemctl restart opencode-serve-pool.target` works
+  # Passwordless `sudo systemctl restart goose-serve.service` works
   # because `dev` is in the `wheel` group and `security.sudo.wheelNeedsPassword`
   # is false (set elsewhere in this file).
   systemd.services.nightly-restart-background = {
-    description = "Nightly workspace reset (kill nvims, restart opencode-serve-pool, respawn)";
+    description = "Nightly workspace reset (kill nvims, prune worktrees, restart goose-serve)";
     # Never stop/restart mid-run if goose-cutover activates a new system
     # generation while this oneshot is waiting on goose-cutover@deploy-nightly-1.
     restartIfChanged = false;
@@ -3792,7 +3772,6 @@ EOF
       Environment = [
         "TMUX_TMPDIR=/tmp"
         "PATH=/run/current-system/sw/bin:/home/dev/.nix-profile/bin"
-        "OPENCODE_DISABLE_CHANNEL_DB=1"
         # This oneshot already runs in its own system-slice cgroup, so it does
         # NOT need reset-workspace's `systemd-run --user --scope` survival
         # re-exec. Skipping it also removes a failure mode: a full runtime tmpfs
@@ -3927,7 +3906,7 @@ EOF
   # /etc/profile). Anything that sources /etc/profile but NOT the user's
   # ~/.profile -- notably the tmux server when it's first started outside an
   # interactive login shell -- inherits EDITOR=nano. That leaks into the
-  # `opencode attach` TUIs that oc-auto-attach spawns inside tmux/nvim, so
+  # attach TUIs that oc-auto-attach spawns inside tmux/nvim, so
   # ctrl+x x / `/export` (which resolve `process.env.VISUAL || EDITOR`) opened
   # nano. A plain assignment (priority 100) overrides the mkDefault (1000)
   # without mkForce. NOTE: takes effect for tmux servers started AFTER the next
@@ -3983,7 +3962,7 @@ EOF
   };
 
   # Nix daemon scheduling — treat builds as batch work so interactive
-  # sessions (mosh, tmux, opencode) always get CPU/IO priority.
+  # sessions (mosh, tmux) always get CPU/IO priority.
   nix.daemonCPUSchedPolicy = "batch";
   nix.daemonIOSchedClass = "idle";
 
@@ -4253,10 +4232,8 @@ EOF
   #
   # MemoryHigh was replaced with MemoryMax for consistency with devbox following
   # the 2026-10-11 incident (docs/plans/2026-10-11-oom-containment-design.md),
-  # removing the throttle band. This buys no containment here, because the serves
-  # live in a root-level opencode.slice (not under user-1000.slice) and 56G plus
-  # the pool exceeds the 62 GiB host, so earlyoom fires first. The real agent cap
-  # on this host is oc-agent.slice (MemoryMax=20G, users/dev/home.cloudbox.nix).
+  # removing the throttle band. The real agent cap on this host is
+  # goose-agent.slice (from lib/goose-agent.nix, deployed by users/dev/goose-agent.nix).
   # Also cap user swap usage so system services always have swap headroom.
   systemd.slices."user-1000" = {
     description = "User slice for UID 1000 (dev)";
@@ -4311,32 +4288,19 @@ EOF
   # process NAME (comm), -300 for --avoid; highest wins; oom_score_adj=-1000 is
   # never picked. So --prefer is a bias on top of the adj, not an override.
   #
-  # The opencode serves (comm `.opencode-wrapp`) are deliberately NOT in
-  # --prefer any more, and run at OOMScoreAdjust=0 while everything their bash
-  # tool spawns runs at 500 (workstation-o5s1.5). A serve is the most stateful
-  # process on the box: killing it orphans every in-flight turn on that member,
-  # and under the pressure that gets earlyoom to act, its SIGTERM handler is
-  # usually stuck behind a stalled event loop anyway. Its own runaway is bounded
-  # by the serve unit's MemoryMax, which does not need earlyoom's help.
   # Kill order now: agent-spawned work (bazel/java/node/tests, adj 500, most
-  # also +300) -> system services that are `node` (+300: opencode-frontdoor,
-  # pigeon-daemon, teamclaude -- intended: stateless, back in seconds) -> user
-  # services in app.slice (adj 200) -> the serves, the interactive tier and the
-  # rest of the system (adj 0) -> systemd & co (--avoid) -> the sshd listener
+  # also +300) -> system services that are `node` (+300: pigeon-daemon,
+  # teamclaude -- intended: stateless, back in seconds) -> user services in
+  # app.slice (adj 200) -> goose-serve, the interactive tier and the rest of
+  # the system (adj 0) -> systemd & co (--avoid) -> the sshd listener
   # (-1000, which sshd sets on itself; see the sshd block below).
   #
   # The interactive tier is everything under tmux: attach TUIs, nvim, pane
   # shells. It sat at -1000 (unkillable) until workstation-o5s1.29, and is at 0
   # only in panes of a tmux server started from an ssh session opened after
-  # that change. At 0 it is killable, NOT preferred: attach TUIs (~300-440 MB)
-  # still rank below the serves (~2 GB) on oom_score. The --avoid `sshd`
+  # that change. At 0 it is killable, NOT preferred. The --avoid `sshd`
   # pattern does not match the `sshd-session` comm; those are a few MB and
   # effectively never chosen.
-  #
-  # The serves stay out of --prefer only because their comm is
-  # `.opencode-wrapp` (makeWrapper's `.opencode-wrapped`, truncated to 15
-  # chars). If opencode ever ships as a bare `bun`/`node` + script, the
-  # serves silently re-match `node|bun` below and get the +300 back.
   services.earlyoom = {
     enable = true;
     freeMemThreshold = 10;       # SIGTERM when <10% RAM free (~3.2 GB)
@@ -4422,7 +4386,7 @@ EOF
     "d /home/dev/.ssh 0700 dev dev -"
     "d /home/dev/projects 0755 dev dev -"
     # Slack file_upload staging area. This is the ONLY directory named in
-    # SLACK_MCP_FILE_UPLOAD_PATHS (users/dev/opencode-config.nix), so an agent
+    # SLACK_MCP_FILE_UPLOAD_PATHS (users/dev/mcp-catalog.nix), so an agent
     # uploads a local artifact by copying it here first.
     #
     # The parent is listed on purpose, and is not redundant. tmpfiles creates

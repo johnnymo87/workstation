@@ -45,10 +45,10 @@ the flake for the configuration name instead of trusting `hostname -s` (they
 have drifted: hostname `Y0FMQX93RR`, target `Y0FMQX93RR-2`), and pass args
 after `--` through. Neither may be run under `sudo` (both refuse).
 
-**Do not run `home-switch` from inside an opencode session you care about** if
-the change touches the opencode serve agents: home-manager re-bootstraps a
-launchd agent whose plist changed, which restarts the serve the session lives
-on. Plain terminal, or accept the restart.
+**Do not run `home-switch` from inside an agent session you care about** if
+the change touches background services the session depends on: home-manager
+re-bootstraps a launchd agent whose plist changed, which restarts that service.
+Plain terminal, or accept the restart.
 
 The one-time move from the old combined (module) setup, and its rollback, is
 `docs/plans/2026-10-30-mac-standalone-home-manager.md`.
@@ -195,8 +195,6 @@ before anything activates; run `nix run .#cfp-prefetch -- --flake .` and retry. 
 `switch-impact.sh`, `nix build .#nixosConfigurations...` and
 `nix flake check`, which build the same closure as you.
 
-> **WARNING (cloudbox):** `nixos-rebuild switch` updates `opencode-frontdoor` on disk but does **NOT** restart the running process (`restartIfChanged = false`). Run `sudo systemctl restart opencode-frontdoor` afterward or the door keeps serving OLD code. See [Deploy Runbook: Front Door & Serve Pool](#deploy-runbook-front-door--serve-pool).
-
 ### `switch` restarts units you stopped by hand, and `dry-activate` won't warn you
 
 A `switch` starts every unit that is **enabled**, regardless of its current
@@ -258,88 +256,22 @@ fi
 
 This is fast (~10 seconds).
 
-> **WARNING (cloudbox):** `home-manager switch` repoints `/home/dev/.nix-profile/bin/opencode` but does **NOT** restart active serve units (`restartIfChanged = false`). Run `sudo systemctl restart opencode-serve-pool.target` afterward or serves keep running OLD code in version drift. See [Deploy Runbook: Front Door & Serve Pool](#deploy-runbook-front-door--serve-pool).
+## Deploy Runbook: Services With `restartIfChanged = false`
 
-## Deploy Runbook: Front Door & Serve Pool
+On `cloudbox`, `goose-serve.service` and `aigateway.service` are configured with `restartIfChanged = false` in `hosts/cloudbox/configuration.nix` so that system rebuilds do not terminate live agent turns mid-switch.
 
-When deploying updates that affect `opencode-frontdoor` or the `opencode-serve@` pool (e.g. on `cloudbox`), explicit service restarts are **REQUIRED**.
+### Why Explicit Restarts Are Required
 
-### Canonical Deploy Sequence
+Because these services do not self-restart on rebuild, `nixos-rebuild switch` updates unit definitions and binary dependencies on disk while leaving old processes running.
+
+If you deploy updates to `goose-serve` or its environment that must take effect immediately:
 
 ```bash
-sudo nixos-rebuild switch --flake ".#$(hostname)"   # installs new door binary, rewrites unit
-sudo systemctl restart opencode-frontdoor           # REQUIRED: door does NOT self-restart
-home-manager switch --flake .#cloudbox              # installs new opencode into /home/dev/.nix-profile
-sudo systemctl restart opencode-serve-pool.target   # REQUIRED: serves do NOT self-restart
+sudo nixos-rebuild switch --flake ".#$(hostname)"
+sudo systemctl restart goose-serve.service   # REQUIRED if changes must take effect before nightly reset
 ```
 
-### Why Explicit Restarts Are Required (`restartIfChanged = false`)
-
-Both `opencode-frontdoor` and `opencode-serve@` are configured with `restartIfChanged = false` in `hosts/cloudbox/configuration.nix`.
-
-This design is **deliberate**:
-- Restarting `opencode-frontdoor` drops active SSE connections and resets sticky session routing maps.
-- Restarting `opencode-serve-pool.target` terminates running worker sessions.
-
-Because neither service self-restarts on rebuild, `nixos-rebuild switch` and `home-manager switch` update binary files and unit definitions on disk while **leaving old processes running in version drift**.
-
-**Past Production Incidents (2026-07-24):**
-- **Stale serves (`reset-workspace` skipped pool restart):** Front door routed new session-scoped paths, but stale serves returned HTML SPA fallbacks. The attach TUI threw when trying to JSON-parse HTML and reconnected infinitely, resulting in a frozen TUI.
-- **Stale door (`nixos-rebuild` ran without restart):** Front door binary was updated on disk but process wasn't restarted. The MCP dialog returned 404 through the door for ~70 minutes until `opencode-frontdoor` was restarted.
-
-**Third incident, 2026-07-26 — and the reason this section was not enough.**
-Arming pigeon's auth token (`workstation-dx8p`) 503ed every mutating request
-through the door: `nixos-rebuild` installed the new door build, the old process
-kept running, sent no bearer, was 401ed by a freshly-armed pigeon, and classified
-it `pigeon-error`. Typed prompts failed across live TUIs until a human restarted
-the door. The `home-manager switch` step was omitted too, so `opencode-launch`
-and `oc-auto-attach` had no token support at all.
-
-**The canonical sequence above was already correct and already written here. It
-was not consulted** — a bespoke runbook was written in a plan file instead. If you
-are about to write deploy steps for cloudbox, use this section rather than
-composing your own.
-
-> ### The rationalization that defeats this section
->
-> The design in question resolved the token **at call time** specifically so that
-> no restart would be needed — and that reasoning is *correct in steady state*
-> and **wrong for the deploy that ships it.** Call-time resolution only helps a
-> process already running the call-time code, and that code arrived in the same
-> rebuild.
->
-> **A mechanism that removes a deployment constraint cannot remove it for the
-> deployment that introduces the mechanism.** Read every "this makes restarts
-> unnecessary" claim as "…starting with the deployment *after* this one."
->
-> The question that catches it: **which processes are running the OLD code at the
-> moment the switch flips?** With `restartIfChanged = false`, the answer is
-> always "the door and every serve," no matter how clever the new code is.
-
-**Do not count on the nightly reset to clear door drift.** `reset-workspace`
-restarts `opencode-serve-pool.target` only. Verified 2026-07-27: after the 03:00
-reset, serves showed `ActiveEnterTimestamp` 03:01:13 and pigeon 03:00:10, while
-the door still read 22:53:30 — the previous evening's *manual* restart. A stale
-serve pool self-heals overnight; **a stale door does not, and will keep serving
-old code indefinitely.**
-
-### Checking for Version Drift
-
-Note: Drift alerting is **cloudbox-only**; devbox runs the same serve pool with the same deliberate no-bounce and has no drift detection (deliberately deferred — no front door exists on devbox, so there is no cross-service version skew class).
-
-**Front Door Drift:**
-The canary checks `/healthz` against unit `ExecStart` every 60s (`WARNING: version drift: running=... execstart=...`) and raises a throttled Telegram alert via pigeon. Check manually with:
-```bash
-journalctl -u opencode-frontdoor-canary --since today | grep -i drift
-```
-
-**Serve Pool Drift:**
-Compare the store path of the running serve process against the active nix profile:
-```bash
-readlink /proc/$(systemctl show opencode-serve@4096 -p MainPID --value)/exe   # running process
-readlink -f /home/dev/.nix-profile/bin/opencode                               # profile target
-```
-Mismatched `/nix/store/<hash>-...` prefixes indicate stale serve processes requiring a pool restart (`sudo systemctl restart opencode-serve-pool.target`).
+Otherwise, changes are picked up at the next nightly reset (03:00 EDT) or during a goose-cutover deploy.
 
 ## Verifying a Nix-Built Script Before You Deploy It
 
@@ -386,16 +318,11 @@ git log --oneline HEAD@{1}..HEAD --name-only
 
 # If hosts/$hostname/* changed → system rebuild
 sudo nixos-rebuild switch --flake ".#$hostname"
-# WARNING (cloudbox): If front door code changed, also run:
-# sudo systemctl restart opencode-frontdoor
 
 # If users/dev/* or assets/* changed → home-manager
 # (use correct HM target for this host)
-# WARNING (cloudbox): If opencode package changed, also run:
-# sudo systemctl restart opencode-serve-pool.target
+nix run home-manager -- switch --flake ".#$hostname"   # or .#dev on devbox
 ```
-
-> **WARNING (cloudbox):** Neither `nixos-rebuild switch` nor `home-manager switch` automatically restarts the front door or serve pool (`restartIfChanged = false`). Always run `sudo systemctl restart opencode-frontdoor` and/or `sudo systemctl restart opencode-serve-pool.target` after applying changes. See [Deploy Runbook: Front Door & Serve Pool](#deploy-runbook-front-door--serve-pool).
 
 ## Updating Flake Inputs
 

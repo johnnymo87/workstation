@@ -45,14 +45,26 @@ Pigeon logs to its own journal namespace; plain `journalctl -u pigeon-daemon` do
 
 ## Revival with `oc-revive`
 
-Run `oc-revive`:
+Run the one-step interactive revival:
 
 ```bash
-# Preview what oc-revive will do:
+oc-revive "goose:$S"
+```
+
+This plans the revival, shows the candidate branch and target path, and prompts to recreate the worktree.
+
+For scripted/non-interactive use, plan first and then pass the required plan values to `apply`:
+
+```bash
+# 1. Output the plan as JSON:
 oc-revive plan "goose:$S"
 
-# Apply revival:
-oc-revive apply ...   # or pass session directly to oc-revive if invoked interactively
+# 2. Apply with the exact planned parameters:
+oc-revive apply "goose:$S" \
+  --branch "<branch>" \
+  --path "<path>" \
+  --expect-tip "<tip-sha>" \
+  --expect-old-dir "<old-dir>"
 ```
 
 `oc-revive` recreates the worktree at the exact path the session was using, off its original branch.
