@@ -1,16 +1,8 @@
 # System-wide agent skills deployment
-# Deploys skills to ~/.agents/skills/, the cross-tool location: opencode scans it
-# as an "external" skill root (packages/opencode/src/skill/index.ts, the
-# AGENTS_EXTERNAL_DIR scan) and goose treats it as its canonical global root.
-# Skills are tool-agnostic workflows usable from any project.
+# Deploys skills to ~/.agents/skills/, where goose treats it as its canonical
+# global root. Skills are tool-agnostic workflows usable from any project.
 #
-# ONE location only. opencode keys skills by frontmatter `name` and, on a
-# collision, keeps whichever SKILL.md finishes parsing last (the parse runs with
-# unbounded concurrency), so deploying the same skill to two roots gives an
-# undefined winner rather than a precedence. Do not re-add a copy under
-# ~/.config/opencode/skills/.
-#
-# Not ~/.config/agents/skills: goose scans it, but opencode 1.18 does not.
+# ONE location only: deployed to ~/.agents/skills/.
 { config, lib, pkgs, localPkgs, assetsPath, isDarwin, isDevbox, isCloudbox, ... }:
 
 let

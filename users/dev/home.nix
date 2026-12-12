@@ -23,12 +23,10 @@
     ./em-skill-curator.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
-    ./opencode-llm-audit.nix
     ./home.darwin.nix
     ./beads-sync.nix
     ./codex-lb.nix
     ./agents-instructions.nix
-    ./opencode-config.nix
     ./agent-skills.nix
     ./goose-roles.nix
     ./goose-config.nix
