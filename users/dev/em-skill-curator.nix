@@ -185,6 +185,20 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
+      # em-persona-curator (08:30 UTC) runs from this same root and imports from it as
+      # it goes, so the fast-forward below must not move the checkout under it. Its
+      # lock is held for its whole run: wait for it, at most 60m, then skip the night.
+      PERSONA_LOCK="$HOME/.local/state/em-persona-curator/lock"
+      if [ -e "$PERSONA_LOCK" ]; then
+        exec 8< "$PERSONA_LOCK"
+        if ! flock -s -w 3600 8; then
+          log "BUSY: em-persona-curator still holds $PERSONA_LOCK after 60m; skipping tonight."
+          write_status 0 "busy" "em-persona-curator still running after 60m"
+          exit 0
+        fi
+        exec 8<&-
+      fi
+
       PY="$ROOT/.devenv/state/agentos-venv/bin/python"
       CLI="$ROOT/bin/skill-curator"
       if [ ! -d "$ROOT" ]; then
@@ -339,7 +353,7 @@ lib.mkIf isDevbox {
       ExecStart = "%h/.local/bin/em-skill-curator";
       StandardOutput = "journal";
       StandardError = "journal";
-      TimeoutStartSec = "240min";
+      TimeoutStartSec = "300min";
       MemoryMax = "4G";
       MemorySwapMax = "0";
       Nice = 10;
