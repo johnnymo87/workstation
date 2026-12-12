@@ -21,6 +21,7 @@
     ./em-journal-curator.nix
     ./em-skill-auditor.nix
     ./em-skill-curator.nix
+    ./em-persona-curator.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
     ./home.darwin.nix
