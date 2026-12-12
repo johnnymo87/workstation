@@ -124,50 +124,6 @@ class TestSqliteLookups(unittest.TestCase):
             self.assertEqual(ams.resolve_family(env=env), "Gemini")
             conn.close()
 
-    def test_opencode_lookup_prefers_latest_assistant_message(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            db = Path(td) / "opencode.db"
-            conn = sqlite3.connect(db)
-            conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, model TEXT)")
-            conn.execute(
-                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
-            )
-            conn.execute(
-                "INSERT INTO session VALUES (?, ?)",
-                ("ses_1", json.dumps({"id": "claude-opus-5-5@default"})),
-            )
-            conn.execute(
-                "INSERT INTO message VALUES (?, ?, ?, ?)",
-                ("m1", "ses_1", 100, json.dumps({"role": "assistant", "modelID": "claude-opus-5-5@default"})),
-            )
-            conn.execute(
-                "INSERT INTO message VALUES (?, ?, ?, ?)",
-                ("m2", "ses_1", 200, json.dumps({"role": "assistant", "modelID": "gemini-4-neon@default"})),
-            )
-            conn.commit()
-            conn.close()
-
-            env = {"OPENCODE_SESSION_ID": "ses_1", "OPENCODE_DB": str(db)}
-            self.assertEqual(ams.resolve_family(env=env), "Gemini")
-
-    def test_opencode_fallback_to_session_table(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            db = Path(td) / "opencode.db"
-            conn = sqlite3.connect(db)
-            conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, model TEXT)")
-            conn.execute(
-                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
-            )
-            conn.execute(
-                "INSERT INTO session VALUES (?, ?)",
-                ("ses_2", json.dumps({"id": "claude-opus-5-5@default"})),
-            )
-            conn.commit()
-            conn.close()
-
-            env = {"OPENCODE_SESSION_ID": "ses_2", "OPENCODE_DB": str(db)}
-            self.assertEqual(ams.resolve_family(env=env), "Claude")
-
     def test_goose_lookup_honours_goose_path_root_and_xdg_data_home(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "private-root"

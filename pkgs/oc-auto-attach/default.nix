@@ -144,8 +144,8 @@ ${builtins.readFile ./canonical-path.sh}
     #
     #   FOUND <directory>  200 with a non-empty .directory -> attach can proceed.
     #   MISS               404: the session is absent from the shared
-    #                      opencode.db. Every serve in the K-serve pool reads
-    #                      that one DB, so a 404 from the routed owner is
+    #                      absent. Every serve in the K-serve pool reads
+    #                      state through the door, so a 404 from the routed owner is
     #                      CONCLUSIVE -- waiting cannot make it appear. The loop
     #                      gives up fast (after a short grace for the
     #                      launch-commit race) instead of burning the whole 30s
@@ -344,7 +344,7 @@ ${builtins.readFile ./canonical-path.sh}
     # attach). Once the session is confirmed to exist, we resolve its owner
     # read-only for the attach TUI (which must connect direct-to-owner).
     # opencode-serve's streaming event bus is in-memory per process; with K>1
-    # serves sharing one opencode.db, pigeon places a session on one serve via
+    # serves, pigeon places a session on one serve via
     # rendezvous hashing, and ONLY that serve emits the session's turn events.
     # A TUI hardwired to a different serve renders stale (misses chat/
     # swarm-delivered turns). Any failure (pigeon down, non-2xx, empty/garbage
@@ -467,9 +467,9 @@ ${builtins.readFile ./canonical-path.sh}
       # and we must not treat them the same. A stall returns no HTTP response
       # (curl --max-time abort -> http_code 000); a deleted/never-existed
       # session returns a real HTTP 404. Because the door forwards GET /session/{sid}
-      # to a pool serve (or degrades the read to the anchor) and all serves share
-      # one opencode.db, a 404 through the door is still CONCLUSIVE -- no amount
-      # of waiting makes the session appear. So we classify each probe
+      # to a pool serve (or degrades the read to the anchor), a 404 through the door
+      # is still CONCLUSIVE -- no amount of waiting makes the session appear.
+      # So we classify each probe
       # (classify_session_probe) and give up FAST on a definitive 404 (after
       # OC_AA_404_GRACE_SECS of grace for the launch-commit race), while still
       # polling the full 30s through transient 000/5xx stalls. Pre-fix this loop
@@ -528,7 +528,7 @@ ${builtins.readFile ./canonical-path.sh}
       rm -f "$probe_body_file"
 
       if [ "$probe_rc" -eq 3 ]; then
-        log "session $sid not found (404 from $FRONTDOOR_URL) -- absent from opencode.db; giving up"
+        log "session $sid not found (404 from $FRONTDOOR_URL); giving up"
         exit 3
       fi
       if [ "$probe_rc" -ne 0 ] || [ -z "$session_dir" ]; then

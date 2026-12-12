@@ -149,19 +149,6 @@ function M.offers(plan, sid, dead_dir)
   return nil
 end
 
---- True when a goose plan was refused because an opencode session also references
---- the dead directory (opencode_sibling: prefix). The caller shows a one-line WARN.
-function M.sibling_refused(plan, sid, dead_dir)
-  return type(plan) == "table"
-    and is_goose_sid(sid)
-    and plan.sid == sid
-    and is_str(dead_dir)
-    and plan.dead_dir == dead_dir
-    and plan.revivable ~= true
-    and type(plan.reason) == "string"
-    and plan.reason:find("opencode_sibling:", 1, true) == 1
-end
-
 local function rel(path, repo)
   local prefix = repo:gsub("/+$", "") .. "/"
   if path:sub(1, #prefix) == prefix then

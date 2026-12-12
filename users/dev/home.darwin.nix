@@ -1072,11 +1072,6 @@ lib.mkIf isDarwin {
           # as never_collected.
           PIGEON_REMOTE_LAUNCH_FROM = "cloudbox,devbox";
           PIGEON_REMOTE_LAUNCH_SEND = "1";
-          # mn9r M2: pin opencode.db to one absolute file (see home.base.nix
-          # sessionVariables for rationale). pigeon revive spawns opencode that
-          # must hit the same DB; a launchd agent doesn't source ~/.profile.
-          # macOS data dir = ~/.local/share/opencode (xdg-basedir fallback).
-          OPENCODE_DB = "${config.home.homeDirectory}/.local/share/opencode/opencode.db";
           OPENCODE_DISABLE_CHANNEL_DB = "1";
           PATH = lib.concatStringsSep ":" [
             "${pkgs.nodejs}/bin"
@@ -1823,10 +1818,6 @@ EOF
         ProgramArguments = [
           "${pkgs.writeShellScript "opencode-serve-start-${toString i}" ''
             export HOME="${config.home.homeDirectory}"
-            # mn9r M2: pin opencode.db to one absolute file (see home.base.nix
-            # sessionVariables for rationale). A launchd agent doesn't source
-            # ~/.profile, so the sessionVariables copy doesn't reach it.
-            export OPENCODE_DB="${config.home.homeDirectory}/.local/share/opencode/opencode.db"
             export OPENCODE_DISABLE_CHANNEL_DB=1
             export PATH="${lib.concatStringsSep ":" [
               "${pkgs.git}/bin"

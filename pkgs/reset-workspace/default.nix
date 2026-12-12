@@ -293,54 +293,8 @@ pkgs.writeShellApplication {
     # and what to do. Every step here is NON-FATAL: a failure logs a WARNING and
     # the reset carries on. Design: docs/plans/2026-11-24-reset-turn-cut-notice.md
     TURN_CUT_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/reset-workspace"
-    TURN_CUT_OC="$TURN_CUT_DIR/turn-cut-opencode.json"
     TURN_CUT_GOOSE="$TURN_CUT_DIR/turn-cut-goose.json"
-    TURN_CUT_DB="''${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
     TURN_CUT_SNAPS=()
-
-    # get_unit_invocation_id <scope> <port>: systemd InvocationID of
-    # opencode-serve@<port>.service, which the serve stamps on every message it
-    # runs (serve.invocationId); empty if unreadable.
-    get_unit_invocation_id() {
-      local scope="$1" port="$2" id=""
-      if [ "$scope" = "user" ]; then
-        id="$(systemctl --user show -p InvocationID --value "opencode-serve@$port.service" 2>/dev/null || true)"
-      else
-        id="$(systemctl show -p InvocationID --value "opencode-serve@$port.service" 2>/dev/null || true)"
-        if [ -z "$id" ]; then
-          id="$(/run/wrappers/bin/sudo -n systemctl show -p InvocationID --value "opencode-serve@$port.service" 2>/dev/null || true)"
-        fi
-      fi
-      if [[ "$id" =~ ^[0-9a-f]{32}$ ]]; then printf '%s\n' "$id"; else printf '\n'; fi
-    }
-
-    # turn_cut_snapshot_opencode <scope> <port>...: record opencode turns in
-    # flight on these serves. Call immediately before restarting them. Returns 0
-    # only when a snapshot file was written.
-    turn_cut_snapshot_opencode() {
-      local scope="$1" port id ids=""
-      shift
-      for port in "$@"; do
-        id="$(get_unit_invocation_id "$scope" "$port")"
-        if [ -n "$id" ]; then
-          ids="''${ids:+$ids,}$id"
-        else
-          log "turn-cut: could not read the InvocationID of opencode-serve@$port; its cut turns may go untold"
-        fi
-      done
-      mkdir -p "$TURN_CUT_DIR" 2>/dev/null || true
-      rm -f "$TURN_CUT_OC" 2>/dev/null || true
-      if [ ! -f "$TURN_CUT_DB" ]; then
-        log "turn-cut: no opencode.db at $TURN_CUT_DB; opencode turns cut by this restart will not be told"
-        return 1
-      fi
-      if timeout 60 turn-cut-notice snapshot-opencode --db "$TURN_CUT_DB" \
-           --live-invocation-ids "$ids" --out "$TURN_CUT_OC"; then
-        return 0
-      fi
-      log "WARNING: turn-cut: opencode snapshot failed; opencode turns cut by this restart will not be told"
-      return 1
-    }
 
     # turn_cut_snapshot_goose: record goose turns in flight (honk list). Call
     # immediately before restarting goose-serve.
@@ -367,7 +321,6 @@ pkgs.writeShellApplication {
         return 0
       fi
       for s in "''${TURN_CUT_SNAPS[@]}"; do args+=(--snapshot "$s"); done
-      if [ -f "$TURN_CUT_DB" ]; then args+=(--db "$TURN_CUT_DB"); fi
       if ! timeout 180 turn-cut-notice notify "''${args[@]}"; then
         log "WARNING: turn-cut: some notices were not sent (see turn-cut-notice lines above; snapshots in $TURN_CUT_DIR)"
       fi

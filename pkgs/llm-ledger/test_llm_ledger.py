@@ -1948,39 +1948,6 @@ class TestLlmLedgerTask4(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_snapshot_maps_child_to_root_tag(self):
-        self._create_opencode_db([
-            ("ses_root", None, "/home/dev/projects/proj", "Root Session Title"),
-            ("ses_child", "ses_root", "/home/dev/projects/proj/sub", "Child Session Title"),
-        ])
-        with oc_tags.open_store(self.tags_db) as st:
-            oc_tags.set_session_tag(st, "ses_root", "proj-alpha")
-
-        conn = llm_ledger.open_ledger_db(self.db_path)
-        conn.execute(
-            "INSERT INTO requests VALUES ('r1', 1700000000000, 'h', 'ses_child', 'ses_child', 'b', 'm', 1, 1, 0, 0, 0.01, 200, 10)"
-        )
-        conn.commit()
-
-        written = llm_ledger.step_session_program_snapshot(
-            conn=conn,
-            opencode_db=self.opencode_db,
-            goose_db=self.goose_db,
-            tags_db=self.tags_db,
-            now=1700000000.0,
-        )
-        self.assertEqual(written, 1)
-
-        row = conn.execute("SELECT attr_key, tag, source, root, title, updated_at FROM session_program WHERE attr_key = 'ses_child'").fetchone()
-        self.assertIsNotNone(row)
-        self.assertEqual(row[0], "ses_child")
-        self.assertEqual(row[1], "proj-alpha")
-        self.assertEqual(row[2], "manual")
-        self.assertEqual(row[3], "ses_root")
-        self.assertEqual(row[4], "Root Session Title")
-        self.assertEqual(row[5], 1700000000000)
-        conn.close()
-
     def test_snapshot_picks_up_retag_next_run(self):
         self._create_opencode_db([
             ("ses_root", None, "/home/dev/projects/proj", "Root"),
@@ -2293,16 +2260,16 @@ class TestLlmLedgerTask4(unittest.TestCase):
         import io
         import contextlib
 
-        # Create a corrupt opencode.db file
-        with open(self.opencode_db, "wb") as f:
+        # Create a corrupt goose.db file
+        with open(self.goose_db, "wb") as f:
             f.write(b"this is not a valid sqlite database file!")
 
         conn = llm_ledger.open_ledger_db(self.db_path)
         conn.execute(
-            "INSERT INTO requests VALUES ('r1', 1700000000000, 'h', 'ses_existing', 'ses_existing', 'b', 'm', 1, 1, 0, 0, 0.01, 200, 10)"
+            "INSERT INTO requests VALUES ('r1', 1700000000000, 'h', 'goose:g_existing', 'goose:g_existing', 'b', 'm', 1, 1, 0, 0, 0.01, 200, 10)"
         )
         conn.execute(
-            "INSERT INTO session_program VALUES ('ses_existing', 'my-tag', 'manual', 'ses_existing', 'Title', 1700000000000)"
+            "INSERT INTO session_program VALUES ('goose:g_existing', 'my-tag', 'manual', 'goose:g_existing', 'Title', 1700000000000)"
         )
         conn.commit()
 
@@ -2317,9 +2284,9 @@ class TestLlmLedgerTask4(unittest.TestCase):
             )
 
         self.assertEqual(written, 0)
-        self.assertIn("warning: failed to read opencode db", err_buf.getvalue())
+        self.assertIn("warning: failed to read goose db", err_buf.getvalue())
         # The existing row is not deleted or modified
-        row = conn.execute("SELECT tag, source FROM session_program WHERE attr_key = 'ses_existing'").fetchone()
+        row = conn.execute("SELECT tag, source FROM session_program WHERE attr_key = 'goose:g_existing'").fetchone()
         self.assertEqual(row, ("my-tag", "manual"))
         conn.close()
 

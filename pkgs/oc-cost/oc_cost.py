@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""oc-cost: report OpenCode usage and cost from the local SQLite database."""
+"""oc-cost: report Goose token usage and API cost from the local SQLite database."""
 
 from __future__ import annotations
 
@@ -301,8 +301,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="oc-cost",
         description=(
-            "Report OpenCode and Goose token usage and API cost "
-            "from local SQLite databases."
+            "Report Goose token usage and API cost "
+            "from local SQLite database."
         ),
     )
     parser.add_argument(
@@ -312,7 +312,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--since", help="ISO date YYYY-MM-DD (UTC midnight).")
     parser.add_argument("--until", help="ISO date YYYY-MM-DD (exclusive UTC midnight).")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of formatted text.")
-    parser.add_argument("--db", help="Override path to opencode.db.")
+    parser.add_argument("--db", help="Deprecated/ignored; oc-cost is Goose-only (never opens opencode.db).")
     parser.add_argument("--goose-db", help="Override path to goose sessions.db.")
     parser.add_argument(
         "--no-goose", action="store_true", dest="no_goose",
@@ -322,14 +322,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--by-kind", action="store_true", dest="by_kind",
         help=(
             "Add a primary-vs-subagent breakdown section. Subagent sessions "
-            "are those whose row in the session table has a non-null parent_id."
+            "are those whose row in the sessions table has a non-null parent_session_id."
         ),
     )
     parser.add_argument(
         "--reconcile", action="store_true",
         help=(
             "Expand the full per-(provider,model) reconciliation table comparing "
-            "our estimate against OpenCode's recorded $.cost, plus the unpriced list. "
+            "our estimate against recorded $.cost, plus the unpriced list. "
             "A one-line reconciliation summary is always shown regardless of this flag."
         ),
     )
@@ -406,110 +406,13 @@ def resolve_window(args: argparse.Namespace, now_ms: int) -> tuple[int, int]:
 
 
 
-# Reused WHERE clause keeps the three queries in sync.
-_BASE_WHERE = """
-    json_extract(data, '$.role') = 'assistant'
-    AND json_extract(data, '$.tokens.cache.read') IS NOT NULL
-    AND time_created BETWEEN :start_ms AND :end_ms
-"""
-
-
-def query_daily(conn: sqlite3.Connection, start_ms: int, end_ms: int) -> list[dict]:
-    cur = conn.execute(
-        f"""
-        SELECT date(time_created/1000, 'unixepoch') AS day,
-               COUNT(*) AS msgs,
-               SUM(COALESCE(json_extract(data, '$.tokens.cache.read'),  0)) AS cache_read,
-               SUM(COALESCE(json_extract(data, '$.tokens.cache.write'), 0)) AS cache_write,
-               SUM(COALESCE(json_extract(data, '$.tokens.input'),       0)) AS uncached,
-               SUM(COALESCE(json_extract(data, '$.tokens.output'),      0)) AS output
-        FROM message
-        WHERE {_BASE_WHERE}
-        GROUP BY day ORDER BY day
-        """,
-        {"start_ms": start_ms, "end_ms": end_ms},
-    )
-    return [dict(r) for r in cur.fetchall()]
-
-
-def query_size_buckets(conn: sqlite3.Connection, start_ms: int, end_ms: int) -> list[dict]:
-    cur = conn.execute(
-        f"""
-        WITH per_msg AS (
-            SELECT
-                COALESCE(json_extract(data, '$.tokens.cache.read'),  0) +
-                COALESCE(json_extract(data, '$.tokens.cache.write'), 0) +
-                COALESCE(json_extract(data, '$.tokens.input'),       0) AS prompt_size
-            FROM message
-            WHERE {_BASE_WHERE}
-        )
-        SELECT
-            CASE
-                WHEN prompt_size <=  50000 THEN '0-50k'
-                WHEN prompt_size <= 100000 THEN '50-100k'
-                WHEN prompt_size <= 150000 THEN '100-150k'
-                WHEN prompt_size <= 200000 THEN '150-200k'
-                WHEN prompt_size <= 300000 THEN '200-300k'
-                ELSE '300k+'
-            END AS bucket,
-            COUNT(*) AS msgs,
-            MIN(prompt_size) AS min_size,
-            MAX(prompt_size) AS max_size
-        FROM per_msg
-        GROUP BY bucket ORDER BY MIN(prompt_size)
-        """,
-        {"start_ms": start_ms, "end_ms": end_ms},
-    )
-    return [dict(r) for r in cur.fetchall()]
-
-
-def session_kind_map(conn: sqlite3.Connection) -> dict[str, str]:
-    """Map session id -> 'primary' | 'subagent'.
-
-    A session is 'subagent' if its `session` table row has a non-null
-    `parent_id` (it was spawned by another session, e.g. via the Task tool);
-    otherwise 'primary'. Used by main() to classify per-message rows for the
-    --by-kind breakdown. Requires the `session` table (real opencode.db has
-    it; raises sqlite3.OperationalError if absent, which main() handles).
-    """
-    cur = conn.execute("SELECT id, parent_id FROM session")
-    return {
-        row["id"]: ("subagent" if row["parent_id"] is not None else "primary")
-        for row in cur.fetchall()
-    }
-
-
-def query_message_rows(conn: sqlite3.Connection, start_ms: int, end_ms: int) -> list[dict]:
-    """Query all assistant message rows with token counts and recorded cost."""
-    cur = conn.execute(
-        f"""
-        SELECT session_id AS session_id,
-               json_extract(data, '$.providerID') AS provider,
-               json_extract(data, '$.modelID') AS model,
-               date(time_created/1000, 'unixepoch') AS day,
-               COALESCE(json_extract(data, '$.tokens.input'), 0) AS input,
-               COALESCE(json_extract(data, '$.tokens.output'), 0) AS output,
-               COALESCE(json_extract(data, '$.tokens.reasoning'), 0) AS reasoning,
-               COALESCE(json_extract(data, '$.tokens.cache.read'), 0) AS cache_read,
-               COALESCE(json_extract(data, '$.tokens.cache.write'), 0) AS cache_write,
-               COALESCE(json_extract(data, '$.cost'), 0.0) AS recorded_cost
-        FROM message
-        WHERE {_BASE_WHERE}
-        """,
-        {"start_ms": start_ms, "end_ms": end_ms},
-    )
-    rows: list[dict] = []
-    for r in cur.fetchall():
-        d = dict(r)
-        d["backend"] = "opencode"
-        rows.append(d)
-    return rows
+_DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
 
 
 def query_goose_rows(
     goose_db_path: str, start_ms: int, end_ms: int
 ) -> tuple[list[dict], dict[str, str]]:
-    """Query goose usage_ledger and sessions in [start_ms, end_ms] ms, inclusive like _BASE_WHERE.
+    """Query goose usage_ledger and sessions in [start_ms, end_ms] ms.
 
     Returns (rows, kind_map) where kind_map maps 'goose:'+sid -> 'subagent' | 'primary'.
     """
@@ -599,18 +502,9 @@ def _bucket_for_size(size: int) -> str:
     return "300k+"
 
 
-def merge_daily(opencode_daily: list[dict], goose_rows: list[dict]) -> list[dict]:
+def compute_daily(rows: list[dict]) -> list[dict]:
     day_map: dict[str, dict] = {}
-    for d in opencode_daily:
-        day_map[d["day"]] = {
-            "day": d["day"],
-            "msgs": d["msgs"],
-            "cache_read": d["cache_read"],
-            "cache_write": d["cache_write"],
-            "uncached": d["uncached"],
-            "output": d["output"],
-        }
-    for r in goose_rows:
+    for r in rows:
         day = r.get("day")
         if not day:
             continue
@@ -633,16 +527,9 @@ def merge_daily(opencode_daily: list[dict], goose_rows: list[dict]) -> list[dict
     return [day_map[d] for d in sorted(day_map.keys())]
 
 
-def merge_size_buckets(opencode_buckets: list[dict], goose_rows: list[dict]) -> list[dict]:
+def compute_size_buckets(rows: list[dict]) -> list[dict]:
     bucket_map: dict[str, dict] = {}
-    for b in opencode_buckets:
-        bucket_map[b["bucket"]] = {
-            "bucket": b["bucket"],
-            "msgs": b["msgs"],
-            "min_size": b["min_size"],
-            "max_size": b["max_size"],
-        }
-    for r in goose_rows:
+    for r in rows:
         prompt_size = r["input"] + r["cache_read"] + r["cache_write"]
         b_name = _bucket_for_size(prompt_size)
         if b_name not in bucket_map:
@@ -696,7 +583,7 @@ def estimate(rows: list[dict]) -> dict:
                 "provider": provider,
                 "rate_provider": rate_provider,
                 "model": model,
-                "backend": row.get("backend", "opencode"),
+                "backend": row.get("backend", "goose"),
                 "msgs": 0,
                 "input": 0,
                 "output": 0,
@@ -767,7 +654,7 @@ def reconcile(
     Flag rule is OR, per the design doc (§3.4): a row is flagged when
     abs(delta) > usd_threshold OR abs(delta_pct) > pct_threshold. The OR
     (not AND) ensures both a high-dollar drift and a high-percentage drift
-    are caught -- this is what surfaces OpenCode's models.dev-driven recorded
+    are caught -- this is what surfaces models.dev-driven recorded
     over-count on Vertex opus.
 
     delta_pct is guarded against a zero estimate: when est_cost == 0 it is
@@ -807,14 +694,10 @@ def reconcile(
 
 # --- Vertex audit-log reconciliation -------------------------------------
 #
-# oc-cost's per-model call count is derived from `message` rows: in OpenCode
-# every recorded LLM call produces exactly one assistant message (one
-# step-start part -> one message), so estimate()'s per-model `msgs` is a
-# faithful count of the calls oc-cost can SEE. But some LLM calls are never
-# written as a message at all -- most notably session-TITLE generation, which
-# runs on a small model (haiku/flash) and whose result lands only in the
-# session.title column. Those calls are invisible to message-based accounting,
-# so small models are silently undercounted.
+# oc-cost's per-model call count is derived from ledger rows: in Goose
+# each LLM call produces a ledger row, so estimate()'s per-model `msgs` is a
+# faithful count of the calls oc-cost can SEE. But some LLM calls may not be
+# recorded (e.g. failures or ancillary calls).
 #
 # This reconciliation surfaces the gap by comparing the DB-derived per-model
 # call count against the ACTUAL number of Vertex API calls in a BigQuery audit
@@ -1012,7 +895,7 @@ def db_call_counts_by_vertex_model(by_model: list[dict]) -> dict[str, int]:
 
     Only rows whose provider routes through Vertex are kept (others -- direct
     Anthropic, OpenAI, Copilot -- never hit Vertex and are not comparable). The
-    DB model id carries an OpenCode @suffix (e.g. `claude-opus-4-7@default`)
+    model id carries an optional @suffix (e.g. `claude-opus-4-7@default`)
     that is not part of the published Vertex model name, so it is stripped; rows
     that then collapse to the same model are summed."""
     counts: dict[str, int] = {}
@@ -1082,42 +965,6 @@ def vertex_reconciliation_report(
     }
 
 
-_DEFAULT_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
-_DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
-
-
-def connect(db_path: str) -> sqlite3.Connection:
-    """Open opencode.db in read-only mode. Exits 1 on missing or wrong-schema DB."""
-    if not os.path.exists(db_path):
-        print(
-            f"Database not found: {db_path}. "
-            f"Set --db or check OPENCODE_DATA_DIR.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    uri = f"file:{db_path}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    try:
-        conn.row_factory = sqlite3.Row
-        # Confirm it's an OpenCode DB.
-        cur = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='message'"
-        )
-        if cur.fetchone() is None:
-            print(
-                f"Not an OpenCode database (missing 'message' table): {db_path}",
-                file=sys.stderr,
-            )
-            conn.close()
-            sys.exit(1)
-        return conn
-    except Exception:
-        # A corrupt file or non-SQLite path can raise during the probe; don't
-        # leak the open connection/file descriptor.
-        conn.close()
-        raise
-
-
 def _fmt_usd(n: float) -> str:
     return f"${n:.2f}"
 
@@ -1166,8 +1013,8 @@ def render_text(report: dict) -> str:
             f"\n  No usage data in window {meta['window']['start']} → "
             f"{meta['window']['end']}.\n"
         )
-        lines.append(f"Database: {meta['db_path']}")
         if meta.get("goose_db_path"):
+            lines.append(f"Database: {meta['goose_db_path']}")
             lines.append(f"Goose database: {meta['goose_db_path']}")
         lines.append("")
         return "\n".join(lines)
@@ -1178,8 +1025,7 @@ def render_text(report: dict) -> str:
     reconcile_full = meta.get("reconcile", False)
 
     # Daily section
-    has_goose = any(m.get("backend") == "goose" for m in est["by_model"])
-    heading_title = "Usage Report (opencode + goose)" if has_goose else "OpenCode Usage Report"
+    heading_title = "Usage Report"
     lines.append(f"\n  {heading_title} ({meta['active_days']} active days)\n")
     lines.append("DATE        MSGS   READ%  WRITE%  UNCACHED%")
     lines.append("-" * 52)
@@ -1346,9 +1192,11 @@ def render_text(report: dict) -> str:
         f"\nPeriod: {daily[0]['day']} to {daily[-1]['day']} "
         f"({len(daily)} active days)"
     )
-    lines.append(f"Database: {meta['db_path']}")
     if meta.get("goose_db_path"):
+        lines.append(f"Database: {meta['goose_db_path']}")
         lines.append(f"Goose database: {meta['goose_db_path']}")
+    elif meta.get("db_path"):
+        lines.append(f"Database: {meta['db_path']}")
     lines.append("")
     return "\n".join(lines)
 
@@ -1393,119 +1241,102 @@ def summarize_by_kind(rows: list[dict], kind_map: dict[str, str]) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    db_path = args.db or _DEFAULT_DB
     now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
     start_ms, end_ms = resolve_window(args, now_ms)
 
-    conn = connect(db_path)
+    goose_db_read: Optional[str] = None
+    rows: list[dict] = []
+    kind_map: dict[str, str] = {}
 
-    try:
-        try:
-            daily   = query_daily(conn, start_ms, end_ms)
-            rows    = query_message_rows(conn, start_ms, end_ms)
-            buckets = query_size_buckets(conn, start_ms, end_ms)
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                print("Database busy. Retry in a moment.", file=sys.stderr)
-                return 2
-            raise
+    if not args.no_goose:
+        if args.goose_db:
+            if not os.path.exists(args.goose_db):
+                print(f"Warning: goose DB not found: {args.goose_db}", file=sys.stderr)
+            else:
+                try:
+                    rows, kind_map = query_goose_rows(args.goose_db, start_ms, end_ms)
+                    goose_db_read = args.goose_db
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower():
+                        print("Database busy. Retry in a moment.", file=sys.stderr)
+                        return 2
+                    print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
+                    rows = []
+                    kind_map = {}
+                    goose_db_read = None
+                except Exception as e:
+                    print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
+                    rows = []
+                    kind_map = {}
+                    goose_db_read = None
+        else:
+            if os.path.exists(_DEFAULT_GOOSE_DB):
+                try:
+                    rows, kind_map = query_goose_rows(_DEFAULT_GOOSE_DB, start_ms, end_ms)
+                    goose_db_read = _DEFAULT_GOOSE_DB
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower():
+                        print("Database busy. Retry in a moment.", file=sys.stderr)
+                        return 2
+                    print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
+                    rows = []
+                    kind_map = {}
+                    goose_db_read = None
+                except Exception as e:
+                    print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
+                    rows = []
+                    kind_map = {}
+                    goose_db_read = None
 
-        goose_db_read: Optional[str] = None
-        goose_rows: list[dict] = []
-        goose_kind_map: dict[str, str] = {}
-        if not args.no_goose:
-            if args.goose_db:
-                if not os.path.exists(args.goose_db):
-                    print(f"Warning: goose DB not found: {args.goose_db}", file=sys.stderr)
-                else:
-                    try:
-                        goose_rows, goose_kind_map = query_goose_rows(args.goose_db, start_ms, end_ms)
-                        goose_db_read = args.goose_db
-                    except Exception as e:
-                        print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
-                        goose_rows = []
-                        goose_kind_map = {}
-                        goose_db_read = None
-            elif not args.db:
-                if os.path.exists(_DEFAULT_GOOSE_DB):
-                    try:
-                        goose_rows, goose_kind_map = query_goose_rows(_DEFAULT_GOOSE_DB, start_ms, end_ms)
-                        goose_db_read = _DEFAULT_GOOSE_DB
-                    except Exception as e:
-                        print(f"Warning: goose usage not counted: {e}", file=sys.stderr)
-                        goose_rows = []
-                        goose_kind_map = {}
-                        goose_db_read = None
+    daily = compute_daily(rows)
+    buckets = compute_size_buckets(rows)
 
-        if goose_rows:
-            rows.extend(goose_rows)
-            daily = merge_daily(daily, goose_rows)
-            buckets = merge_size_buckets(buckets, goose_rows)
+    # Headline cost is our own per-request tier-aware estimate; recorded
+    # $.cost is shown alongside via reconciliation. Only priced rows are
+    # reconciled; unpriced models are surfaced separately (never $0).
+    est = estimate(rows)
+    priced_rows = [r for r in est["by_model"] if r["priced"]]
+    rec = reconcile(priced_rows)
 
-        # Headline cost is our own per-request tier-aware estimate; recorded
-        # $.cost is shown alongside via reconciliation. Only priced rows are
-        # reconciled; unpriced models are surfaced separately (never $0).
-        est = estimate(rows)
-        priced_rows = [r for r in est["by_model"] if r["priced"]]
-        rec = reconcile(priced_rows)
+    report = {
+        "meta": {
+            "db_path": goose_db_read,
+            "goose_db_path": goose_db_read,
+            "window": {"start": _ms_to_iso(start_ms), "end": _ms_to_iso(end_ms)},
+            "active_days": len(daily),
+            "reconcile": args.reconcile,
+        },
+        "daily": daily,
+        "estimate": {
+            "total_est": est["total_est"],
+            "by_model": est["by_model"],
+            "unpriced": [list(t) for t in est["unpriced"]],
+        },
+        "reconciliation": {
+            "rows": [_json_safe_recrow(r) for r in rec["rows"]],
+            "total_est": rec["total_est"],
+            "total_recorded": rec["total_recorded"],
+            "total_delta": rec["total_delta"],
+        },
+        "size_buckets": buckets,
+    }
 
-        report = {
-            "meta": {
-                "db_path": db_path,
-                "goose_db_path": goose_db_read,
-                "window": {"start": _ms_to_iso(start_ms), "end": _ms_to_iso(end_ms)},
-                "active_days": len(daily),
-                "reconcile": args.reconcile,
-            },
-            "daily": daily,
-            "estimate": {
-                "total_est": est["total_est"],
-                "by_model": est["by_model"],
-                "unpriced": [list(t) for t in est["unpriced"]],
-            },
-            "reconciliation": {
-                "rows": [_json_safe_recrow(r) for r in rec["rows"]],
-                "total_est": rec["total_est"],
-                "total_recorded": rec["total_recorded"],
-                "total_delta": rec["total_delta"],
-            },
-            "size_buckets": buckets,
-        }
+    if args.by_kind:
+        report["by_kind"] = summarize_by_kind(rows, kind_map)
 
-        if args.by_kind:
-            kind_map = None
-            try:
-                kind_map = session_kind_map(conn)
-            except sqlite3.OperationalError as e:
-                # Defensive: if the session table is missing, skip the
-                # breakdown rather than failing the whole report.
-                print(
-                    f"Warning: --by-kind unavailable ({e}); skipping breakdown.",
-                    file=sys.stderr,
-                )
-            if kind_map is not None or goose_kind_map:
-                merged_kind = {}
-                if kind_map is not None:
-                    merged_kind.update(kind_map)
-                if goose_kind_map:
-                    merged_kind.update(goose_kind_map)
-                report["by_kind"] = summarize_by_kind(rows, merged_kind)
-
-        if args.vertex_reconcile:
-            vr = vertex_reconciliation_report(args, est["by_model"], start_ms, end_ms)
-            report["vertex_reconciliation"] = vr
-            if vr["status"] == "skipped":
-                print(
-                    f"Note: --vertex-reconcile skipped: {vr['reason']}",
-                    file=sys.stderr,
-                )
-            elif vr["status"] == "error":
-                print(
-                    f"Warning: --vertex-reconcile failed: {vr['reason']}",
-                    file=sys.stderr,
-                )
-    finally:
-        conn.close()
+    if args.vertex_reconcile:
+        vr = vertex_reconciliation_report(args, est["by_model"], start_ms, end_ms)
+        report["vertex_reconciliation"] = vr
+        if vr["status"] == "skipped":
+            print(
+                f"Note: --vertex-reconcile skipped: {vr['reason']}",
+                file=sys.stderr,
+            )
+        elif vr["status"] == "error":
+            print(
+                f"Warning: --vertex-reconcile failed: {vr['reason']}",
+                file=sys.stderr,
+            )
 
     if args.json:
         print(render_json(report))

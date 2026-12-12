@@ -483,10 +483,6 @@ in
         "HOME=/home/dev"
         "NODE_ENV=production"
         "CCR_MACHINE_ID=devbox"
-        # mn9r M2: pin opencode.db to one absolute file (see home.base.nix
-        # sessionVariables for full rationale). pigeon revive spawns opencode
-        # that must hit the same DB; a system service doesn't source ~/.profile.
-        "OPENCODE_DB=/home/dev/.local/share/opencode/opencode.db"
         "OPENCODE_DISABLE_CHANNEL_DB=1"
         # mn9r M5: the K serve endpoints in port order (index i -> serve-<i>, so
         # this MUST match servePool.ports ordering — both come from
@@ -1151,10 +1147,6 @@ Check:
       Environment = [
         "TMUX_TMPDIR=/tmp"
         "PATH=/run/current-system/sw/bin:/home/dev/.nix-profile/bin"
-        # mn9r M2: pin opencode.db to one absolute file (see home.base.nix
-        # sessionVariables for rationale). The restarted serve pool must hit
-        # the same DB the interactive sessions use.
-        "OPENCODE_DB=/home/dev/.local/share/opencode/opencode.db"
         "OPENCODE_DISABLE_CHANNEL_DB=1"
         # This oneshot already runs in its own system-slice cgroup, so it does
         # NOT need reset-workspace's `systemd-run --user --scope` survival

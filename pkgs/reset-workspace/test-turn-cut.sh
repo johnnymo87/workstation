@@ -39,13 +39,13 @@ extract() { # extract <fn>: the function body, 4-space indented as built
   ' "$src"
 }
 fns=""
-for f in get_unit_invocation_id turn_cut_snapshot_opencode turn_cut_snapshot_goose turn_cut_notify; do
+for f in turn_cut_snapshot_goose turn_cut_notify; do
   body="$(extract "$f")"
   if [ -z "$body" ]; then bad "could not extract $f -- source drifted"; continue; fi
   fns="$fns$body"$'\n'
 done
 [ "$fail" -eq 0 ] || exit 1
-ok "extracted the four turn-cut helpers from $src"
+ok "extracted the two turn-cut helpers from $src"
 
 # ---- fakes -------------------------------------------------------------------
 BIN="$LAB/bin"; mkdir -p "$BIN"
@@ -62,14 +62,7 @@ exit 2
 EOF
 cat > "$BIN/systemctl" <<'EOF'
 #!BASH
-# show -p InvocationID --value opencode-serve@<port>.service
-for a in "$@"; do case "$a" in opencode-serve@*.service) p="${a#opencode-serve@}"; p="${p%.service}";; esac; done
-case "${p:-}" in
-  4096) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-  4097) echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
-  4098) echo not-an-invocation-id ;;
-  *) echo "" ;;
-esac
+exit 0
 EOF
 cat > "$BIN/honk" <<'EOF'
 #!BASH
@@ -83,14 +76,12 @@ export CALLS
 # nounset: writeShellApplication's options).
 run() { # run <snippet> -> stdout+stderr in $OUT, rc in $RC
   OUT="$(
-    PATH="$BIN:$PATH" XDG_STATE_HOME="$LAB/state" OPENCODE_DB="${DB_OVERRIDE:-$LAB/opencode.db}" \
+    PATH="$BIN:$PATH" XDG_STATE_HOME="$LAB/state" \
     bash -c '
       set -euo pipefail
       log() { printf "[reset-workspace] %s\n" "$*" >&2; }
       TURN_CUT_DIR="$XDG_STATE_HOME/reset-workspace"
-      TURN_CUT_OC="$TURN_CUT_DIR/turn-cut-opencode.json"
       TURN_CUT_GOOSE="$TURN_CUT_DIR/turn-cut-goose.json"
-      TURN_CUT_DB="$OPENCODE_DB"
       TURN_CUT_SNAPS=()
       '"$fns"'
       '"$1"'
@@ -100,38 +91,13 @@ run() { # run <snippet> -> stdout+stderr in $OUT, rc in $RC
   RC=$?
 }
 
-: > "$LAB/opencode.db"
-
-# 1. opencode snapshot passes only well-formed invocation ids, comma-joined.
-: > "$CALLS"
-run 'turn_cut_snapshot_opencode user 4096 4097 4098 4099'
-if [ "$RC" -eq 0 ] && grep -q -- '--live-invocation-ids aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --out' "$CALLS"; then
-  ok "snapshot-opencode gets the pool's valid InvocationIDs"
-else bad "snapshot-opencode args: rc=$RC calls=$(cat "$CALLS") out=$OUT"; fi
-grep -q -- "--db $LAB/opencode.db" "$CALLS" && ok "snapshot-opencode reads \$OPENCODE_DB" || bad "db arg: $(cat "$CALLS")"
-
-# 2. a failing snapshot is non-fatal and reported.
-: > "$CALLS"
-FAKE_TCN_RC=1 run 'if turn_cut_snapshot_opencode user 4096; then echo SNAP_OK; else echo SNAP_FAILED; fi'
-if grep -q SNAP_FAILED <<<"$OUT" && grep -q REACHED_END <<<"$OUT" && grep -q 'WARNING: turn-cut: opencode snapshot failed' <<<"$OUT"; then
-  ok "failed opencode snapshot: warning, reset continues"
-else bad "failed opencode snapshot: rc=$RC out=$OUT"; fi
-[ ! -e "$LAB/state/reset-workspace/turn-cut-opencode.json" ] && ok "failed snapshot leaves no stale file" || bad "stale snapshot file left behind"
-
-# 3. missing opencode.db: no call, no failure.
-: > "$CALLS"
-DB_OVERRIDE="$LAB/nope.db" run 'turn_cut_snapshot_opencode user 4096 || echo SNAP_FAILED'
-if grep -q SNAP_FAILED <<<"$OUT" && grep -q REACHED_END <<<"$OUT" && [ ! -s "$CALLS" ]; then
-  ok "missing opencode.db: skipped"
-else bad "missing db: out=$OUT calls=$(cat "$CALLS")"; fi
-
-# 4. goose snapshot; honk absent -> skipped.
+# 1. goose snapshot; honk absent -> skipped.
 : > "$CALLS"
 run 'turn_cut_snapshot_goose'
 grep -q '^snapshot-goose --out .*/turn-cut-goose.json$' "$CALLS" && ok "snapshot-goose called" || bad "snapshot-goose: $(cat "$CALLS") $OUT"
 mv "$BIN/honk" "$BIN/honk.off"
 : > "$CALLS"
-OUT="$(PATH="$BIN:/nonexistent" XDG_STATE_HOME="$LAB/state" OPENCODE_DB="$LAB/opencode.db" "$(command -v bash)" -c '
+OUT="$(PATH="$BIN:/nonexistent" XDG_STATE_HOME="$LAB/state" "$(command -v bash)" -c '
   set -euo pipefail
   log() { printf "[reset-workspace] %s\n" "$*" >&2; }
   TURN_CUT_DIR="$XDG_STATE_HOME/reset-workspace"; TURN_CUT_GOOSE="$TURN_CUT_DIR/g.json"
@@ -143,22 +109,22 @@ if grep -q SKIPPED <<<"$OUT" && grep -q 'honk not on PATH' <<<"$OUT" && [ ! -s "
   ok "no honk: goose snapshot skipped"
 else bad "no honk: $OUT"; fi
 
-# 5. notify: nothing recorded -> no call.
+# 2. notify: nothing recorded -> no call.
 : > "$CALLS"
 run 'turn_cut_notify'
 if [ "$RC" -eq 0 ] && [ ! -s "$CALLS" ] && grep -q 'no snapshot to act on' <<<"$OUT"; then
   ok "notify with no snapshots does nothing"
 else bad "empty notify: $OUT"; fi
 
-# 6. notify passes every recorded snapshot and the db.
+# 3. notify passes every recorded snapshot.
 : > "$CALLS"
-run 'TURN_CUT_SNAPS+=("/s/oc.json" "/s/g.json"); turn_cut_notify'
-if grep -q "^notify --snapshot /s/oc.json --snapshot /s/g.json --db $LAB/opencode.db$" "$CALLS"; then
-  ok "notify gets both snapshots and the db"
+run 'TURN_CUT_SNAPS+=("/s/g.json"); turn_cut_notify'
+if grep -q "^notify --snapshot /s/g.json$" "$CALLS"; then
+  ok "notify gets the snapshot"
 else bad "notify args: $(cat "$CALLS")"; fi
 
-# 7. a failing notify is non-fatal.
-FAKE_TCN_NOTIFY_RC=1 run 'TURN_CUT_SNAPS+=("/s/oc.json"); turn_cut_notify; echo AFTER_NOTIFY'
+# 4. a failing notify is non-fatal.
+FAKE_TCN_NOTIFY_RC=1 run 'TURN_CUT_SNAPS+=("/s/g.json"); turn_cut_notify; echo AFTER_NOTIFY'
 if [ "$RC" -eq 0 ] && grep -q AFTER_NOTIFY <<<"$OUT" && grep -q 'WARNING: turn-cut: some notices were not sent' <<<"$OUT"; then
   ok "failed notify: warning, reset continues"
 else bad "failed notify: rc=$RC $OUT"; fi

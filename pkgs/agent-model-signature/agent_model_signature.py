@@ -28,7 +28,6 @@ from typing import Mapping
 from urllib.parse import quote
 
 DEFAULT_GOOSE_DB = "~/.local/share/goose/sessions/sessions.db"
-DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
 SQLITE_TIMEOUT_SECS = 0.2
 
 # Matches a standalone trailing signature line such as "--Claude", "— Claude",
@@ -97,56 +96,6 @@ def lookup_goose_model(session_id: str, db_path: Path) -> str | None:
                 pass
 
 
-def lookup_opencode_model(session_id: str, db_path: Path) -> str | None:
-    """Look up the live model ID for an OpenCode session from opencode.db."""
-    if not session_id or not db_path.is_file():
-        return None
-    conn = None
-    try:
-        conn = _connect_ro(db_path)
-        # Prefer the most recent assistant message's modelID (tracks mid-session switches).
-        try:
-            row = conn.execute(
-                "SELECT json_extract(data, '$.modelID') "
-                "FROM message "
-                "WHERE session_id = ? AND json_extract(data, '$.role') = 'assistant' "
-                "ORDER BY time_created DESC LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if row and isinstance(row[0], str) and row[0].strip():
-                return row[0].strip()
-        except sqlite3.Error:
-            pass
-
-        # Fallback: session.model JSON ({"id": "...", "providerID": "..."}).
-        row = conn.execute(
-            "SELECT model FROM session WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if not row or not row[0]:
-            return None
-        raw = row[0]
-        if isinstance(raw, str):
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    mid = parsed.get("id") or parsed.get("modelID")
-                    if isinstance(mid, str) and mid.strip():
-                        return mid.strip()
-            except json.JSONDecodeError:
-                if raw.strip():
-                    return raw.strip()
-        return None
-    except (sqlite3.Error, OSError, TypeError):
-        return None
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
-
-
 def _resolve_goose_db_path(env: Mapping[str, str], override: str | None) -> Path:
     """Resolve goose's sessions.db path, honouring GOOSE_SESSIONS_DB, GOOSE_PATH_ROOT, and XDG_DATA_HOME."""
     if override:
@@ -166,34 +115,23 @@ def resolve_family(
     harness: str | None = None,
     session_id: str | None = None,
     goose_db: str | None = None,
-    opencode_db: str | None = None,
 ) -> str | None:
     """Resolve the active session's model family from environment + local session DB."""
     if harness is None:
         if env.get("AGENT_SESSION_ID"):
             harness = "goose"
             session_id = session_id or env.get("AGENT_SESSION_ID")
-        elif env.get("OPENCODE_SESSION_ID"):
-            harness = "opencode"
-            session_id = session_id or env.get("OPENCODE_SESSION_ID")
         else:
             return None
     elif harness == "goose":
         session_id = session_id or env.get("AGENT_SESSION_ID")
-    elif harness == "opencode":
-        session_id = session_id or env.get("OPENCODE_SESSION_ID")
     else:
         return None
 
     if not session_id:
         return None
 
-    if harness == "goose":
-        raw_model = lookup_goose_model(session_id, _resolve_goose_db_path(env, goose_db))
-    else:
-        db_str = opencode_db or env.get("OPENCODE_DB") or DEFAULT_OPENCODE_DB
-        raw_model = lookup_opencode_model(session_id, Path(db_str).expanduser())
-
+    raw_model = lookup_goose_model(session_id, _resolve_goose_db_path(env, goose_db))
     return classify_model_family(raw_model)
 
 
@@ -219,10 +157,9 @@ def rewrite_signature(text: str, family: str | None) -> str:
 
 
 def _add_lookup_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--harness", choices=("goose", "opencode"), default=None)
+    parser.add_argument("--harness", choices=("goose",), default=None)
     parser.add_argument("--session-id", default=None)
     parser.add_argument("--goose-db", default=None)
-    parser.add_argument("--opencode-db", default=None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -249,7 +186,6 @@ def main(argv: list[str] | None = None) -> int:
             harness=args.harness,
             session_id=args.session_id,
             goose_db=args.goose_db,
-            opencode_db=args.opencode_db,
         )
         if not fam:
             return 1
@@ -266,7 +202,6 @@ def main(argv: list[str] | None = None) -> int:
                 harness=args.harness,
                 session_id=args.session_id,
                 goose_db=args.goose_db,
-                opencode_db=args.opencode_db,
             )
         sys.stdout.write(rewrite_signature(body, fam))
         return 0

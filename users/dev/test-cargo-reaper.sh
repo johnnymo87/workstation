@@ -487,36 +487,6 @@ test_missing_root_does_not_crash() {
     "$(! grep -q 'ERROR:' <<<"$out$out2" && echo yes || echo no)"
 }
 
-test_session_active_in_workspace_kept_under_pressure() {
-  echo "TEST: active opencode session in workspace keeps target under pressure"
-  local root out target db
-  root="$(new_root)"
-  target="$root/proj/target"
-  make_target "$target" 4
-  db="$tmpdir/opencode-active.db"
-  python3 -c "import sqlite3, time; con = sqlite3.connect('$db'); con.execute('create table session (id text primary key, directory text, time_updated integer)'); con.execute('insert into session values (?, ?, ?)', ('s1', '$root/proj', int(time.time() * 1000))); con.commit(); con.close()"
-  out="$(run_reaper "$root" CARGO_REAP_USED_PCT=85 CARGO_REAP_SESSION_DB="$db")"
-  check "target kept when session active in workspace" \
-    "$([ -d "$target" ] && echo yes || echo no)"
-  check "reports session active in log" \
-    "$(grep -q 'keep .*proj/target.*agent session active in .*proj within 3h' <<<"$out" && echo yes || echo no)"
-}
-
-test_session_stale_in_workspace_reaped_under_pressure() {
-  echo "TEST: stale opencode session in workspace allows reap under pressure"
-  local root out target db
-  root="$(new_root)"
-  target="$root/proj/target"
-  make_target "$target" 4
-  db="$tmpdir/opencode-stale.db"
-  python3 -c "import sqlite3, time; con = sqlite3.connect('$db'); con.execute('create table session (id text primary key, directory text, time_updated integer)'); con.execute('insert into session values (?, ?, ?)', ('s1', '$root/proj', int((time.time() - 5 * 3600) * 1000))); con.commit(); con.close()"
-  out="$(run_reaper "$root" CARGO_REAP_USED_PCT=85 CARGO_REAP_SESSION_DB="$db")"
-  check "target reaped when session is older than window" \
-    "$([ ! -d "$target" ] && echo yes || echo no)"
-  check "reports reaped in log" \
-    "$(grep -q 'reaped .*proj/target' <<<"$out" && echo yes || echo no)"
-}
-
 test_goose_subagent_active_in_workspace_kept_under_pressure() {
   echo "TEST: goose subagent with a recent message in workspace keeps target under pressure"
   local root out target db
@@ -595,8 +565,6 @@ test_leftover_trash_purged
 test_skips_git_and_node_modules
 test_finds_target_under_worktrees
 test_missing_root_does_not_crash
-test_session_active_in_workspace_kept_under_pressure
-test_session_stale_in_workspace_reaped_under_pressure
 test_goose_subagent_active_in_workspace_kept_under_pressure
 test_goose_stale_in_workspace_reaped_under_pressure
 test_goose_db_unreadable_keeps_under_pressure

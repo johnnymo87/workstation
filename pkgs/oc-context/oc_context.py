@@ -47,7 +47,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterable
 
-DEFAULT_DB = "~/.local/share/opencode/opencode.db"
+DEFAULT_DB: str | None = None
 DEFAULT_STATE_DIR = "~/.local/share/opencode/session-state.d"
 DEFAULT_MODELS_JSON = "~/.cache/opencode/models.json"
 # The front door. Never address an individual serve (127.0.0.1:4096-4099) --
@@ -474,7 +474,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
     now_ms = time.time() * 1000
 
-    db_path = os.path.expanduser(args.db or DEFAULT_DB)
+    if not args.db:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "generated_at_ms": int(now_ms),
+                        "catalog_source": "none",
+                        "sessions": [],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                "oc-context: OpenCode is retired; no database configured. "
+                "Pass --db to inspect an archived opencode.db.",
+                file=sys.stderr,
+            )
+        return 0
+
+    db_path = os.path.expanduser(args.db)
     if not os.path.exists(db_path):
         print(f"oc-context: database not found at {db_path}", file=sys.stderr)
         return 1

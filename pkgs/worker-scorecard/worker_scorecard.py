@@ -5,7 +5,7 @@ both harnesses (opencode and goose), with a per-arm headline of total $ / merged
 Bead workstation-6w7i.4 (stage-1 measurement for moving worker launches to goose).
 See README.md for the cost basis and every heuristic, and why each one is there.
 
-Read-only against every store it touches: opencode.db and goose's sessions.db are
+Read-only against every store it touches: goose's sessions.db is
 opened `mode=ro`, the gateway ledger is SELECTed through psql, lgtm's attribution
 cache is read, and GitHub is queried through `gh api graphql`.
 """
@@ -57,7 +57,6 @@ try:  # display only; the sandbox may lack tzdata
 except Exception:  # pragma: no cover
     ET = None
 
-DEFAULT_OC_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
 DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
 DEFAULT_LGTM_CACHE = os.path.expanduser("~/.local/state/lgtm/shepherd/attribution-cache.json")
 DEFAULT_PSQL = "docker exec -i dev-postgres-1 psql -U aigateway -d aigateway"
@@ -370,62 +369,6 @@ def _bump(s: Session, ts: int | None, sid: str | None = None) -> None:
         s.spans[sid] = (min(a, ts), max(b, ts))
     s.first_ms = ts if s.first_ms is None else min(s.first_ms, ts)
     s.last_ms = ts if s.last_ms is None else max(s.last_ms, ts)
-
-
-def oc_tree(con: sqlite3.Connection, root: str) -> list[str]:
-    rows = con.execute(
-        """WITH RECURSIVE t(id) AS (SELECT ? UNION ALL
-             SELECT s.id FROM session s JOIN t ON s.parent_id = t.id)
-           SELECT id FROM t""",
-        (root,),
-    ).fetchall()
-    return [r[0] for r in rows]
-
-
-def load_oc_session(con: sqlite3.Connection, worker_id: str) -> Session | None:
-    row = con.execute("SELECT id, title, directory, time_created FROM session WHERE id = ?", (worker_id,)).fetchone()
-    if row is None:
-        return None
-    s = Session(worker_id, "opencode", worker_id, row["title"] or "", row["directory"] or "", row["time_created"])
-    s.tree = oc_tree(con, worker_id)
-    qmarks = ",".join("?" * len(s.tree))
-    for m in con.execute(
-        f"SELECT id, session_id, time_created, data FROM message WHERE session_id IN ({qmarks}) ORDER BY time_created, id",
-        s.tree,
-    ):
-        _bump(s, m["time_created"], m["session_id"])
-        d = json.loads(m["data"])
-        role = d.get("role")
-        if role == "assistant":
-            t = d.get("tokens") or {}
-            cache = t.get("cache") or {}
-            tok = Tokens(
-                input=int(t.get("input") or 0),
-                output=int(t.get("output") or 0) + int(t.get("reasoning") or 0),
-                cache_read=int(cache.get("read") or 0),
-                cache_write=int(cache.get("write") or 0),
-                calls=1,
-            )
-            if tok.input + tok.output + tok.cache_read + tok.cache_write == 0:
-                continue  # aborted or errored before any usage
-            model = d.get("modelID") or ""
-            call = Call(m["session_id"], int((d.get("time") or {}).get("created") or m["time_created"]), model, tok)
-            if is_claude(model):
-                s.claude_calls.append(call)
-            elif is_gemini(model):
-                s.gemini_calls.append(call)
-            else:
-                s.other_calls += 1
-        elif role == "user" and m["session_id"] == worker_id:
-            parts = [json.loads(p[0]) for p in con.execute("SELECT data FROM part WHERE message_id = ? ORDER BY id", (m["id"],))]
-            texts = [p.get("text", "") for p in parts if p.get("type") == "text"]
-            s.user_msgs.append({
-                "text": "\n".join(texts),
-                "synthetic": bool(parts) and all(p.get("synthetic") for p in parts if p.get("type") == "text") and bool(texts),
-                "compaction": any(p.get("type") == "compaction" for p in parts),
-            })
-    s.brief = s.user_msgs[0]["text"] if s.user_msgs else ""
-    return s
 
 
 def _goose_ts(text: str | None) -> int:
@@ -923,7 +866,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--include", action="append", default=[], help="count this root id as a worker regardless of its brief")
     p.add_argument("--exclude", action="append", default=[], help="never count this root id")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--db", default=DEFAULT_OC_DB)
     p.add_argument("--goose-db", default=DEFAULT_GOOSE_DB)
     p.add_argument("--lgtm-cache", default=DEFAULT_LGTM_CACHE)
     p.add_argument("--sw-state", default=DEFAULT_SW_STATE, help="stall-watch state.db (renamed programs' coordinators)")
@@ -958,7 +900,6 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, gh: GitHub | None
     start, end = window_ms(a, now or dt.datetime.now(dt.timezone.utc))
     warnings: list[str] = []
     ids = tagged_ids(a.tag, run)
-    oc = _ro(a.db) if os.path.exists(a.db) else None
     gs = _ro(a.goose_db) if os.path.exists(a.goose_db) else None
     sessions: list[Session] = []
     loaded: list[Session] = []
@@ -967,10 +908,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, gh: GitHub | None
     if not launch_output and start < end and end > LAUNCH_RECORD_FROM_MS:
         warnings.append(f"no coordinator launch record found for {a.tag}: workers from 2026-11-24 on count only by brief")
     for i in ids:
-        if i.startswith(GOOSE_PREFIX):
-            s = load_goose_session(gs, i, warnings) if gs else None
-        else:
-            s = load_oc_session(oc, i) if oc else None
+        s = load_goose_session(gs, i, warnings) if gs else None
         if s is None:
             continue  # not in a local store (another machine, or deleted)
         if not (start <= s.created_ms < end):
@@ -984,6 +922,8 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, gh: GitHub | None
             sessions.append(s)
         else:
             excluded.append((i, "brief is not a coordinator launch"))
+    if gs:
+        gs.close()
     excluded_sessions = {s.worker_id: s for s in loaded if s.worker_id in dict(excluded)}
     everyone = sessions + list(excluded_sessions.values())
     tree_ids = [t for s in everyone for t in s.tree]

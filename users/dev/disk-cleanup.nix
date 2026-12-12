@@ -94,29 +94,17 @@ let
   '';
 
   # ONE implementation of "does a live agent session own this directory":
-  # pkgs/session-owns/session_owns.py, whose header explains the three sources
-  # it consults (opencode's session table, goose's sessions table, and the
-  # path-claims directory that lgtm's private-GOOSE_PATH_ROOT goose runs
-  # register in) and how each fails. It is pasted in here, verbatim, so every
-  # python sweeper below shares it; GUARD 1b and git-work --prune-merged call
-  # the same file as bin/session-owns (sessionOwnsBin). One definition, because
-  # three slightly different ones each deleted what another kept
-  # (bd workstation-6w7i.19).
-  #
-  # Callers pass the opencode database path, so each keeps its own env-var
-  # test seam for it. A MISSING opencode db is the one case they disagree on,
-  # so it is a parameter: the default, "free", is tmp-scratch-sweep's (no
-  # opencode, no sessions, stay inert on a host that never runs it);
-  # venv-sweep passes "unknown" (it only runs on devbox, where opencode IS
-  # installed, so a missing db means the path is wrong and the guard would
-  # silently go inert on exactly the sessions it exists to protect).
+  # pkgs/session-owns/session_owns.py, whose header explains the two sources
+  # it consults (goose's sessions table and the path-claims directory that
+  # lgtm's private-GOOSE_PATH_ROOT goose runs register in) and how each fails.
+  # It is pasted in here, verbatim, so every python sweeper below shares it;
+  # GUARD 1b and git-work --prune-merged call the same file as bin/session-owns
+  # (sessionOwnsBin). One definition, because slightly different ones each
+  # deleted what another kept (bd workstation-6w7i.19).
   #
   # Why the session tables are a guard at all: paths_in_use() above is true of
-  # a shell or an nvim and FALSE of an opencode session, whose working
-  # directory is a ROW IN opencode.db and not any process's cwd. Measured on
-  # cloudbox 2026-09-01, when the sibling worktree sweeper deleted a live
-  # session's directory with /proc showing nothing there. Sessions live in
-  # these very roots: cloudbox's opencode.db had 130 sessions under /tmp.
+  # a shell or an nvim and FALSE of an agent session, whose working directory is
+  # a row in sessions.db and not any process's cwd.
   sessionOwnsPy = builtins.readFile ../../pkgs/session-owns/session_owns.py;
   sessionOwnsBin = "${pkgs.callPackage ../../pkgs/session-owns { }}/bin/session-owns";
 
@@ -138,10 +126,13 @@ let
     ${sessionOwnsPy}
 
     ws = sys.argv[1]
-    db = sys.argv[2]
-    active_sec = float(sys.argv[3])
-    goose_db = sys.argv[4] if len(sys.argv) > 4 else GOOSE_SESSION_DB_DEFAULT
-    print(session_owns(ws, db, missing="free", active_seconds=active_sec,
+    if len(sys.argv) > 4:
+        active_sec = float(sys.argv[3])
+        goose_db = sys.argv[4]
+    else:
+        active_sec = float(sys.argv[2])
+        goose_db = sys.argv[3] if len(sys.argv) > 3 else GOOSE_SESSION_DB_DEFAULT
+    print(session_owns(ws, missing="free", active_seconds=active_sec,
                        goose_db_path=goose_db))
   '';
 
@@ -178,7 +169,6 @@ let
     now = time.time()
     cutoff = now - 14 * 86400
     uid = os.getuid()
-    session_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
     goose_db = GOOSE_SESSION_DB_DEFAULT
 
     try:
@@ -223,7 +213,7 @@ let
         if guard_dir:
             if guard_dir in inuse:
                 continue
-            if session_owns(guard_dir, session_db, goose_db_path=goose_db) != "free":
+            if session_owns(guard_dir, goose_db_path=goose_db) != "free":
                 continue
         try:
             os.unlink(lhs)
@@ -263,13 +253,10 @@ let
     # step.
     dry_run = bool(os.environ.get("TMP_SCRATCH_DRY_RUN"))
 
-    # GUARD 4: the opencode and goose session tables. Shared with venv-sweep, see
-    # sessionOwnsPy for why it exists and how it fails. MISSING db is not an
-    # error -- no opencode, no sessions -- so this stays inert on a host that
+    # GUARD 4: the goose session table and path claims. Shared with venv-sweep,
+    # see sessionOwnsPy for why it exists and how it fails. MISSING db is not an
+    # error -- no goose, no sessions -- so this stays inert on a host that
     # never runs it. Unreadable or locked IS an error and keeps the tree.
-    SESSION_DB = os.environ.get("TMP_SCRATCH_SESSION_DB") or os.path.expanduser(
-        "~/.local/share/opencode/opencode.db")
-    # ... and goose's, for the same reason (see sessionOwnsPy). Test seam.
     GOOSE_DB = os.environ.get("TMP_SCRATCH_GOOSE_DB") or GOOSE_SESSION_DB_DEFAULT
 
     def measure(p):
@@ -401,7 +388,7 @@ let
     for mb, p in sorted(cands, reverse=True):
         if p in inuse:
             print(f"  keep {mb}M {p} (open by a live process)"); continue
-        owner = session_owns(p, SESSION_DB, goose_db_path=GOOSE_DB)
+        owner = session_owns(p, goose_db_path=GOOSE_DB)
         if owner != "free":
             print(f"  keep {mb}M {p} (recent agent session)" if owner == "session"
                   else f"  keep {mb}M {p} (session probe failed)")
@@ -500,7 +487,6 @@ let
     pin_roots = [r.rstrip("/") or "/" for r in os.environ["VENV_SWEEP_PIN_ROOTS"].split()]
     GCROOTS_DIR = os.environ["VENV_SWEEP_GCROOTS_DIR"]
     roots = [r.rstrip("/") or "/" for r in os.environ["VENV_SWEEP_ROOTS"].split()]
-    SESSION_DB = os.environ["VENV_SWEEP_SESSION_DB"]
     GOOSE_DB = os.environ.get("VENV_SWEEP_GOOSE_DB") or GOOSE_SESSION_DB_DEFAULT
     # Test seam only; see paths_in_use.
     proc_dir = os.environ.get("VENV_SWEEP_PROC") or "/proc"
@@ -864,16 +850,12 @@ let
                 warned_proc.append(1)
                 print("  WARN: cannot read %s (%s); keeping every venv and devenv pin this run" % (proc_dir, exc))
             return "liveness probe failed"
-        owner = session_owns(wt, SESSION_DB, missing="unknown", goose_db_path=GOOSE_DB)
+        owner = session_owns(wt, missing="free", goose_db_path=GOOSE_DB)
         if owner == "session":
             return "recent agent session"
         if owner != "free":
-            return ("session db missing" if not os.path.isfile(SESSION_DB)
-                    else "session probe failed")
+            return "session probe failed"
         return None
-
-    if cands and not os.path.isfile(SESSION_DB):
-        print("  WARN: session db missing at %s; keeping all venvs" % SESSION_DB)
 
     freed = 0
     for mb, wt, target in sorted(cands, reverse=True):
@@ -1433,7 +1415,6 @@ let
         max_per_pass = int(os.environ.get("CARGO_REAP_MAX", 3))
         trash_dir = os.environ.get("CARGO_REAP_TRASH") or os.path.expanduser("~/.cache/cargo-reap/trash")
         proc_dir = os.environ.get("CARGO_REAP_PROC") or "/proc"
-        session_db = os.environ.get("CARGO_REAP_SESSION_DB") or os.path.expanduser("~/.local/share/opencode/opencode.db")
         goose_db = os.environ.get("CARGO_REAP_GOOSE_DB") or GOOSE_SESSION_DB_DEFAULT
         dry_run = bool(os.environ.get("CARGO_REAP_DRY_RUN"))
 
@@ -1473,7 +1454,7 @@ let
             elif under_pressure and idle_h >= pressure_idle_h_threshold:
                 ws = os.path.dirname(target)
                 active_sec = pressure_idle_h_threshold * 3600
-                verdict = session_owns(ws, session_db, missing="free", active_seconds=active_sec,
+                verdict = session_owns(ws, missing="free", active_seconds=active_sec,
                                        goose_db_path=goose_db)
                 if verdict == "session":
                     log(f"keep {target} (agent session active in {ws} within {int(pressure_idle_h_threshold)}h)")
@@ -1519,7 +1500,7 @@ let
             if "under pressure" in reason:
                 ws = os.path.dirname(target)
                 active_sec = pressure_idle_h_threshold * 3600
-                verdict = session_owns(ws, session_db, missing="free", active_seconds=active_sec,
+                verdict = session_owns(ws, missing="free", active_seconds=active_sec,
                                        goose_db_path=goose_db)
                 if verdict == "session":
                     log(f"keep {target} (agent session became active before action: {ws})")
@@ -1827,9 +1808,9 @@ lib.mkMerge [
       #
       # paths_in_use() says an agent "always has it as cwd even when idle".
       # That is true of a shell or an nvim, and FALSE of the thing this script
-      # actually killed. An opencode session's working directory is a row in
-      # opencode.db, not any process's cwd: the serve that owns the session
-      # runs from its own directory and holds no handle inside the worktree.
+      # actually killed. A goose session's working directory is a row in
+      # sessions.db, not any process's cwd: goose workers started with
+      # `honk launch` have their worktree as `working_dir`.
       # Measured on cloudbox 2026-09-01 -- /proc showed nothing in
       # eng-agent-platform/.worktrees/pigeon-goose-r2 while a live session was
       # working there.
@@ -1853,15 +1834,13 @@ lib.mkMerge [
       # the disk-full incident this script exists to prevent.
       #
       # The probe is pkgs/session-owns (sessionOwnsBin), the SAME definition
-      # every python sweeper here and git-work --prune-merged use: opencode
-      # rows whose directory is the tree or under it, goose rows (working_dir;
-      # updated_at or any message inside the window), and live path claims
-      # (~/.local/state/path-claims), which is how lgtm's goose review turns --
-      # whose private sessions.db names an empty cwd, not the lgtm-pr-<N> tree
-      # they work in -- become visible (bd workstation-6w7i.19). Missing DBs
-      # answer no; an unreadable or locked one, or a fresh unreadable claim,
-      # keeps the tree.
-      SESSION_DB="$HOME/.local/share/opencode/opencode.db"
+      # every python sweeper here and git-work --prune-merged use: goose rows
+      # (working_dir; updated_at or any message inside the window), and live
+      # path claims (~/.local/state/path-claims), which is how lgtm's goose
+      # review turns -- whose private sessions.db names an empty cwd, not the
+      # lgtm-pr-<N> tree they work in -- become visible (bd workstation-6w7i.19).
+      # Missing DBs answer no; an unreadable or locked one, or a fresh
+      # unreadable claim, keeps the tree.
       GOOSE_SESSION_DB="$HOME/.local/share/goose/sessions/sessions.db"
       SESSION_ACTIVE_DAYS=7
 
@@ -1870,7 +1849,7 @@ lib.mkMerge [
 
         # stdout only: the verdict line. Its stderr (warnings, a traceback)
         # goes to the journal as-is.
-        verdict=$(${sessionOwnsBin} --opencode-db "$SESSION_DB" --goose-db "$GOOSE_SESSION_DB" \
+        verdict=$(${sessionOwnsBin} --goose-db "$GOOSE_SESSION_DB" \
           --active-seconds "$((SESSION_ACTIVE_DAYS * 86400))" "$path") || rc=$?
 
         # Free ONLY when it says so: rc 1 is also a python crash before main().
@@ -2729,23 +2708,7 @@ lib.mkMerge [
         log "Docker reclamation complete"
       }
 
-      # --- 5. OpenCode WAL checkpoint ---
-      cleanup_opencode_wal() {
-        local db="$HOME/.local/share/opencode/opencode.db"
-        [ -f "$db" ] || return 0
-
-        local wal="$db-wal"
-        if [ -f "$wal" ]; then
-          wal_size=$(du -sh "$wal" 2>/dev/null | cut -f1)
-          log "OpenCode WAL is $wal_size, checkpointing..."
-          # Use nix-shell to get sqlite3 since it's not in the system path
-          nix-shell -p sqlite --run "sqlite3 '$db' 'PRAGMA wal_checkpoint(TRUNCATE);'" 2>/dev/null || {
-            log "WARN: WAL checkpoint failed (opencode may be running)"
-          }
-        fi
-      }
-
-      # --- 6. OpenCode log rotation (workstation-o5s1.6) ---
+      # --- 5. OpenCode log rotation (workstation-o5s1.6) ---
       # ~/.local/share/opencode/log/opencode.log is shared by every serve and
       # never rotated by opencode: it reached 1.2G on 2026-09-15 and grows
       # ~70 KiB/min on a working day.
@@ -2794,7 +2757,6 @@ lib.mkMerge [
       cleanup_bazel
       cleanup_caches
       cleanup_docker
-      cleanup_opencode_wal
       rotate_opencode_log
 
       log "Disk after:  $(df -h / | tail -1 | awk '{print $3, "used,", $4, "free,", $5}')"
@@ -3026,7 +2988,7 @@ lib.mkMerge [
   # `<base>/server/`, and `<base>/DO_NOT_BUILD_HERE`. If none of them exists,
   # the base is KEPT (cannot prove idle age). The session-table guard
   # (sessionOwnsPy) does not apply here because container sessions run in
-  # docker and are not recorded in the host opencode.db or goose sessions.db.
+  # docker and are not recorded in the host goose sessions.db.
   home.file.".local/bin/bazel-reap" = {
     executable = true;
     text = ''
@@ -3218,10 +3180,9 @@ lib.mkMerge [
             continue
           fi
 
-          # Session guard: keep if an opencode or goose session updated workspace within window
-          session_db="''${BAZEL_REAP_SESSION_DB:-$HOME/.local/share/opencode/opencode.db}"
+          # Session guard: keep if a goose session updated workspace within window
           goose_db="''${BAZEL_REAP_GOOSE_DB:-$HOME/.local/share/goose/sessions/sessions.db}"
-          session_verdict=$(${pkgs.python3}/bin/python3 ${bazelReapSessionPy} "$workspace" "$session_db" "$((req_idle_min * 60))" "$goose_db")
+          session_verdict=$(${pkgs.python3}/bin/python3 ${bazelReapSessionPy} "$workspace" "$((req_idle_min * 60))" "$goose_db")
           case "$session_verdict" in
             free) ;;
             session)
@@ -3359,9 +3320,8 @@ lib.mkMerge [
         fi
 
         # Session guard re-check before action
-        session_db="''${BAZEL_REAP_SESSION_DB:-$HOME/.local/share/opencode/opencode.db}"
         goose_db="''${BAZEL_REAP_GOOSE_DB:-$HOME/.local/share/goose/sessions/sessions.db}"
-        session_verdict=$(${pkgs.python3}/bin/python3 ${bazelReapSessionPy} "$workspace" "$session_db" "$((req_idle_min * 60))" "$goose_db")
+        session_verdict=$(${pkgs.python3}/bin/python3 ${bazelReapSessionPy} "$workspace" "$((req_idle_min * 60))" "$goose_db")
         case "$session_verdict" in
           free) ;;
           session)
@@ -3726,7 +3686,6 @@ lib.mkMerge [
       export CARGO_REAP_MAX="''${CARGO_REAP_MAX:-3}"
       export CARGO_REAP_TRASH="''${CARGO_REAP_TRASH:-$HOME/.cache/cargo-reap/trash}"
       export CARGO_REAP_PROC="''${CARGO_REAP_PROC:-/proc}"
-      export CARGO_REAP_SESSION_DB="''${CARGO_REAP_SESSION_DB:-}"
       export CARGO_REAP_GOOSE_DB="''${CARGO_REAP_GOOSE_DB:-}"
       export CARGO_REAP_DRY_RUN="''${CARGO_REAP_DRY_RUN:-}"
       export CARGO_REAP_USED_PCT="''${CARGO_REAP_USED_PCT:-}"
@@ -3998,13 +3957,11 @@ lib.mkMerge [
         ]}:$PATH"
 
         # Env-overridable so the suite can drive this at a fixture tree instead
-        # of the real ~/projects, and at a fixture session database instead of
-        # the real opencode.db. Nothing shipped overrides them.
+        # of the real ~/projects. Nothing shipped overrides them.
         export VENV_SWEEP_ROOTS="''${VENV_SWEEP_ROOTS:-$HOME/projects}"
         export VENV_SWEEP_AGE_DAYS="''${VENV_SWEEP_AGE_DAYS:-${toString venvSweepAgeDays}}"
         export VENV_SWEEP_MIN_MB="''${VENV_SWEEP_MIN_MB:-${toString venvSweepMinMb}}"
         export VENV_SWEEP_SHELL_AGE_DAYS="''${VENV_SWEEP_SHELL_AGE_DAYS:-${toString venvSweepShellAgeDays}}"
-        export VENV_SWEEP_SESSION_DB="''${VENV_SWEEP_SESSION_DB:-$HOME/.local/share/opencode/opencode.db}"
         # Phase 3. PIN_ROOTS bounds which projects' pins may be touched (the
         # python also demands the .devenv/gc shape, ownership and a /nix/store
         # target). GCROOTS_DIR is a test seam: nothing shipped overrides it.

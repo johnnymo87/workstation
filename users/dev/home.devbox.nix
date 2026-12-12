@@ -872,11 +872,6 @@ lib.mkIf isDevbox {
         # shows as an empty turn. See the file for why, and why it is tied to
         # one plugin pin. Process env, so a serve picks it up only on restart.
         "ANTHROPIC_CLAUDE_CODE_VERSION=${(import ./claude-code-version-override.nix).version}"
-        # mn9r M2: pin opencode.db to one absolute file (see home.base.nix
-        # sessionVariables for full rationale). Required by the K-serve pool —
-        # every serve must share one DB. A user service does not source
-        # ~/.profile, so the sessionVariables copy doesn't reach it.
-        "OPENCODE_DB=${config.home.homeDirectory}/.local/share/opencode/opencode.db"
         "OPENCODE_DISABLE_CHANNEL_DB=1"
         # eternal-machinery's tests use the test-only Postgres (em-test-postgres.nix),
         # not the live stack's :5434. A user service does not source ~/.profile,

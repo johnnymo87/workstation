@@ -222,58 +222,10 @@ assert_log 'keep .*inuse .*live process'     "the in-use keep says why"
 assert_log 'keep .*repo-dirty .*dirty'       "the dirty keep says why"
 assert_log 'keep .*repo-unpushed .*unpushed' "the unpushed keep says why"
 
-# An opencode session's working directory is a ROW, not a process handle: the
-# serve holds nothing inside the tree, so /proc cannot see it and the sweeper
-# has to ask opencode.db. Two trees, identical to every other guard -- old,
-# big, clean, unheld -- separated only by what the database says.
-session_db="$tmpdir/opencode.db"
-big "$root/session-live"
-big "$root/session-live-sub/clone"
-big "$root/session-stale"
-age "$root/session-live" ; age "$root/session-live-sub" ; age "$root/session-stale"
-python3 - "$session_db" "$root" <<'PYEOF'
-import sqlite3, sys, time
-db, root = sys.argv[1], sys.argv[2]
-con = sqlite3.connect(db)
-con.execute("create table session (id text, directory text, time_updated integer)")
-now = int(time.time() * 1000)
-con.executemany("insert into session values (?, ?, ?)", [
-    ("live", root + "/session-live", now),
-    # A session sitting in a SUBDIRECTORY of the candidate. An exact-match
-    # query misses this one and deletes the parent out from under it.
-    ("live-sub", root + "/session-live-sub/clone", now),
-    ("stale", root + "/session-stale", now - 30 * 86400 * 1000),
-])
-con.commit()
-PYEOF
-
-session_log="$tmpdir/session.log"
-TMP_SCRATCH_ROOTS="$root" \
-TMP_SCRATCH_AGE_DAYS=7 \
-TMP_SCRATCH_MIN_MB=1 \
-TMP_SCRATCH_SESSION_DB="$session_db" \
-  "$script_src" > "$session_log" 2>&1 || fail "session-aware sweep exited non-zero"
-assert_kept "$root/session-live"     "tree named by a RECENT opencode session is kept"
-assert_kept "$root/session-live-sub" "tree CONTAINING a recent session's directory is kept"
-assert_gone "$root/session-stale"    "tree named only by a long-idle session is removed"
-
-# An unreadable database is not the same as "no sessions". Fail safe.
-corrupt_db="$tmpdir/corrupt.db"
-echo 'this is not a database' > "$corrupt_db"
-big "$root/db-unreadable"; age "$root/db-unreadable"
-corrupt_log="$tmpdir/corrupt.log"
-TMP_SCRATCH_ROOTS="$root" \
-TMP_SCRATCH_AGE_DAYS=7 \
-TMP_SCRATCH_MIN_MB=1 \
-TMP_SCRATCH_SESSION_DB="$corrupt_db" \
-  "$script_src" > "$corrupt_log" 2>&1 || fail "corrupt-db sweep exited non-zero"
-assert_kept "$root/db-unreadable" "an unreadable session database keeps everything"
-assert_log 'session probe failed' "the failed session probe says so" "$corrupt_log"
-
-# A goose worker's directory is a row too, in a DIFFERENT database
-# (~/.local/share/goose/sessions/sessions.db, `sessions.working_dir`). Same
-# shape as above: trees identical to every other guard, separated only by
-# what sessions.db says. Liveness is `updated_at` (UTC text) OR any message
+# A goose worker's directory is a row in its database
+# (~/.local/share/goose/sessions/sessions.db, `sessions.working_dir`).
+# Trees identical to every other guard -- old, big, clean, unheld -- separated
+# only by what sessions.db says. Liveness is `updated_at` (UTC text) OR any message
 # whose created_timestamp (epoch seconds) is inside the window; a subagent
 # session is its own row with its own working_dir.
 goose_db="$tmpdir/goose-sessions.db"
@@ -315,6 +267,8 @@ assert_gone "$root/goose-stale"    "tree named only by a long-idle goose session
 assert_log 'keep .*goose-live .*recent agent session' "the goose keep says why" "$goose_log"
 
 goose_corrupt_log="$tmpdir/goose-corrupt.log"
+corrupt_db="$tmpdir/corrupt.db"
+echo 'this is not a database' > "$corrupt_db"
 big "$root/goose-unreadable"; age "$root/goose-unreadable"
 TMP_SCRATCH_ROOTS="$root" \
 TMP_SCRATCH_AGE_DAYS=7 \

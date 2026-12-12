@@ -479,7 +479,7 @@ if [ -f "$default_nix" ]; then
   want_grep "pid reuse is guarded by starttime"      '[ "$start" = "$want_start" ] || return 1'
   want_grep "the walk re-checks liveness per writer" 'nvim_writer_live "$w_pid" "$w_start" || continue'
   want_grep "self-ancestors are deferred"            'is an ANCESTOR of this reset'
-  want_grep "socket reap skips live listeners"       'grep -qxF "$sock" && continue'
+  want_grep "socket reap skips live listeners"       'grep -qxF "$sock" <<<"$sock_live" && continue'
   # The RPC path is absent BY DECISION (a successful :qa! and a stale socket both
   # exit 2; an unresponsive socket blocks forever; a /tmp glob misses
   # default-address nvims). If someone "restores" it, this fails and they must

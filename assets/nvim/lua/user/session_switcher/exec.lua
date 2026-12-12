@@ -456,15 +456,6 @@ function M.refuse_dir_missing(desc)
         end
         local offers = revive.offers(plan, sid, desc.directory)
         if not offers then
-          if revive.sibling_refused(plan, sid, desc.directory) then
-            local msg = string.format(
-              "revive refused: an opencode session also lives in this directory; run `oc-revive %s` for the options",
-              sid
-            )
-            vim.schedule(function()
-              pcall(vim.notify, msg, vim.log.levels.WARN)
-            end)
-          end
           return
         end
         vim.schedule(function()

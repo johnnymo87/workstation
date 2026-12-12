@@ -156,9 +156,8 @@ parse_serve_url() {
 # classify_session_probe <http_code> <body>: decide what the step-1 readiness
 # loop should do with ONE `GET /session/<id>` result. Prints exactly one line:
 #   FOUND <directory>  200 with a non-empty .directory -> attach can proceed.
-#   MISS               404: the session is absent from the shared opencode.db.
-#                      Every serve in the K-serve pool reads that one DB, so a
-#                      404 from the routed owner is CONCLUSIVE -- waiting cannot
+#   MISS               404: the session is absent.
+#                      A 404 from the routed owner is CONCLUSIVE -- waiting cannot
 #                      make it appear. The loop gives up fast (after a short
 #                      grace for the launch-commit race) instead of burning the
 #                      whole 30s window (workstation-ovqu).
@@ -384,7 +383,7 @@ fi
 # ---- classify_session_probe tests -------------------------------------------
 #
 # The step-1 readiness loop must distinguish a DEFINITIVE 404 (the session is
-# absent from the shared opencode.db -> give up fast) from a TRANSIENT stall
+# absent -> give up fast) from a TRANSIENT stall
 # (a 000 --max-time abort while the event loop is wedged, or a 5xx -> keep
 # polling the full 30s). Before this fix oc-auto-attach swallowed the 404 with
 # `curl -sf ... || true` and burned the whole 30s window on a session that
@@ -1278,11 +1277,19 @@ if require_tool tmux 'tmux -e semantics tests'; then
     # invisible and this polls until the deadline for no reason.
     probe_pid="$(command tmux -L "$esem_sock" list-panes -s -t s1 \
       -F '#{window_name} #{pane_pid}' | awk '$1=="probe"{print $2}')"
-    [ -n "$probe_pid" ] && [ -r "/proc/$probe_pid/environ" ] && break
+    # Ensure the forked child has actually execve'd the pane command (sleep),
+    # otherwise /proc/$probe_pid/environ reflects the pre-execve tmux server env.
+    if [ -n "$probe_pid" ] && [ -r "/proc/$probe_pid/cmdline" ]; then
+      cmdline="$(tr '\0' ' ' < "/proc/$probe_pid/cmdline" 2>/dev/null || true)"
+      if [[ "$cmdline" != *"tmux"* && "$cmdline" == *"sleep"* ]]; then
+        break
+      fi
+    fi
     if [ "$SECONDS" -ge "$esem_deadline" ]; then
       printf 'FAIL  tmux -e semantics: probe pane never appeared (setup)\n'
       exit 1
     fi
+    sleep 0.05
   done
 
   probe_env="$(tr '\0' '\n' < "/proc/$probe_pid/environ")"

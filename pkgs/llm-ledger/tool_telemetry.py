@@ -1,7 +1,7 @@
 """Tool-call output byte, spill-file re-read, and polling-loop telemetry ingest.
 
-Scans local goose (`sessions.db`) and opencode (`opencode.db`) session databases
-incrementally (by session `updated_at` / `time_updated` watermark) and writes
+Scans local goose (`sessions.db`) session databases
+incrementally (by session `updated_at` watermark) and writes
 per-session-hour tool metrics and repeated polling streaks into `ledger.db`.
 
 Design constraints:
@@ -374,89 +374,6 @@ def scan_goose_sessions(
         conn.close()
 
 
-def scan_opencode_sessions(
-    opencode_db_path: str,
-    since_ms: int,
-    min_ts_ms: int | None = None,
-) -> tuple[list[str], list[tuple[Any, ...]], list[tuple[Any, ...]], int | None]:
-    """Scan opencode sessions updated at or after `since_ms` (epoch ms).
-
-    Returns (scanned_session_ids, hourly_rows, polling_rows, max_updated_ms).
-    """
-    if not opencode_db_path or not os.path.exists(opencode_db_path):
-        return [], [], [], None
-
-    conn = oc_tags.connect_ro(opencode_db_path)
-    try:
-        parent_map: dict[str, str | None] = dict(
-            conn.execute("SELECT id, parent_id FROM session").fetchall()
-        )
-        session_rows = conn.execute(
-            "SELECT id, time_updated FROM session WHERE time_updated >= ? ORDER BY time_updated ASC",
-            (max(0, since_ms),),
-        ).fetchall()
-        if not session_rows:
-            return [], [], [], None
-
-        scanned_sids: list[str] = []
-        hourly_rows: list[tuple[Any, ...]] = []
-        polling_rows: list[tuple[Any, ...]] = []
-        max_updated_ms: int | None = None
-
-        for sid, time_updated in session_rows:
-            scanned_sids.append(sid)
-            if isinstance(time_updated, (int, float)):
-                u_ms = int(time_updated)
-                if max_updated_ms is None or u_ms > max_updated_ms:
-                    max_updated_ms = u_ms
-
-            root_sid = _resolve_root(sid, parent_map)
-            acc = _SessionAccumulator("opencode", sid, root_sid)
-
-            for tc_ms, data in conn.execute(
-                "SELECT time_created, data FROM part WHERE session_id = ? ORDER BY time_created ASC, id ASC",
-                (sid,),
-            ):
-                if not data or '"tool"' not in data:
-                    continue
-                try:
-                    d = json.loads(data)
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(d, dict) or d.get("type") != "tool":
-                    continue
-                state = d.get("state")
-                if not isinstance(state, dict):
-                    continue
-                status = state.get("status")
-                out = state.get("output")
-                # Skip in-flight tool calls that have no completed output yet.
-                if status not in ("completed", "error") and out is None:
-                    continue
-
-                tool_name = d.get("tool") or "unknown"
-                inp = state.get("input")
-                cmd: str | None = None
-                if isinstance(inp, dict):
-                    raw_cmd = inp.get("command")
-                    if isinstance(raw_cmd, str):
-                        cmd = raw_cmd
-                    if acc._active_spills:
-                        acc.check_request_reread(json.dumps(inp))
-
-                text_out = out if isinstance(out, str) else ""
-                ts_ms = int(tc_ms) if isinstance(tc_ms, (int, float)) else 0
-                acc.record_completed_call(ts_ms, tool_name, text_out, command=cmd)
-
-            min_hour_ms = (min_ts_ms // HOUR_MS) * HOUR_MS if min_ts_ms is not None else None
-            hourly_rows.extend(acc.hourly_rows(min_hour_ms=min_hour_ms))
-            polling_rows.extend(acc.polling_rows(min_last_ts_ms=min_ts_ms))
-
-        return scanned_sids, hourly_rows, polling_rows, max_updated_ms
-    finally:
-        conn.close()
-
-
 def sync_tool_telemetry(
     db_path: str,
     open_ledger_db_fn: Any,
@@ -467,14 +384,13 @@ def sync_tool_telemetry(
     now_ms: int | None = None,
     take_lock: bool = True,
 ) -> dict[str, int]:
-    """Incrementally ingest goose and opencode tool-call & polling telemetry into `ledger.db`."""
+    """Incrementally ingest goose tool-call & polling telemetry into `ledger.db`."""
     now_s = int(now_ms // 1000) if now_ms is not None else int(datetime.datetime.now(datetime.timezone.utc).timestamp())
     now_ms_eff = now_ms if now_ms is not None else now_s * 1000
     backfill_since_s = max(0, now_s - days * 86400)
     backfill_since_ms = backfill_since_s * 1000
 
     actual_goose_db = goose_db if goose_db is not None else oc_tags.DEFAULT_GOOSE_DB
-    actual_opencode_db = opencode_db if opencode_db is not None else oc_tags.DEFAULT_OPENCODE_DB
 
     # Step 1: read cursors under a brief lock.
     lock_ctx: Any = lock_cls(db_path, timeout_s=60.0) if take_lock else contextlib.nullcontext()
@@ -485,9 +401,6 @@ def sync_tool_telemetry(
             has_goose = conn.execute(
                 "SELECT 1 FROM tool_session_hourly WHERE harness = 'goose' LIMIT 1"
             ).fetchone() is not None
-            has_opencode = conn.execute(
-                "SELECT 1 FROM tool_session_hourly WHERE harness = 'opencode' LIMIT 1"
-            ).fetchone() is not None
         finally:
             conn.close()
 
@@ -495,13 +408,6 @@ def sync_tool_telemetry(
     if has_goose and "tool_telemetry_goose_cursor_s" in state:
         try:
             goose_since_s = max(0, int(state["tool_telemetry_goose_cursor_s"]) - OVERLAP_S)
-        except ValueError:
-            pass
-
-    opencode_since_ms = backfill_since_ms
-    if has_opencode and "tool_telemetry_opencode_cursor_ms" in state:
-        try:
-            opencode_since_ms = max(0, int(state["tool_telemetry_opencode_cursor_ms"]) - OVERLAP_S * 1000)
         except ValueError:
             pass
 
@@ -515,9 +421,6 @@ def sync_tool_telemetry(
     # Step 2: scan source DBs outside the ledger write lock.
     g_sids, g_hourly, g_polls, g_max_s = scan_goose_sessions(
         actual_goose_db, goose_since_s, min_ts_ms=floor_ms
-    )
-    o_sids, o_hourly, o_polls, o_max_ms = scan_opencode_sessions(
-        actual_opencode_db, opencode_since_ms, min_ts_ms=floor_ms
     )
 
     # Step 3: atomically replace scanned sessions' rows and advance cursors.
@@ -535,34 +438,23 @@ def sync_tool_telemetry(
                         "DELETE FROM tool_polling_streaks WHERE harness = 'goose' AND session_id = ?",
                         [(s,) for s in g_sids],
                     )
-                if o_sids:
-                    conn.executemany(
-                        "DELETE FROM tool_session_hourly WHERE harness = 'opencode' AND session_id = ?",
-                        [(s,) for s in o_sids],
-                    )
-                    conn.executemany(
-                        "DELETE FROM tool_polling_streaks WHERE harness = 'opencode' AND session_id = ?",
-                        [(s,) for s in o_sids],
-                    )
 
-                all_hourly = g_hourly + o_hourly
-                all_polls = g_polls + o_polls
-                if all_hourly:
+                if g_hourly:
                     conn.executemany(
                         "INSERT INTO tool_session_hourly "
                         "(hour, harness, session_id, attr_key, tool, calls, text_bytes, "
                         "over_10k, over_16k, over_24k, over_32k, over_50k, max_bytes, "
                         "spills, spill_rereads, spill_reread_calls) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        all_hourly,
+                        g_hourly,
                     )
-                if all_polls:
+                if g_polls:
                     conn.executemany(
                         "INSERT INTO tool_polling_streaks "
                         "(harness, session_id, attr_key, tool, command_norm, "
                         "first_ts, last_ts, total_calls, max_streak, total_bytes) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        all_polls,
+                        g_polls,
                     )
 
                 if "tool_telemetry_floor_ms" not in state:
@@ -583,25 +475,12 @@ def sync_tool_telemetry(
                         "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
                         ("tool_telemetry_goose_cursor_s", str(max(prev_g, now_s))),
                     )
-
-                if o_max_ms is not None:
-                    prev_o = int(state.get("tool_telemetry_opencode_cursor_ms", "0") or "0")
-                    conn.execute(
-                        "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
-                        ("tool_telemetry_opencode_cursor_ms", str(max(prev_o, o_max_ms))),
-                    )
-                elif actual_opencode_db and os.path.exists(actual_opencode_db):
-                    prev_o = int(state.get("tool_telemetry_opencode_cursor_ms", "0") or "0")
-                    conn.execute(
-                        "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
-                        ("tool_telemetry_opencode_cursor_ms", str(max(prev_o, now_ms_eff))),
-                    )
         finally:
             conn.close()
 
     return {
         "goose_sessions": len(g_sids),
-        "opencode_sessions": len(o_sids),
-        "hourly_rows": len(g_hourly) + len(o_hourly),
-        "polling_rows": len(g_polls) + len(o_polls),
+        "opencode_sessions": 0,
+        "hourly_rows": len(g_hourly),
+        "polling_rows": len(g_polls),
     }

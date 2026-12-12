@@ -1,7 +1,7 @@
 """Tests for session_owns.py. Run: python3 pkgs/session-owns/test_session_owns.py
 
 Hermetic: temp sqlite fixtures and a temp claims dir; never reads the real
-opencode.db, goose sessions.db or ~/.local/state/path-claims.
+goose sessions.db or ~/.local/state/path-claims.
 """
 import contextlib
 import io
@@ -30,23 +30,14 @@ class Base(unittest.TestCase):
         self.wt = os.path.join(self.tmp, "repo", ".worktrees", "lgtm-pr-7")
         os.makedirs(self.wt)
         self.wt = os.path.realpath(self.wt)
-        self.oc = os.path.join(self.tmp, "opencode.db")
         self.goose = os.path.join(self.tmp, "goose.db")
         self.claims = os.path.join(self.tmp, "claims")
         self.now = time.time()
 
     def owner(self, path=None, **kw):
-        kw.setdefault("db_path", self.oc)
         kw.setdefault("goose_db_path", self.goose)
         kw.setdefault("claims_dir", self.claims)
         return so.session_owner(path or self.wt, **kw)
-
-    def make_opencode(self, rows):
-        con = sqlite3.connect(self.oc)
-        con.execute("create table session (id text, directory text, time_updated integer)")
-        con.executemany("insert into session values (?, ?, ?)", rows)
-        con.commit()
-        con.close()
 
     def make_goose(self, sessions, messages=(), with_messages=True):
         con = sqlite3.connect(self.goose)
@@ -73,28 +64,6 @@ class NothingThere(Base):
     def test_no_databases_no_claims_is_free(self):
         self.assertEqual(self.owner(), ("free", ""))
 
-    def test_missing_opencode_db_answers_missing_param(self):
-        self.assertEqual(self.owner(missing="unknown")[0], "unknown")
-
-
-class Opencode(Base):
-    def test_exact_and_subdir_match_recent(self):
-        self.make_opencode([("ses_a", self.wt + "/src", int(self.now * 1000))])
-        self.assertEqual(self.owner(), ("session", "opencode session ses_a"))
-
-    def test_stale_row_is_free(self):
-        self.make_opencode([("ses_a", self.wt, int((self.now - 30 * 86400) * 1000))])
-        self.assertEqual(self.owner()[0], "free")
-
-    def test_sibling_prefix_is_not_a_match(self):
-        self.make_opencode([("ses_a", self.wt + "0", int(self.now * 1000))])
-        self.assertEqual(self.owner()[0], "free")
-
-    def test_corrupt_db_is_unknown(self):
-        with open(self.oc, "w") as fh:
-            fh.write("not a database")
-        self.assertEqual(self.owner()[0], "unknown")
-
 
 class Goose(Base):
     def test_updated_at_recent(self):
@@ -114,6 +83,15 @@ class Goose(Base):
     def test_active_seconds_window(self):
         self.make_goose([("g1", self.wt, utc(self.now - 3600))])
         self.assertEqual(self.owner(active_seconds=1800)[0], "free")
+
+    def test_sibling_prefix_is_not_a_match(self):
+        self.make_goose([("g1", self.wt + "0", utc(self.now))])
+        self.assertEqual(self.owner()[0], "free")
+
+    def test_corrupt_db_is_unknown(self):
+        with open(self.goose, "w") as fh:
+            fh.write("not a database")
+        self.assertEqual(self.owner()[0], "unknown")
 
     def test_missing_messages_table_is_unknown(self):
         self.make_goose([("g1", self.wt, utc(self.now - 30 * 86400))], with_messages=False)
@@ -229,7 +207,7 @@ class Claims(Base):
         old = os.environ.get("PATH_CLAIMS_DIR")
         os.environ["PATH_CLAIMS_DIR"] = self.claims
         try:
-            self.assertEqual(so.session_owns(self.wt, self.oc, goose_db_path=self.goose), "session")
+            self.assertEqual(so.session_owns(self.wt, goose_db_path=self.goose), "session")
         finally:
             if old is None:
                 del os.environ["PATH_CLAIMS_DIR"]
@@ -245,7 +223,7 @@ class Cli(Base):
         return rc, out.getvalue().strip()
 
     def common(self):
-        return ["--opencode-db", self.oc, "--goose-db", self.goose, "--claims-dir", self.claims]
+        return ["--goose-db", self.goose, "--claims-dir", self.claims]
 
     def test_free_exits_1(self):
         self.assertEqual(self.run_main(*self.common(), self.wt), (1, "free"))
@@ -261,9 +239,11 @@ class Cli(Base):
         self.assertEqual(rc, 2)
         self.assertTrue(out.startswith("unknown goose: "), out)
 
-    def test_opencode_missing_flag(self):
-        rc, _ = self.run_main(*self.common(), "--opencode-missing", "unknown", self.wt)
-        self.assertEqual(rc, 2)
+    def test_opencode_flags_accepted_and_ignored(self):
+        rc, out = self.run_main(*self.common(), "--opencode-db", "/nonexistent",
+                                "--opencode-missing", "unknown", self.wt)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "free")
 
 
 if __name__ == "__main__":

@@ -54,7 +54,7 @@ Options:
               delete its branch. Never touches dirty or unmerged worktrees, the
               primary root, the current worktree, a worktree created within
               the grace period (WORK_PRUNE_GRACE_DAYS, default 3), or one that
-              an opencode or goose session updated within
+              a goose session updated within
               WORK_PRUNE_SESSION_ACTIVE_DAYS (default 7) has as its directory,
               or that a live path claim (~/.local/state/path-claims) names.
               Takes no <slug>.
@@ -145,7 +145,7 @@ EOF
     # sessions skill). Two guards close that:
     #
     #   GRACE PERIOD: nothing created within PRUNE_GRACE_DAYS is eligible.
-    #   LIVE SESSION: nothing that an opencode or goose session updated within
+    #   LIVE SESSION: nothing that a goose session updated within
     #     PRUNE_SESSION_ACTIVE_DAYS has as its directory is eligible
     #     (mirrors disk-cleanup's GUARD 1b). Goose workers started with
     #     `honk launch` have their worktree as `working_dir`, and goose rows
@@ -155,7 +155,6 @@ EOF
     # worktree costs disk until tomorrow's sweep; a deleted one costs a session.
     PRUNE_GRACE_DAYS="''${WORK_PRUNE_GRACE_DAYS:-3}"
     PRUNE_SESSION_ACTIVE_DAYS="''${WORK_PRUNE_SESSION_ACTIVE_DAYS:-7}"
-    PRUNE_SESSION_DB="''${WORK_PRUNE_SESSION_DB:-$HOME/.local/share/opencode/opencode.db}"
     PRUNE_GOOSE_DB="''${WORK_PRUNE_GOOSE_DB:-$HOME/.local/share/goose/sessions/sessions.db}"
 
     # Seconds since the worktree was CREATED. Measured from the ctime of the
@@ -178,18 +177,17 @@ EOF
 
     # Does a live session own <wt> (or a directory under it)? One probe,
     # pkgs/session-owns, shared with disk-cleanup's GUARD 1b and every python
-    # sweeper, so the three definitions of "live" cannot drift again: opencode
-    # rows (directory, time_updated), goose rows (working_dir; updated_at OR any
-    # message inside the window) and live path claims, which is how agents
-    # whose session table names some other directory (lgtm's goose reviews)
-    # register the tree they work in. An opencode or goose session's working
-    # directory is a row, not any process's cwd, so /proc cannot answer this.
-    # 0 = yes (prints the owner), 1 = no, 2 = probe failed (prints the error).
-    # MISSING databases mean no opencode / no goose here and answer no.
+    # sweeper, so the definitions of "live" cannot drift again: goose rows
+    # (working_dir; updated_at OR any message inside the window) and live path
+    # claims, which is how agents whose session table names some other directory
+    # (lgtm's goose reviews) register the tree they work in. A goose session's
+    # working directory is a row, not any process's cwd, so /proc cannot answer
+    # this. 0 = yes (prints the owner), 1 = no, 2 = probe failed (prints the error).
+    # A MISSING database means no goose here and answers no.
     session_owner() {
       local wt="$1" out rc=0
       out="$(${sessionOwns}/bin/session-owns \
-        --opencode-db "$PRUNE_SESSION_DB" --goose-db "$PRUNE_GOOSE_DB" \
+        --goose-db "$PRUNE_GOOSE_DB" \
         --claims-dir "$PRUNE_CLAIMS_DIR" \
         --active-seconds "$((PRUNE_SESSION_ACTIVE_DAYS * 86400))" "$wt")" || rc=$?
       # stdout is the verdict line; warnings and tracebacks go to our stderr.
@@ -209,8 +207,8 @@ EOF
     #   - the primary root or the current worktree
     #   - a worktree with uncommitted/untracked changes (status --porcelain)
     #   - a branch with commits not yet in origin/<trunk> (not an ancestor)
-    #   - a worktree created within PRUNE_GRACE_DAYS, or one a recent opencode
-    #     or goose session has as its directory (see the guards above).
+    #   - a worktree created within PRUNE_GRACE_DAYS, or one a recent goose
+    #     session has as its directory (see the guards above).
     #     Unmerged-or-dirty alone did NOT protect active sessions: a fresh
     #     branch with no commits reads as merged.
     prune_merged() {
@@ -296,7 +294,7 @@ EOF
         log "prune-merged: keep $wt_path (created $((age / 3600))h ago, within ''${PRUNE_GRACE_DAYS}d grace period)"
         return 1
       fi
-      # Never remove a worktree a recent opencode or goose session (or a live
+      # Never remove a worktree a recent goose session (or a live
       # path claim) has as its directory.
       local owner="" owner_rc=0
       owner="$(session_owner "$real_wt")" || owner_rc=$?

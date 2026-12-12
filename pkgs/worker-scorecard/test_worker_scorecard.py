@@ -30,38 +30,6 @@ T0 = 1_794_000_000_000  # 2026-11-06-ish, ms
 # --------------------------------------------------------------------------
 
 
-def make_oc_db(path: str) -> sqlite3.Connection:
-    con = sqlite3.connect(path)
-    con.executescript("""
-        CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, time_created INTEGER);
-        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
-        CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
-    """)
-    return con
-
-
-class OcBuilder:
-    def __init__(self, con):
-        self.con = con
-        self.n = 0
-
-    def session(self, sid, parent=None, t=T0, title="t"):
-        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", (sid, parent, title, "/w", t))
-
-    def user(self, sid, t, *parts):
-        self.n += 1
-        mid = f"msg_{self.n:05d}"
-        self.con.execute("INSERT INTO message VALUES (?,?,?,?)", (mid, sid, t, json.dumps({"role": "user"})))
-        for i, p in enumerate(parts):
-            self.con.execute("INSERT INTO part VALUES (?,?,?,?,?)", (f"prt_{self.n:05d}_{i}", mid, sid, t, json.dumps(p)))
-
-    def asst(self, sid, t, model, inp=0, out=0, reas=0, cr=0, cw=0):
-        self.n += 1
-        d = {"role": "assistant", "modelID": model, "time": {"created": t},
-             "tokens": {"input": inp, "output": out, "reasoning": reas, "cache": {"read": cr, "write": cw}}}
-        self.con.execute("INSERT INTO message VALUES (?,?,?,?)", (f"msg_{self.n:05d}", sid, t, json.dumps(d)))
-
-
 def make_goose_db(path: str) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.executescript("""
@@ -391,44 +359,6 @@ class TempDir(unittest.TestCase):
         self.tmp.cleanup()
 
 
-class TestOcLoader(TempDir):
-    def test_tree_tokens_and_messages(self):
-        path = os.path.join(self.dir, "oc.db")
-        con = make_oc_db(path)
-        b = OcBuilder(con)
-        b.session("ses_root", t=T0)
-        b.session("ses_sub", parent="ses_root", t=T0 + 10)
-        b.session("ses_subsub", parent="ses_sub", t=T0 + 20)
-        b.session("ses_other", t=T0)
-        b.user("ses_root", T0, text(BRIEF))
-        b.user("ses_root", T0 + 1, text("<beads-context>", synthetic=True))
-        b.asst("ses_root", T0 + 2, "claude-opus-5-5@default", inp=100, out=10, reas=5, cr=1000, cw=50)
-        b.asst("ses_root", T0 + 3, "claude-opus-5-5@default")  # zero usage: dropped
-        b.user("ses_sub", T0 + 4, text("subagent prompt"))  # not a root user message
-        b.asst("ses_sub", T0 + 5, "gemini-3.8-flash", inp=7, out=1, reas=2, cr=3)
-        b.asst("ses_subsub", T0 + 3_600_000, "claude-opus-5-5@default", out=1)
-        b.asst("ses_other", T0 + 9, "claude-opus-5-5@default", out=999)
-        b.user("ses_root", T0 + 6, {"type": "compaction", "auto": False})
-        con.commit()
-        s = ws.load_oc_session(ws._ro(path), "ses_root")
-        self.assertEqual(sorted(s.tree), ["ses_root", "ses_sub", "ses_subsub"])
-        self.assertEqual(len(s.claude_calls), 2)
-        t = s.claude_calls[0].tokens
-        self.assertEqual((t.input, t.output, t.cache_read, t.cache_write), (100, 15, 1000, 50))
-        self.assertEqual(len(s.gemini_calls), 1)
-        self.assertEqual(s.gemini_calls[0].tokens.output, 3)
-        self.assertEqual(s.brief, BRIEF)
-        self.assertEqual(len(s.user_msgs), 3)
-        self.assertTrue(s.user_msgs[1]["synthetic"])
-        self.assertTrue(s.user_msgs[2]["compaction"])
-        self.assertEqual(s.last_ms - s.first_ms, 3_600_000)
-
-    def test_missing_session(self):
-        path = os.path.join(self.dir, "oc.db")
-        make_oc_db(path).commit()
-        self.assertIsNone(ws.load_oc_session(ws._ro(path), "ses_nope"))
-
-
 class TestGooseLoader(TempDir):
     def test_inclusive_input_and_messages(self):
         path = os.path.join(self.dir, "g.db")
@@ -452,7 +382,10 @@ class TestGooseLoader(TempDir):
         con.execute(M, ("20261117_5", "user", json.dumps([text("delegate prompt")]), 1_794_900_001, vis))
         con.commit()
         w = []
-        s = ws.load_goose_session(ws._ro(path), "goose:20261117_4", w)
+        ro_con = ws._ro(path)
+        s = ws.load_goose_session(ro_con, "goose:20261117_4", w)
+        ro_con.close()
+        con.close()
         self.assertEqual(s.native_id, "20261117_4")
         self.assertEqual(sorted(s.tree), ["20261117_4", "20261117_5"])
         t = s.claude_calls[0].tokens
@@ -495,7 +428,10 @@ class TestGooseCompaction(TempDir):
         L = "INSERT INTO usage_ledger (session_id,created_timestamp,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES (?,?,?,?,?,?,?)"
         con.execute(L, ("20261120_7", 1_795_000_001, "claude-opus-5-5", 1_000_000, 0, 0, 1_000_000))
         con.commit()
-        s = ws.load_goose_session(ws._ro(path), "goose:20261120_7", [])
+        ro_con = ws._ro(path)
+        s = ws.load_goose_session(ro_con, "goose:20261120_7", [])
+        ro_con.close()
+        con.close()
         self.assertTrue(ws.is_worker_brief(s.brief))
         self.assertEqual(ws.parse_arm(s.brief), "goose")
         # green light, *skip, merged please deploy; the resume steer is not Jonathan
@@ -603,62 +539,68 @@ class TestArgs(unittest.TestCase):
 
 class TestMain(TempDir):
     def build(self):
-        oc = os.path.join(self.dir, "oc.db")
-        con = make_oc_db(oc)
-        b = OcBuilder(con)
+        g = os.path.join(self.dir, "g.db")
+        gc = make_goose_db(g)
         now_ms = int(dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc).timestamp() * 1000)
         t = now_ms - 5 * 86400_000
-        for sid, brief in [("ses_w1", BRIEF), ("ses_human", "please read this"), ("ses_w2", BRIEF + "\nStage-1 arm: goose")]:
-            b.session(sid, t=t, title=sid)
-            b.user(sid, t, text(brief))
-            b.asst(sid, t + 1, "claude-opus-5-5@default", out=1_000_000)
-        b.session("ses_old", t=now_ms - 40 * 86400_000)
-        b.user("ses_old", now_ms - 40 * 86400_000, text(BRIEF))
-        b.session("ses_w1_sub", parent="ses_w1", t=t)
-        b.asst("ses_w1_sub", t + 2, "gemini-3.8-flash", inp=1_000_000)
-        con.commit()
-        g = os.path.join(self.dir, "g.db")
-        make_goose_db(g).commit()
+        t_iso = dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        old_iso = dt.datetime.fromtimestamp((now_ms - 40 * 86400_000) / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        vis = json.dumps({"userVisible": True, "agentVisible": True})
+        L = "INSERT INTO usage_ledger (session_id,created_timestamp,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES (?,?,?,?,?,?,?)"
+        M = "INSERT INTO messages (session_id,role,content_json,created_timestamp,metadata_json) VALUES (?,?,?,?,?)"
+        for sid, brief in [("20261117_w1", BRIEF),
+                           ("20261117_human", "please read this"),
+                           ("20261117_w2", BRIEF + "\nStage-1 arm: opencode")]:
+            gc.execute("INSERT INTO sessions VALUES (?, 'w', '/w', ?, NULL, NULL)", (sid, t_iso))
+            gc.execute(M, (sid, "user", json.dumps([text(brief)]), t // 1000, vis))
+            gc.execute(L, (sid, (t + 1) // 1000, "claude-opus-5-5", 0, 1_000_000, 0, 0))
+        gc.execute("INSERT INTO sessions VALUES ('20261117_old', 'w', '/w', ?, NULL, NULL)", (old_iso,))
+        gc.execute(M, ("20261117_old", "user", json.dumps([text(BRIEF)]), (now_ms - 40 * 86400_000) // 1000, vis))
+        gc.execute("INSERT INTO sessions VALUES ('20261117_w1_sub', 'sub', '/w', ?, '20261117_w1', NULL)", (t_iso,))
+        gc.execute(M, ("20261117_w1_sub", "user", json.dumps([text("sub prompt")]), t // 1000, vis))
+        gc.execute(L, ("20261117_w1_sub", (t + 2) // 1000, "gemini-3.8-flash", 1_000_000, 0, 0, 0))
+        gc.commit()
+        gc.close()
         cache = os.path.join(self.dir, "cache.json")
         with open(cache, "w") as f:
-            json.dump({"version": 3, "scannedThrough": 0, "candidates": {"o/r#1": [cand("ses_w1", t + 5)]}}, f)
-        run = FakeRun(tagged=["ses_w1", "ses_human", "ses_w2", "ses_old", "goose:missing"],
-                      ledger_lines=[f"ses_w1_sub\t{t + 10_000}\tgemini-3.8-flash\t2.0"])
+            json.dump({"version": 3, "scannedThrough": 0, "candidates": {"o/r#1": [cand("goose:20261117_w1", t + 5)]}}, f)
+        run = FakeRun(tagged=["goose:20261117_w1", "goose:20261117_human", "goose:20261117_w2", "goose:20261117_old", "goose:missing"],
+                      ledger_lines=[f"20261117_w1_sub\t{t + 10_000}\tgemini-3.8-flash\t2.0"])
         gh = FakeGitHub(prs={("o/r", 1): pr_node(1, iso(t + 10), merged=iso(t + 100))})
-        return oc, g, cache, run, gh, dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc)
+        return g, cache, run, gh, dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc)
 
     def test_markdown(self):
-        oc, g, cache, run, gh, now = self.build()
+        g, cache, run, gh, now = self.build()
         out = io.StringIO()
-        ws.main(["goose", "--db", oc, "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
+        ws.main(["goose", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
                 run=run, gh=gh, now=now, out=out)
         text_out = out.getvalue()
         # 20 Claude + 2.00 ledger Gemini + 0.75 carded Gemini from before the first ledger row
-        self.assertIn("| opencode-baseline | 1 | 1 | 22.75 | 20.00 | 2.75 |", text_out)
+        self.assertIn("| goose-baseline | 1 | 1 | 22.75 | 20.00 | 2.75 |", text_out)
         self.assertIn("2.75 (1/1)", text_out)
-        self.assertIn("| goose | 1 | 0 | 20.00 |", text_out)
-        self.assertIn("ses_w2 | goose (MISMATCH)", text_out)
-        self.assertIn("ses_human (brief is not a coordinator launch; $20.00, 0 PR(s))", text_out)
-        self.assertNotIn("ses_old", text_out)
+        self.assertIn("| opencode | 1 | 0 | 20.00 |", text_out)
+        self.assertIn("goose:20261117_w2 | opencode (MISMATCH)", text_out)
+        self.assertIn("goose:20261117_human (brief is not a coordinator launch; $20.00, 0 PR(s))", text_out)
+        self.assertNotIn("20261117_old", text_out)
 
     def test_json_include_exclude(self):
-        oc, g, cache, run, gh, now = self.build()
+        g, cache, run, gh, now = self.build()
         out = io.StringIO()
-        ws.main(["goose", "--json", "--db", oc, "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
-                 "--include", "ses_human", "--exclude", "ses_w2"], run=run, gh=gh, now=now, out=out)
+        ws.main(["goose", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
+                 "--include", "goose:20261117_human", "--exclude", "goose:20261117_w2"], run=run, gh=gh, now=now, out=out)
         d = json.loads(out.getvalue())
         ids = sorted(w["worker_id"] for w in d["workers"])
-        self.assertEqual(ids, ["ses_human", "ses_w1"])
-        self.assertEqual(d["excluded"], [["ses_w2", "--exclude; $20.00, 0 PR(s)"]])
+        self.assertEqual(ids, ["goose:20261117_human", "goose:20261117_w1"])
+        self.assertEqual(d["excluded"], [["goose:20261117_w2", "--exclude; $20.00, 0 PR(s)"]])
         base = d["summary"][0]
         self.assertEqual(base["merged"], 1)
         self.assertAlmostEqual(base["usd_per_merged_pr"], 42.75)
 
     def test_ledger_down_still_reports(self):
-        oc, g, cache, run, gh, now = self.build()
+        g, cache, run, gh, now = self.build()
         run.psql_rc = 1
         out = io.StringIO()
-        ws.main(["goose", "--json", "--db", oc, "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
+        ws.main(["goose", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
                 run=run, gh=gh, now=now, out=out)
         d = json.loads(out.getvalue())
         self.assertIn("gateway ledger unavailable: all Gemini priced from the card", d["warnings"])
@@ -700,19 +642,25 @@ class TestLaunchRecord(TempDir):
     def build(self):
         now = dt.datetime(2026, 11, 26, tzinfo=dt.timezone.utc)
         t = ws.LAUNCH_RECORD_FROM_MS + 3600_000
-        oc = os.path.join(self.dir, "oc.db")
-        con = make_oc_db(oc)
-        b = OcBuilder(con)
-        briefs = [("ses_ocworker", t, BRIEF_NO_LINES), ("ses_human", t, HUMAN),
-                  ("ses_subworker", t, BRIEF_MODEL), ("ses_mentioned", t, BRIEF_HONK),
-                  ("ses_before", ws.LAUNCH_RECORD_FROM_MS - 3600_000, BRIEF_NO_LINES)]
-        for sid, ts, brief in briefs:
-            b.session(sid, t=ts, title=sid)
-            b.user(sid, ts, text(brief))
-            b.asst(sid, ts + 1, "claude-opus-5-5@default", out=1000)
-        con.commit()
         g = os.path.join(self.dir, "g.db")
         gc = make_goose_db(g)
+        L = "INSERT INTO usage_ledger (session_id,created_timestamp,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES (?,?,?,?,?,?,?)"
+        M = "INSERT INTO messages (session_id,role,content_json,created_timestamp,metadata_json) VALUES (?,?,?,?,?)"
+        t_iso = dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        before_t = ws.LAUNCH_RECORD_FROM_MS - 3600_000
+        before_iso = dt.datetime.fromtimestamp(before_t / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        vis = json.dumps({"userVisible": True, "agentVisible": True})
+
+        briefs = [("20261125_10", t, t_iso, BRIEF_NO_LINES),
+                  ("20261125_human", t, t_iso, HUMAN),
+                  ("20261125_subworker", t, t_iso, BRIEF_MODEL),
+                  ("20261125_mentioned", t, t_iso, BRIEF_HONK),
+                  ("20261125_before", before_t, before_iso, BRIEF_NO_LINES)]
+        for sid, ts, s_iso, brief in briefs:
+            gc.execute("INSERT INTO sessions VALUES (?, 'w', '/w', ?, NULL, NULL)", (sid, s_iso))
+            gc.execute(M, (sid, "user", json.dumps([text(brief)]), ts // 1000, vis))
+            gc.execute(L, (sid, (ts + 1) // 1000, "claude-opus-5-5", 0, 1000, 0, 0))
+
         gc.execute("INSERT INTO sessions VALUES ('20261125_1','coord',?,'2026-11-24 06:00:00',NULL,NULL)", (COORD_DIR,))
         gc.execute("INSERT INTO sessions VALUES ('20261125_9','honk coord',?,'2026-11-24 06:00:00',NULL,NULL)",
                    (COORD_DIR.replace("stall-watcher", "honk"),))
@@ -726,47 +674,47 @@ class TestLaunchRecord(TempDir):
         st.commit()
         st.close()
         for sid, brief in [("20261125_30", BRIEF_MODEL), ("20261125_31", BRIEF_TAGLINE), ("20261125_2", BRIEF_TAGLINE)]:
-            gc.execute("INSERT INTO sessions VALUES (?,'w','/w',?,NULL,NULL)",
-                       (sid, dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
-            gc.execute("INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) "
-                       "VALUES (?, 'user', ?, ?, '{}')", (sid, json.dumps([text(brief)]), t // 1000))
+            gc.execute("INSERT INTO sessions VALUES (?,'w','/w',?,NULL,NULL)", (sid, t_iso))
+            gc.execute(M, (sid, "user", json.dumps([text(brief)]), t // 1000, "{}"))
+
         rows = [("20261125_1", "user", tool_out("native=20261125_30 gse=gse_8a7c tag=stall-watcher prompt=ok")),
-                ("20261125_1", "user", tool_out("Session launched: ses_ocworker\nTagged session 'ses_ocworker' as 'stall-watcher'")),
-                ("20261125_1", "user", tool_out("Tagged session 'ses_before' as 'stall-watcher'")),
+                ("20261125_1", "user", tool_out("native=20261125_10 gse=gse_8a7d tag=stall-watcher prompt=ok")),
+                ("20261125_1", "user", tool_out("Tagged session 'goose:20261125_before' as 'stall-watcher'")),
                 # the coordinator writing about an id is not a launch
-                ("20261125_1", "assistant", json.dumps([text("Tagged session 'ses_mentioned' --session ses_mentioned")])),
+                ("20261125_1", "assistant", json.dumps([text("Tagged session 'goose:20261125_mentioned' --session 20261125_mentioned")])),
                 # another program's coordinator launched this one
                 ("20261125_9", "user", tool_out("native=20261125_31 gse=gse_1 tag=honk prompt=ok")),
                 ("20261019_2", "user", tool_out("native=20261125_2 gse=gse_2 tag=supply-chain-inputs prompt=ok")),
                 # pigeon's Slack reply for a session Jonathan started, read by the coordinator hours later
-                ("20261125_1", "user", tool_out("🏷 Tagged session 'ses_human' as 'stall-watcher'"))]
+                ("20261125_1", "user", tool_out("🏷 Tagged session 'goose:20261125_human' as 'stall-watcher'"))]
         for sid, role, cj in rows:
-            late = 5 * 3600 if "ses_human" in cj else 0
-            gc.execute("INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) "
-                       "VALUES (?, ?, ?, ?, '{}')", (sid, role, cj, t // 1000 + late))
+            late = 5 * 3600 if "20261125_human" in cj else 0
+            gc.execute(M, (sid, role, cj, t // 1000 + late, "{}"))
         gc.commit()
+        gc.close()
         cache = os.path.join(self.dir, "cache.json")
         with open(cache, "w") as f:
             json.dump({"version": 3, "scannedThrough": 0, "candidates": {}}, f)
-        run = FakeRun(tagged=["ses_ocworker", "ses_human", "ses_subworker", "ses_mentioned", "ses_before",
+        run = FakeRun(tagged=["goose:20261125_10", "goose:20261125_human", "goose:20261125_subworker",
+                              "goose:20261125_mentioned", "goose:20261125_before",
                               "goose:20261125_30", "goose:20261125_31", "goose:20261125_1"])
-        return oc, g, cache, run, now
+        return g, cache, run, now
 
     def test_launch_record_counts_post_502_workers_only(self):
-        oc, g, cache, run, now = self.build()
+        g, cache, run, now = self.build()
         out = io.StringIO()
-        ws.main(["stall-watcher", "--json", "--db", oc, "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
+        ws.main(["stall-watcher", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
                  "--sw-state", self.sw], run=run, gh=FakeGitHub(), now=now, out=out)
         d = json.loads(out.getvalue())
-        self.assertEqual(sorted(w["worker_id"] for w in d["workers"]), ["goose:20261125_30", "ses_ocworker"])
+        self.assertEqual(sorted(w["worker_id"] for w in d["workers"]), ["goose:20261125_10", "goose:20261125_30"])
         self.assertEqual(sorted(i for i, _ in d["excluded"]),
-                         ["goose:20261125_1", "goose:20261125_31", "ses_before", "ses_human", "ses_mentioned",
-                          "ses_subworker"])
+                         ["goose:20261125_1", "goose:20261125_31", "goose:20261125_before", "goose:20261125_human",
+                          "goose:20261125_mentioned", "goose:20261125_subworker"])
 
     def test_renamed_program_uses_state_db_coordinator(self):
-        oc, g, cache, run, now = self.build()
+        g, cache, run, now = self.build()
         run.tagged = ["goose:20261125_2", "goose:20261125_31"]
-        args = ["supply-chain-inputs", "--json", "--db", oc, "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"]
+        args = ["supply-chain-inputs", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"]
         out = io.StringIO()
         ws.main(args + ["--sw-state", self.sw], run=run, gh=FakeGitHub(), now=now, out=out)
         d = json.loads(out.getvalue())

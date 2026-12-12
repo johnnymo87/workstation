@@ -1635,8 +1635,8 @@
         }
         # Pinned, following checks.oc-auto-attach: a suite that stops
         # adjudicating must not be able to present as green.
-        [ "$(grep -c '^PASS ' "$TMPDIR/dc.txt")" = 41 ] || {
-          echo "GATE FAILURE: expected 41 'PASS ' lines, got" \
+        [ "$(grep -c '^PASS ' "$TMPDIR/dc.txt")" = 37 ] || {
+          echo "GATE FAILURE: expected 37 'PASS ' lines, got" \
                "$(grep -c '^PASS ' "$TMPDIR/dc.txt")." >&2
           exit 1
         }
@@ -1822,15 +1822,15 @@
         cd ${self}
         export HOME="$TMPDIR"
         bash users/dev/test-bazel-reaper.sh 2>&1 | tee "$TMPDIR/br.txt"
-        grep -q '^=== 98 passed, 0 failed ===' "$TMPDIR/br.txt" || {
-          echo "GATE FAILURE: bazel-reap suite did not reach its 98/0 tally." >&2
+        grep -q '^=== 94 passed, 0 failed ===' "$TMPDIR/br.txt" || {
+          echo "GATE FAILURE: bazel-reap suite did not reach its 94/0 tally." >&2
           exit 1
         }
         # Same anti-vacuity pin as its neighbours: the tally is printed by the
         # suite, so a suite gutted to three assertions still prints a truthful
         # "3 passed, 0 failed". The count is what makes deletion visible.
-        [ "$(grep -c '^  PASS: ' "$TMPDIR/br.txt")" = 98 ] || {
-          echo "GATE FAILURE: expected 98 'PASS' lines, got" \
+        [ "$(grep -c '^  PASS: ' "$TMPDIR/br.txt")" = 94 ] || {
+          echo "GATE FAILURE: expected 94 'PASS' lines, got" \
                "$(grep -c '^  PASS: ' "$TMPDIR/br.txt")." >&2
           exit 1
         }
@@ -1847,12 +1847,12 @@
         cd ${self}
         export HOME="$TMPDIR"
         bash users/dev/test-cargo-reaper.sh 2>&1 | tee "$TMPDIR/cr.txt"
-        grep -q '^=== 57 passed, 0 failed ===' "$TMPDIR/cr.txt" || {
-          echo "GATE FAILURE: cargo-reap suite did not reach its 57/0 tally." >&2
+        grep -q '^=== 53 passed, 0 failed ===' "$TMPDIR/cr.txt" || {
+          echo "GATE FAILURE: cargo-reap suite did not reach its 53/0 tally." >&2
           exit 1
         }
-        [ "$(grep -c '^  PASS: ' "$TMPDIR/cr.txt")" = 57 ] || {
-          echo "GATE FAILURE: expected 57 'PASS' lines, got" \
+        [ "$(grep -c '^  PASS: ' "$TMPDIR/cr.txt")" = 53 ] || {
+          echo "GATE FAILURE: expected 53 'PASS' lines, got" \
                "$(grep -c '^  PASS: ' "$TMPDIR/cr.txt")." >&2
           exit 1
         }
@@ -1915,8 +1915,8 @@
           echo "GATE FAILURE: tmp-scratch-sweep suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")" = 36 ] || {
-          echo "GATE FAILURE: expected 36 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")" = 31 ] || {
+          echo "GATE FAILURE: expected 31 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/tss.txt")." >&2
           exit 1
         }
@@ -1974,8 +1974,8 @@
           echo "GATE FAILURE: venv-sweep suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")" = 133 ] || {
-          echo "GATE FAILURE: expected 133 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")" = 124 ] || {
+          echo "GATE FAILURE: expected 124 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/vs.txt")." >&2
           exit 1
         }
@@ -2123,8 +2123,8 @@
           echo "GATE FAILURE: turn-cut wiring suite did not pass." >&2
           exit 1
         }
-        [ "$(grep -c '^ok: ' "$TMPDIR/tc.txt")" -ge 13 ] || {
-          echo "GATE FAILURE: expected at least 13 'ok:' lines." >&2
+        [ "$(grep -c '^ok: ' "$TMPDIR/tc.txt")" -ge 10 ] || {
+          echo "GATE FAILURE: expected at least 10 'ok:' lines." >&2
           exit 1
         }
         touch $out
@@ -2241,8 +2241,8 @@
 
         # The count is PINNED, following checks.oc-auto-attach. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 144 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 144 tests'. If you added or removed" >&2
+        grep -q '^Ran 134 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 134 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2341,8 +2341,8 @@
         export HOME="$TMPDIR"
         # unittest writes its summary to STDERR, so 2>&1 is load-bearing here.
         python3 pkgs/session-owns/test_session_owns.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 35 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 35 tests'. If you added or removed" >&2
+        grep -q '^Ran 32 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 32 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2371,8 +2371,8 @@
 
         # The count is PINNED, following checks.oc-tags-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 146 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 146 tests'. If you added or removed" >&2
+        grep -q '^Ran 46 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 46 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2399,8 +2399,8 @@
         git -C "$TMPDIR/repo" config user.name "Test"
         git -C "$TMPDIR/repo" commit --allow-empty -m "initial"
 
-        python3 -c "import sqlite3, os; conn = sqlite3.connect('$TMPDIR/fixture.db'); conn.execute('CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, agent TEXT, model TEXT)'); conn.execute('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)'); conn.execute('CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)'); conn.execute('INSERT INTO session (id, project_id, directory, time_created, time_updated) VALUES (?, ?, ?, ?, ?)', ('ses_throwaway', 'proj1', os.environ['TMPDIR'] + '/repo/.worktrees/x', 1000, 1000)); conn.commit()"
-        PATH=/dev/null "$OC_REVIVE_BIN" plan ses_throwaway --db "$TMPDIR/fixture.db" > "$TMPDIR/plan.json" 2>&1 || {
+        python3 -c "import sqlite3, os; conn = sqlite3.connect('$TMPDIR/fixture.db'); conn.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT, created_at TEXT, updated_at TEXT, session_type TEXT, parent_session_id TEXT, archived_at TEXT)'); conn.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER)'); conn.execute('INSERT INTO sessions (id, name, working_dir, created_at, updated_at, session_type) VALUES (?, ?, ?, ?, ?, ?)', ('20261211_1', 'throwaway', os.environ['TMPDIR'] + '/repo/.worktrees/x', '2026-12-11 00:00:00', '2026-12-11 00:00:00', 'user')); conn.commit()"
+        PATH=/dev/null "$OC_REVIVE_BIN" plan goose:20261211_1 --goose-db "$TMPDIR/fixture.db" > "$TMPDIR/plan.json" 2>&1 || {
           echo "GATE FAILURE: installed oc-revive plan failed with minimal PATH" >&2
           cat "$TMPDIR/plan.json" >&2
           exit 1
@@ -2449,8 +2449,8 @@
         export HOME="$TMPDIR"
         # unittest writes its summary to STDERR, so 2>&1 is load-bearing here.
         python3 pkgs/worker-scorecard/test_worker_scorecard.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 54 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 54 tests'. If you added or removed" >&2
+        grep -q '^Ran 52 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 52 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2494,8 +2494,8 @@
 
         # The count is PINNED, following checks.oc-cost-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 240 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 240 tests'. If you added or removed" >&2
+        grep -q '^Ran 216 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 216 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -2519,8 +2519,8 @@
 
         # The count is PINNED, following checks.oc-cost-tests. "OK" alone is
         # also what a suite that silently stopped collecting tests prints.
-        grep -q '^Ran 123 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 123 tests'. If you added or removed" >&2
+        grep -q '^Ran 122 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 122 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
@@ -3409,8 +3409,8 @@
           echo "GATE FAILURE: session_switcher.model did not report expected 117 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  session_switcher\.spec unit tests (795 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: session_switcher.spec did not report expected 795 assertions." >&2
+        grep -q '^PASS  session_switcher\.spec unit tests (785 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: session_switcher.spec did not report expected 785 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.model unit tests (183 assertions via nvim -l)' "$TMPDIR/out.txt" || {

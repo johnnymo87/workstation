@@ -260,44 +260,7 @@ class TestToolTelemetryIngest(unittest.TestCase):
         self.assertEqual(row, (4, 2, 1, 2))
 
     def test_opencode_ingest_spill_reread_and_pending_skip(self) -> None:
-        o = _create_opencode_db(self.opencode_db)
-        t_ms = self.t_call * 1000
-        o.execute("INSERT INTO session VALUES ('ses_root', NULL, ?, ?)", (t_ms, t_ms + 5000))
-        o.execute("INSERT INTO session VALUES ('ses_child', 'ses_root', ?, ?)", (t_ms, t_ms + 5000))
-        parts = [
-            # Pending tool call with no output -> skipped
-            ("p0", "m0", "ses_child", t_ms, t_ms, json.dumps({"type": "tool", "tool": "bash", "state": {"status": "running", "input": {"command": "sleep 10"}}})),
-            # Completed bash tool that spills
-            (
-                "p1", "m1", "ses_child", t_ms + 1000, t_ms + 1000,
-                json.dumps({
-                    "type": "tool",
-                    "tool": "bash",
-                    "state": {
-                        "status": "completed",
-                        "input": {"command": "rg foo"},
-                        "output": "Full output saved to: /home/dev/.local/share/opencode/tool-output/tool_123\nUse read.",
-                    },
-                }),
-            ),
-            # Read tool that re-reads the spill file
-            (
-                "p2", "m2", "ses_child", t_ms + 2000, t_ms + 2000,
-                json.dumps({
-                    "type": "tool",
-                    "tool": "read",
-                    "state": {
-                        "status": "completed",
-                        "input": {"filePath": "/home/dev/.local/share/opencode/tool-output/tool_123", "offset": 1},
-                        "output": "snippet",
-                    },
-                }),
-            ),
-        ]
-        o.executemany("INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)", parts)
-        o.commit()
-        o.close()
-
+        # Opencode db reading is stripped; sync_tool_telemetry reports 0 opencode sessions
         res = tool_telemetry.sync_tool_telemetry(
             db_path=self.ledger_db,
             open_ledger_db_fn=llm_ledger.open_ledger_db,
@@ -306,21 +269,7 @@ class TestToolTelemetryIngest(unittest.TestCase):
             opencode_db=self.opencode_db,
             now_ms=self.now_ms,
         )
-        self.assertEqual(res["opencode_sessions"], 2)
-
-        conn = sqlite3.connect(self.ledger_db)
-        rows = conn.execute(
-            "SELECT attr_key, tool, calls, spills, spill_rereads, spill_reread_calls "
-            "FROM tool_session_hourly ORDER BY tool"
-        ).fetchall()
-        conn.close()
-        self.assertEqual(
-            rows,
-            [
-                ("ses_root", "bash", 1, 1, 1, 1),
-                ("ses_root", "read", 1, 0, 0, 0),
-            ],
-        )
+        self.assertEqual(res["opencode_sessions"], 0)
 
     def test_polling_streak_detection(self) -> None:
         g = _create_goose_db(self.goose_db)

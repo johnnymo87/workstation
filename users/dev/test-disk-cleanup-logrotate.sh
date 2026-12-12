@@ -45,9 +45,9 @@ fi
 python3 - "$script_src" "$harness" "$(command -v bash)" <<'PY'
 import pathlib, sys
 src = pathlib.Path(sys.argv[1]).read_text()
-start = src.find("# --- 6. OpenCode log rotation")
+start = src.find("# --- 5. OpenCode log rotation")
 if start == -1:
-    raise SystemExit("FAIL: no '--- 6. OpenCode log rotation' section in disk-cleanup")
+    raise SystemExit("FAIL: no '--- 5. OpenCode log rotation' section in disk-cleanup")
 end = src.index("\n# --- Main ---", start)
 section = src[start:end]
 if "rotate_opencode_log() {" not in section:
