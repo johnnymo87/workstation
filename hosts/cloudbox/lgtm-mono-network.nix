@@ -6,7 +6,7 @@
 # That container runs review turns, which run PR-head code next to the reviewer
 # PATs and a Vertex access token. It needs general egress (GitHub, Vertex,
 # Slack, BuildBuddy), but must not reach the host's own services (sshd, pigeon,
-# the opencode serves, cfp, ...), the GCE metadata server's token endpoint, or
+# goose-serve, cfp, ...), the GCE metadata server's token endpoint, or
 # anything over IPv6. The rules are built by lgtm-container-network.nix:
 #
 #   - INPUT drop (IPv4 and IPv6) for everything arriving on br-lgtm-mono;
@@ -31,7 +31,7 @@
 #   - Attach it to this existing network (`--network lgtm-mono`), never to one
 #     that compose or anything else creates: the rules key on the bridge name.
 #   - The host's own services are unreachable from it by design: pigeon,
-#     cfp (the goose config's 127.0.0.1 Vertex host), the opencode serves, and
+#     cfp (the goose config's 127.0.0.1 Vertex host), and
 #     loopback inside the container is the container itself. Alerts go out over
 #     Slack and Vertex is called directly. If host access ever seems needed,
 #     use a bind-mounted unix socket, never an INPUT exception.

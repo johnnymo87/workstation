@@ -3,7 +3,7 @@
 # patched-X.Y.Z.N; patched-release.yml publishes the assets; this polls for them (no
 # cross-repo dispatch token).
 #
-# Unlike update-opencode-patched.yml this NEVER merges: a goose-upgrade PR is merged only
+# Unlike the other updaters this NEVER merges: a goose-upgrade PR is merged only
 # by goose-cutover (pkgs/goose-cutover). One PR per release tag, on its own branch, never
 # force-pushed: a PR labelled goose-cutover-ready must not change head under the probe that
 # passed it. A newer release closes the older auto PR as superseded. While any other open

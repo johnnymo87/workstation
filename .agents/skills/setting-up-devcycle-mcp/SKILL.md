@@ -198,14 +198,13 @@ opencode mcp debug devcycle                            # connects + lists tools
 `DEVCYCLE_PROJECT_KEY` if you set it). If `mcp.devcycle` is absent, the inject
 block didn't find the credentials — re-check Keychain/sops.
 
-On NixOS hosts, restart the serve pool so running sessions pick up the new MCP
-(do it when the pool is idle — it's shared):
+On NixOS hosts, honkd reads the regenerated `~/.config/honk/mcp-catalog.json`.
+Enable `devcycle` for your session:
 
-```bash
-sudo systemctl restart opencode-serve-pool.target
-```
+- **Mid-turn in goose:** call `swarm__mcp_enable {names: ["devcycle"]}`.
+- **In honk chat:** run `/mcp enable devcycle`.
 
-Then in a TUI session: `/mcp` → enable `devcycle`, and try
+Then in your session, verify by trying:
 _"List all features in my DevCycle project"_.
 
 ## Rotation / teardown

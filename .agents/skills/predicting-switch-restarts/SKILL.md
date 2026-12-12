@@ -71,10 +71,9 @@ chose.
 |---|---|---|---|
 | `goose-serve` | system | **never restarted** | `restartIfChanged = false`, `hosts/devbox/configuration.nix`. Picks up changes at the nightly reset (03:00 ET) or a goose cutover. |
 | `honkd` | user | **never restarted** | keep-old, `users/dev/home.devbox.nix` |
-| `opencode-serve@*`, `opencode-frontdoor` | user | **never restarted** | keep-old. They keep running the old opencode until restarted. |
 | goose-agent slice | user | left alone while it exists in both generations | keep-old, `users/dev/goose-agent.nix`. If it is **added, removed or renamed** (including by rolling back to an old generation), it is stopped. That kills every goose tool command, including a goose session's own switch. |
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default. goose's Anthropic route is goose → `:3457` cfp-shaper → `:3456` teamclaude. |
-| `teamclaude` | user | **stopped and started** (about 1 s) | no keep-old. Both goose (through cfp-shaper) and opencode reach Anthropic through it. |
+| `teamclaude` | user | **stopped and started** (about 1 s) | no keep-old. Goose reaches Anthropic through it (via cfp-shaper). |
 | `pigeon-daemon` | system | restarted | default |
 | `codex-lb`, `tmux-main`, `tec-codex-bot*` | user | restarted | no keep-old |
 
@@ -93,19 +92,16 @@ hand-stop: any later switch starts the timer again.
 
 ## cloudbox
 
-These are `restartIfChanged = false` system units: `goose-serve`,
-`opencode-serve@`, `opencode-frontdoor` and `aigateway`. `honkd` is a keep-old
-user unit. `teamclaude` and `claude-failover-proxy` are system units with no
-such setting, so they **restart** when changed. Every agent's Claude traffic goes
-through cfp. Opencode's bash commands run in `oc-agent.slice`, and that slice
-follows the same added/removed/renamed rule as goose's slice above.
+These are `restartIfChanged = false` system units: `goose-serve` and
+`aigateway`. `honkd` is a keep-old user unit. `teamclaude` and
+`claude-failover-proxy` are system units with no such setting, so they
+**restart** when changed. Every agent's Claude traffic goes through cfp.
 
 `goose-cutover@` runs `switch-to-configuration switch` unattended on cloudbox. Do
 not start a switch while one is running.
 
-For what the no-restart units need after a switch (drift, explicit restarts), see
-the `rebuilding` skill's front-door and serve-pool runbook. For the actual list,
-run the script.
+For what the no-restart units need after a switch (explicit restarts), see
+the `rebuilding` skill. For the actual list, run the script.
 
 The goose retry section below is devbox evidence. cloudbox's goose reaches Claude
 through Vertex, a different code path, which this skill has not checked.
@@ -113,9 +109,9 @@ through Vertex, a different code path, which this skill has not checked.
 ## macOS
 
 Not covered by the script. `home-switch` re-bootstraps every launchd agent whose
-plist changed, and that restarts it, the opencode serve included. To check before
-a switch, build the generation and diff
-`<new generation>/home-files/Library/LaunchAgents` against `~/Library/LaunchAgents`.
+plist changed, and that restarts it. To check before a switch, build the
+generation and diff `<new generation>/home-files/Library/LaunchAgents` against
+`~/Library/LaunchAgents`.
 
 ## What a cut does to a goose turn
 

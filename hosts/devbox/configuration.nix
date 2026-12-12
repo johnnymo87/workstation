@@ -2,24 +2,13 @@
 { config, pkgs, lib, ... }:
 
 let
-  # mn9r M5: serve-pool descriptor (single source of truth in
-  # users/dev/serve-pool.nix). devbox = K=2 on ports 4096/4097, serve-0 == :4096.
-  # routingDbPath is the file BOTH the serves (OPENCODE_ROUTING_DB, set in the
-  # systemd.user opencode-serve@ pool in users/dev/home.devbox.nix) and pigeon
-  # (PIGEON_DAEMON_DB_PATH, below) open for the session-lease CAS (DM5-1). It is
-  # pigeon's EXISTING unified daemon DB (this service's WorkingDirectory/data/
-  # pigeon-daemon.db default — verified present), which holds pigeon's swarm/
-  # outbox state AND the routing tables in one file; a fresh path would orphan
-  # that state. pigeon already created the routing schema there (checksum
-  # e5c8e409..., version 1) so serves boot-assert clean.
-  servePool = (import ../../users/dev/serve-pool.nix).forHost.devbox;
   # pigeon-odrg: rebuild better-sqlite3 at start if a switch changed the
   # daemon's Node ABI. See users/dev/pigeon-native-check.nix.
   pigeonNativeCheck = import ../../users/dev/pigeon-native-check.nix {
     inherit pkgs;
     repo = "/home/dev/projects/pigeon";
   };
-  routingDbPath = "/home/dev/projects/pigeon/packages/daemon/data/pigeon-daemon.db";
+  pigeonDbPath = "/home/dev/projects/pigeon/packages/daemon/data/pigeon-daemon.db";
 
   # goose itself is NOT bound here: goose-serve runs /var/lib/goose/current,
   # the approved binary (modules/goose-current.nix).
@@ -133,14 +122,7 @@ in
         mode = "0400";
       };
       # claude_personal_oauth_token was declared here until 2026-09-02. Dropped
-      # because nothing on devbox consumed it. The comment that used to sit here
-      # asserted the @ex-machina/opencode-anthropic-auth plugin did; that is
-      # false -- the shipped dist has zero references to CLAUDE_CODE_OAUTH_TOKEN,
-      # and on devbox the plugin is deliberately in shape-only mode with a dummy
-      # credential (see injectTeamclaudeBaseUrl) while TeamClaude owns the real
-      # tokens. The single real consumer was an undeclared `npm i -g
-      # @anthropic-ai/claude-code`, since uninstalled.
-      #
+      # because nothing on devbox consumed it.
       # The encrypted value is still in secrets/devbox.yaml, so restoring this
       # is a one-block revert. cloudbox keeps its own copy -- unverified from
       # here, tracked in workstation-bs9g.
@@ -169,7 +151,7 @@ in
         group = "dev";
         mode = "0400";
       };
-      # Google Gemini API key for OpenCode (direct API, not enterprise/Code Assist)
+      # Google Gemini API key (direct API, not enterprise/Code Assist)
       gemini_api_key = {
         owner = "dev";
         group = "dev";
@@ -333,7 +315,7 @@ in
         mode = "0400";
       };
       # TypeSafe AI API key (jev decision model). Read by typesafe-sdk as
-      # TYPESAFE_API_KEY; exported in home.devbox.nix and shell-env.ts.
+      # TYPESAFE_API_KEY; exported in home.devbox.nix and agent-secret-env-sh.
       typesafe_api_key = {
         owner = "dev";
         group = "dev";
@@ -341,7 +323,7 @@ in
       };
       # Hetzner Cloud API token (Read & Write, project holding devbox). Lets
       # devbox manage its own volumes/servers with hcloud; read as
-      # HCLOUD_TOKEN, exported in home.devbox.nix and shell-env.ts.
+      # HCLOUD_TOKEN, exported in home.devbox.nix and agent-secret-env-sh.
       hcloud_token = {
         owner = "dev";
         group = "dev";
@@ -352,7 +334,7 @@ in
       #   * root:root 0400 (the sops-nix default) -- NOT owner=dev like the
       #     agent-facing secrets above;
       #   * NEVER exported in home.devbox.nix, shell-env.ts, agent-secret-env
-      #     or goose-serve/opencode-serve env;
+      #     or goose-serve env;
       #   * consumed only via the root-only rendered env file below, which
       #     systemd (PID 1) reads for the call-copilot unit's EnvironmentFile
       #     (unit lands in T13, call-copilot-729.23).
@@ -483,25 +465,14 @@ in
         "HOME=/home/dev"
         "NODE_ENV=production"
         "CCR_MACHINE_ID=devbox"
-        "OPENCODE_DISABLE_CHANNEL_DB=1"
-        # mn9r M5: the K serve endpoints in port order (index i -> serve-<i>, so
-        # this MUST match servePool.ports ordering — both come from
-        # users/dev/serve-pool.nix). PIGEON_SERVE_LIVENESS=self flips pigeon off
-        # its HTTP health-poller onto the serves' own heartbeats (M4 D1a), and
-        # PIGEON_DAEMON_DB_PATH pins the routing DB to the same file the serves
-        # open as OPENCODE_ROUTING_DB (DM5-1). Mirrors the cloudbox pigeon config.
-        # frontdoor-exempt(C9): pigeon's data-plane fan-out; it must address every serve to route and reconcile them
-        "PIGEON_SERVE_ENDPOINTS=${servePool.endpointsCsv}"
-        "PIGEON_SERVE_LIVENESS=self"
-        "PIGEON_DAEMON_DB_PATH=${routingDbPath}"
+        "PIGEON_DAEMON_DB_PATH=${pigeonDbPath}"
         # Goose ACP server endpoint for pigeon goose runner (points at honkd proxy)
         "PIGEON_GOOSE_ACP_URL=ws://127.0.0.1:4280/acp"
         # A human /launch without --backend starts a goose session on this machine
         # (pigeon#259; workstation-6w7i.11). Jonathan, 2026-11-23, accepting the
         # Slack gaps (no /interrupt, attachments or /launch --mcp, bead .13): "Yes".
-        # `--backend opencode` still works per launch. If goose is unconfigured
-        # here (token missing unsets the URL below), unnamed launches are refused
-        # in chat, never silently sent to opencode. swarm_launch is unaffected.
+        # If goose is unconfigured here (token missing unsets the URL below),
+        # unnamed launches are refused in chat. swarm_launch is unaffected.
         # Rollback: delete this line and rebuild (restarts pigeon-daemon).
         "PIGEON_LAUNCH_DEFAULT_BACKEND=goose"
         # Who may leave a message for a pull-mode session or prompt a topic-bound
@@ -513,17 +484,6 @@ in
         # deliberately NOT set: Jonathan wants no pushes for now (pigeon design
         # PR #231). Adding that line later turns the alarm mention on.
         "PIGEON_SLACK_OWNER_USER_ID=U0CKTGLSULR"
-        # workstation-debug: widen the heartbeat-staleness window before a serve
-        # is flagged "dead". opencode serve is single-threaded; a CPU-heavy turn
-        # (or GC/swap stall) blocks its event loop and starves the 5s heartbeat
-        # fiber, so the default 15s falsely declares a live, busy serve dead and
-        # ServeHealthPoller.sweepStale → reassignFromDeadServe migrates its
-        # sessions (churn + historically killed in-flight runs). The real fix is
-        # pigeon-side (reassignFromDeadServe now skips sessions whose lease is
-        # still valid); this is defense-in-depth churn reduction. CEILING: keep
-        # <= serveLeaseTtl(30s) − serveRenewInterval(10s) = 20s, else a dead serve
-        # can linger in listHealthy past its lease expiry and get re-picked.
-        "PIGEON_SERVE_STALE_MS=20000"
         # Cross-machine swarm relay (pigeon-k0qn.11). ACCEPT_FROM: machines whose
         # swarm messages this daemon takes from the worker; SEND=1: relay a
         # message whose target is on another machine instead of failing it.
@@ -534,14 +494,13 @@ in
         "PIGEON_SWARM_RELAY_ACCEPT_FROM=cloudbox,macbook"
         "PIGEON_SWARM_RELAY_SEND=1"
         # Remote launch (pigeon-k0qn.18). FROM: machines whose agents may start a
-        # fresh headless opencode session HERE, with any prompt in any directory
-        # (pigeon's swarm_launch tool; no per-launch approval, by Jonathan's choice,
-        # so listing a machine trusts it with a shell here). SEND=1: agents here may
-        # launch on machines that list this one. Receiving also needs the relay SEND
-        # above, since the launched session reports back by swarm. Every launch posts
-        # a notice to #alerts from this machine. Rollback: delete both lines
-        # and rebuild; launches queued for this machine return to their requesters
-        # as never_collected.
+        # fresh session HERE, with any prompt in any directory (pigeon's swarm_launch
+        # tool; no per-launch approval, by Jonathan's choice, so listing a machine
+        # trusts it with a shell here). SEND=1: agents here may launch on machines
+        # that list this one. Receiving also needs the relay SEND above, since the
+        # launched session reports back by swarm. Every launch posts a notice to
+        # #alerts from this machine. Rollback: delete both lines and rebuild;
+        # launches queued for this machine return to their requesters as never_collected.
         "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,macbook"
         "PIGEON_REMOTE_LAUNCH_SEND=1"
       ];
@@ -585,8 +544,7 @@ in
         # tunnel's `ccr` hostname -- `POST /swarm/send` returned 400 (body
         # validation) rather than 401, i.e. auth was never entered.
         #
-        # Every client resolves the token at CALL TIME from this same path, so
-        # no serve-pool bounce or front-door restart is needed to adopt it.
+        # Every client resolves the token at CALL TIME from this same path.
         #
         # NOTE: /health and /outbox/stats stay anonymous BY DESIGN (auth.ts:11-14)
         # so monitoring can probe them. A 200 from /health therefore proves
@@ -597,8 +555,6 @@ in
         # ROLLBACK: delete this line, rebuild, restart pigeon. Every client's
         # Authorization header becomes a harmless no-op again.
         export PIGEON_DAEMON_AUTH_TOKEN="$(cat /run/secrets/pigeon_daemon_auth_token)"
-        # frontdoor-exempt(C1): pigeon is the router the door DEPENDS on; door->pigeon->door is a startup cycle
-        export OPENCODE_URL="http://127.0.0.1:4096"
         ${pigeonNativeCheck}
         exec ${pkgs.nodejs}/bin/node /home/dev/projects/pigeon/node_modules/tsx/dist/cli.mjs /home/dev/projects/pigeon/packages/daemon/src/index.ts
       ''}";
@@ -615,14 +571,10 @@ in
       # WHY: the 2026-07-14 pigeon outage went undiagnosed for 16+ days, and by
       # then the evidence was gone. Not for want of persistence -- Storage was
       # already persistent -- but because the SHARED journal sits at its 4G cap
-      # and evicts oldest-first, giving ~6 days. pigeon-daemon writes 2.6 MB/day;
-      # opencode-frontdoor was writing 203 MB/day (57% of the whole journal), so
-      # pigeon's forensics were collateral damage from a 78x noisier neighbour.
-      # The companion commit cuts the door's volume ~88%, but that only buys time
-      # until the next noisy unit. A namespace makes pigeon structurally immune:
-      # its own directory, its own cap, its own 90-day retention (see
-      # environment.etc."systemd/journald@pigeon.conf" below). At 2.6 MB/day,
-      # 90 days is ~230 MB.
+      # and evicts oldest-first, giving ~6 days. A namespace makes pigeon
+      # structurally immune: its own directory, its own cap, its own 90-day
+      # retention (see environment.etc."systemd/journald@pigeon.conf" below). At
+      # 2.6 MB/day, 90 days is ~230 MB.
       #
       # !! ERGONOMIC BREAK, READ THIS !!
       #   journalctl -u pigeon-daemon.service                       <- NO APP OUTPUT
@@ -724,7 +676,7 @@ in
     restartIfChanged = false;
 
     # Full path so tools spawned by goose's developer extension have access
-    # to all standard CLI tools, matching cloudbox / opencode-serve.
+    # to all standard CLI tools, matching cloudbox.
     path = [ "/run/wrappers" config.system.path "/home/dev/.nix-profile" "/home/dev/.local" ];
 
     serviceConfig = {
@@ -846,14 +798,8 @@ in
       # runaway here (goose itself, or anything a goose tool shell runs: every
       # one is a child in this cgroup) could take the whole 30G host.
       #
-      # 6G = what each opencode-serve@'s cap was when this was set (8G since
-      # 2026-11-20, users/dev/home.devbox.nix; devbox has
-      # no per-command scopes, so there both caps hold the tool commands too). Measured
-      # peak over the 45 days to 2026-11-05: 565M (the Nov 4-5 run), so this is
-      # 10x headroom for the coordinators this serve hosts.
-      #
       # 10G since 2026-11-23 (workstation-6w7i.30): devbox's program WORKERS
-      # moved here from opencode-serve@ (worker_harness = "goose"), so their
+      # run here (worker_harness = "goose"), so their
       # tool commands (mix test, the TEC python suite, pytest) now run in this
       # cgroup. Coordinators alone reached the 6G cap on Nov 11, 18, 20 and 23
       # (7.5-9G read from disk on those days: cache thrash at the cap), and two
@@ -864,10 +810,9 @@ in
       # overstates use: both caps count page cache, and the user slice's anon
       # was 8.6G of 20G on 2026-11-21.
       #
-      # Max-only, no MemoryHigh, for the reason the opencode serves dropped it:
-      # memory.high throttles instead of killing and produced multi-minute
-      # silent stalls (workstation-94g8). MemorySwapMax=1G so the cap cannot be
-      # relieved into zram indefinitely (the cloudbox h1y6 measurement).
+      # Max-only, no MemoryHigh: memory.high throttles instead of killing
+      # and produced multi-minute silent stalls (workstation-94g8). MemorySwapMax=1G
+      # so the cap cannot be relieved into zram indefinitely (the cloudbox h1y6 measurement).
       MemoryMax = "10G";
       MemorySwapMax = "1G";
       # OOMPolicy=continue, NOT systemd's default stop: tool shells live in this
@@ -891,11 +836,10 @@ in
       # /sys/fs/cgroup/system.slice/goose-serve.service/memory.current first.
       OOMPolicy = "continue";
       # Soft open-files limit (workstation-6w7i.30). systemd's default is 1024
-      # soft / 524288 hard, and goose's tool shells inherit the soft one, while
-      # opencode bash gets 524288. Measured 2026-11-23 on devbox: eternal-machinery's
-      # TEC suite (1980 tests) passes under opencode and errors once under goose
-      # with "Too many open files". Applies when goose starts (restart or the
-      # nightly), not at switch.
+      # soft / 524288 hard, and goose's tool shells inherit the soft one.
+      # Measured 2026-11-23 on devbox: eternal-machinery's TEC suite (1980 tests)
+      # errored under goose with "Too many open files" at 1024. Applies when
+      # goose starts (restart or the nightly), not at switch.
       LimitNOFILE = 524288;
     };
   };
@@ -952,9 +896,7 @@ in
   # Shepherd ONLY. Devbox reviews nothing: no lgtm-run, no reviewer PATs in
   # ~/.config/lgtm/tokens (boxes.devbox.reviewers is [] in lgtm.yml).
   #
-  # No OPENCODE_URL and no front-door exemption, on purpose: the shepherd never
-  # talks to a serve. It reads ~/.local/share/opencode/opencode.db directly for
-  # attribution and liveness, and wakes sessions through pigeon's /swarm/send
+  # The shepherd wakes sessions through pigeon's /swarm/send
   # (PIGEON_DAEMON_URL default, loopback :4731; bearer token read at call time
   # from /run/secrets/pigeon_daemon_auth_token). Alerts go to this box's own
   # pigeon /alert, i.e. devbox's Slack #alerts.
@@ -979,14 +921,11 @@ in
       Type = "oneshot";
       # Type=oneshot defaults to TimeoutStartSec=infinity, and a timer will not
       # start a unit still activating, so one hang would stop the shepherd for
-      # good. 1500s copies cloudbox (see its comment); the bound is there for the
-      # synchronous opencode.db attribution scan, not GitHub. Not 1200: that is
+      # good. 1500s copies cloudbox (see its comment). Not 1200: that is
       # exactly two timer periods and would race the next fire.
       TimeoutStartSec = 1500;
       # Capped because an uncapped job froze this box for 12h on 2026-10-11.
-      # Measured 2026-10-13: a steady-state sweep peaks at ~145 MB. The first
-      # live sweep (cold, no attribution cache, 4.5 GB opencode.db) peaked at
-      # 1.6G, but that is mostly page cache from 1.5G read off disk; clean file
+      # Measured 2026-10-13: a steady-state sweep peaks at ~145 MB. Clean file
       # pages are reclaimed at the cap before anything is OOM-killed.
       MemoryMax = "2G";
       MemorySwapMax = 0;
@@ -1096,10 +1035,9 @@ While it is failing, nobody is told about PRs in devbox-owned repos
 (eternal-machinery, my-podcasts, yt-to-lichess): no author wakes and no
 merge notices. Cloudbox does not cover these repos.
 
-Result=timeout means the sweep hit TimeoutStartSec=1500 (likely the opencode.db
-attribution scan). Result=oom-kill means it hit MemoryMax=2G. Result=exit-code
-means it crashed, or the code at ${shepherdDir} or its config ${shepherdConfig}
-is missing.
+Result=timeout means the sweep hit TimeoutStartSec=1500. Result=oom-kill means
+it hit MemoryMax=2G. Result=exit-code means it crashed, or the code at
+${shepherdDir} or its config ${shepherdConfig} is missing.
 
 Check:
   systemctl show lgtm-shepherd -p Result --value
@@ -1109,34 +1047,15 @@ Check:
     };
   };
 
-  # opencode-serve now runs as a systemd USER service (under user@1000.service),
-  # NOT a system service. It was moved so that sessions it spawns are already
-  # inside the user manager's cgroup, which lets
-  # ~/projects/eternal-machinery/bin/devenv-up place devenv into dev-daemons.slice
-  # via `systemd-run --user --scope` (its "Context B" branch) instead of trying
-  # to cross from a system service into the dev@ user bus via
-  # `--machine=dev@.host` (which fails with "Permission denied"). mn9r M5: serve
-  # is now a K-instance pool (templated systemd.user.services."opencode-serve@"
-  # behind systemd.user.targets.opencode-serve-pool) defined in
-  # users/dev/home.devbox.nix. Linger (users.users.dev.linger below) keeps
-  # user@1000.service up at boot so the pool starts without a login.
-
   # Daily 3 AM workspace reset (cloudbox parity). reset-workspace SIGKILLs all
-  # nvims and restarts the opencode-serve-pool.target (each serve leaks
-  # ~350 MB -> 8-13 GB over days). No TUI is captured or reopened.
-  # devbox nvim is disposable (an opencode-tab host only), so the SIGKILL is
-  # safe. Every opencode TUI is hosted under nvim (directly or via an nvim
-  # :terminal bash), so the SIGKILL reaps them all via PTY hangup; this is the
-  # sole cleanup mechanism (the old age-based reap-stale-opencode timer, which
-  # surprise-killed live interactive sessions, has been removed).
+  # nvims and restarts background services. devbox nvim is disposable, so the
+  # SIGKILL is safe.
   #
   # Runs as User=dev so reset-workspace's `systemd-run --user --scope` re-exec
-  # and `systemctl --user restart opencode-serve-pool.target` work (the pool is
-  # a USER target on devbox; linger keeps user@1000 up). pigeon-daemon (a SYSTEM unit) is
-  # restarted FIRST via passwordless sudo so every session created after the
-  # reset registers with a fresh daemon.
+  # works. pigeon-daemon (a SYSTEM unit) is restarted FIRST via passwordless
+  # sudo so every session created after the reset registers with a fresh daemon.
   systemd.services.nightly-restart-background = {
-    description = "Nightly workspace reset (kill nvims, restart opencode-serve-pool)";
+    description = "Nightly workspace reset (kill nvims, restart background services)";
     # Parity with cloudbox: never stop/restart mid-run on an unrelated rebuild.
     restartIfChanged = false;
     stopIfChanged = false;
@@ -1147,7 +1066,6 @@ Check:
       Environment = [
         "TMUX_TMPDIR=/tmp"
         "PATH=/run/current-system/sw/bin:/home/dev/.nix-profile/bin"
-        "OPENCODE_DISABLE_CHANNEL_DB=1"
         # This oneshot already runs in its own system-slice cgroup, so it does
         # NOT need reset-workspace's `systemd-run --user --scope` survival
         # re-exec. Skipping it also removes a failure mode: a full runtime tmpfs
@@ -1155,14 +1073,8 @@ Check:
         # which previously hard-exited the whole nightly run before any reset
         # work happened (2026-07 devbox outage). See pkgs/reset-workspace.
         "RESET_WORKSPACE_NO_DETACH=1"
-        # With NO_DETACH set (above), reset-workspace no longer re-execs via
-        # `systemd-run --user --scope`, which was the only thing that provided
-        # XDG_RUNTIME_DIR. Running in-place in this system service's clean env,
-        # `systemctl --user` (used by pool_scope() to detect the devbox USER
-        # pool target) can't reach the user manager and misdetects "system",
-        # then dies restarting a nonexistent system target. Supply the runtime
-        # dir explicitly so pool_scope() correctly returns "user". (dev = uid
-        # 1000; linger keeps /run/user/1000 up.) Regression from 6bd6575.
+        # Supply the runtime dir explicitly so `systemctl --user` can reach
+        # the user manager. (dev = uid 1000; linger keeps /run/user/1000 up.)
         "XDG_RUNTIME_DIR=/run/user/1000"
       ];
     };
@@ -1253,11 +1165,6 @@ Check:
 
   systemd.services.fp-digest = {
     description = "Foreign Policy Digest daily podcast generation";
-    # opencode-serve is a USER service now (see users/dev/home.devbox.nix); a
-    # system service cannot order against a user unit, so the dependency is
-    # dropped. fp-digest reaches opencode over its HTTP port (127.0.0.1:4096),
-    # which is up continuously thanks to linger + Restart=always on the user
-    # service — so the explicit ordering is no longer needed.
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
 
@@ -1396,10 +1303,8 @@ Check:
   # lib.mkDefault "nano"`, which renders into /etc/set-environment (sourced by
   # /etc/profile). Anything that sources /etc/profile but NOT the user's
   # ~/.profile -- notably the tmux server when it's first started outside an
-  # interactive login shell -- inherits EDITOR=nano. That leaks into the
-  # `opencode attach` TUIs that oc-auto-attach spawns inside tmux/nvim, so
-  # ctrl+x x / `/export` (which resolve `process.env.VISUAL || EDITOR`) opened
-  # nano. A plain assignment (priority 100) overrides the mkDefault (1000)
+  # interactive login shell -- inherits EDITOR=nano.
+  # A plain assignment (priority 100) overrides the mkDefault (1000)
   # without mkForce. NOTE: takes effect for tmux servers started AFTER the next
   # `nixos-rebuild switch` + tmux-server restart; the nvims wrapper
   # (pkgs/nvims) also forces EDITOR/VISUAL=nvim as a cross-platform, restart-
@@ -1501,7 +1406,7 @@ Check:
   };
 
   # Nix daemon scheduling — treat builds as batch work so interactive
-  # sessions (mosh, tmux, opencode) always get CPU/IO priority.
+  # sessions (mosh, tmux) always get CPU/IO priority.
   nix.daemonCPUSchedPolicy = "batch";
   nix.daemonIOSchedClass = "idle";
 
@@ -1656,7 +1561,7 @@ Check:
   # independent of the user-1000.slice TasksMax cap below. User `dev` is added
   # to the `docker` group above so it can reach the socket without sudo — note
   # that group membership only takes effect on NEW logins, so existing sessions
-  # need `sg docker -c ...` (or an opencode-serve restart) until then.
+  # need `sg docker -c ...` until then.
   virtualisation.docker.enable = true;
 
   # Docker's published ports BYPASS networking.firewall. This is not a
@@ -1727,7 +1632,7 @@ Check:
   # all -- the host firewall is not bypassed so much as irrelevant. On
   # 2026-09-12 the tunnel's `ccr` hostname pointed at the pigeon daemon on
   # 127.0.0.1:4731, which had no auth token, exposing `/swarm/send` and
-  # `/injected-prompts` (prompt injection into an opencode session running as
+  # `/injected-prompts` (prompt injection into an agent session running as
   # dev, with docker group and passwordless sudo) to the internet.
   #
   # Deliberately a DEFAULT-DENY with allowlisted ports, not a block on 4731.
@@ -1920,8 +1825,6 @@ Check:
   '';
 
   # --- OOM mitigation (P0-P4) ---
-  # Context: 16 GB RAM + 7.6 GB zram, opencode sessions leak to 8-13 GB,
-  # triggering global OOM kills that cascade into user@1000.service collapse.
 
   # P0: earlyoom — kill the fattest process before the kernel OOM killer fires.
   # Prevents the cascade that tears down the entire user session.
@@ -1933,17 +1836,7 @@ Check:
     freeSwapKillThreshold = 100;
     reportInterval = 15;
     # Victim selection: kernel /proc/<pid>/oom_score (+300 for --prefer,
-    # -300 for --avoid). The opencode serves (comm .opencode-wrapp) are
-    # deliberately NOT in --prefer (matching cloudbox workstation-o5s1.5):
-    # the serve is the most stateful process on the box, and under the
-    # pressure that brings earlyoom in, its JS event loop is too stalled to
-    # run its SIGTERM handler.
-    #
-    # Evidence (2026-10-11 incident): earlyoom chose serve :4096 (oom_score
-    # 1309, including the +300 preference) when it was too frozen to exit,
-    # and retried with "kill failed: Timer expired" every 10 s for an hour.
-    # No earlyoom option bounds retries on a frozen victim; earlyoom is left
-    # as is, as the whole-host backstop.
+    # -300 for --avoid).
     #
     # beam.smp is deliberately not in --prefer because it would match the main
     # dev BEAM and docker BEAMs, not just runaway test jobs.
@@ -2007,14 +1900,13 @@ Check:
   # when the dev workload exceeds the ceiling. Sized 2026-07-03 (workstation-94g8)
   # for the CURRENT 30G host (the old 12G value dated from the 16G box):
   # 20G leaves ~10G for system/kernel/buffers and comfortably contains the
-  # opencode serve pool worst case (K=2 x MemoryMax=8G since 2026-11-20,
-  # users/dev/home.devbox.nix) plus editors/BEAM/tools.
+  # user workload plus editors/BEAM/tools.
   #
   # MemoryHigh was replaced with MemoryMax following the 2026-10-11 incident:
   # a runaway systemd-run --user test job landed in unmetered app.slice and pinned
   # user-1000.slice to its High/SwapMax ceiling, where direct reclaim throttled
-  # allocating threads without ever killing, crawling both opencode serves and
-  # SSH logins for ~12 h (see docs/plans/2026-10-11-oom-containment-design.md).
+  # allocating threads without ever killing, crawling SSH logins for ~12 h
+  # (see docs/plans/2026-10-11-oom-containment-design.md).
   # A fast allocator is now OOM-killed within seconds of reaching the slice's
   # RAM+swap cap (20G + 6G swap). A slow leak can still thrash at Max because
   # the kernel retries the charge as long as reclaim makes progress; closing
@@ -2028,7 +1920,7 @@ Check:
       # TasksMax bumped from 512 -> 2048 after evidence (eternal-machinery
       # bead hedl, 2026-04-18) that 512 was too low for the real dev
       # workload: main BEAM (~48 threads) + Letta (~40) + tec-mcp (~20) +
-      # Codex (~15) + editor + elixir-ls (~20) + concurrent opencode agents
+      # Codex (~15) + editor + elixir-ls (~20) + concurrent agents
       # routinely hit 475+/512, and starting a second BEAM (./bin/parlor)
       # failed with EAGAIN mid-boot. Kernel cgroup pids.events at
       # user-1000.slice showed 1422 historical fork denials on this cap.

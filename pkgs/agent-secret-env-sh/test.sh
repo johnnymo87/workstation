@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Tests for agent-secret-env.sh. Sources the production file (default.nix is
 # writeText of the same file), runs under the same `set -euo pipefail` the
-# goose-serve start script uses, and asserts parity with shell-env.ts.
+# goose-serve start script uses, and pins the secret table to a snapshot.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "$script_dir/../.." && pwd)"
-plugin="$repo_root/assets/opencode/plugins/shell-env.ts"
 # shellcheck source=agent-secret-env.sh
 source "$script_dir/agent-secret-env.sh"
 
@@ -19,35 +17,52 @@ assert_eq() {
   fi
 }
 
-# --- 1. Parity with shell-env.ts ------------------------------------------
-# Extract the `simple` table rows (["file", "VAR"]) from the plugin.
-ts_rows="$(sed -n '/const simple:/,/^  \]/p' "$plugin" \
-  | grep -oE '\["[a-z0-9_]+", "[A-Z0-9_]+"\]' \
-  | sed -E 's/\["([a-z0-9_]+)", "([A-Z0-9_]+)"\]/\1 \2/' | sort)"
+# --- 1. Table snapshot ------------------------------------------------------
+# Until workstation-i0hi.8 this table was checked row for row against
+# opencode's shell-env.ts plugin. opencode is retired; the snapshot below is
+# that table as of the retirement, so an accidental drop or rename still fails
+# here. Adding or removing a secret means editing this snapshot too.
+expected_rows="$(sort <<'ROWS'
+atlassian_api_token ATLASSIAN_API_TOKEN
+atlassian_cloud_id ATLASSIAN_CLOUD_ID
+atlassian_email ATLASSIAN_EMAIL
+atlassian_site ATLASSIAN_SITE
+ba_cli_repo BA_CLI_REPO
+buildbuddy_api_key BUILDBUDDY_API_KEY
+buildbuddy_host BUILDBUDDY_HOST
+bundle_enterprise_contribsys_com BUNDLE_ENTERPRISE__CONTRIBSYS__COM
+bundle_gem_fury_io BUNDLE_GEM__FURY__IO
+bundle_gems_graphql_pro BUNDLE_GEMS__GRAPHQL__PRO
+claude_personal_oauth_token CLAUDE_CODE_OAUTH_TOKEN
+cloudflare_api_token CLOUDFLARE_API_TOKEN
+dd_pat DD_PAT
+dolthub_api_token DOLTHUB_API_TOKEN
+gemini_api_key GEMINI_API_KEY
+gemini_api_key GOOGLE_GENERATIVE_AI_API_KEY
+github_api_token GH_TOKEN
+github_api_token GITHUB_API_TOKEN
+google_cloud_project GOOGLE_CLOUD_PROJECT
+hcloud_token HCLOUD_TOKEN
+jenkins_api_token JENKINS_API_TOKEN
+jenkins_host JENKINS_HOST
+jenkins_user JENKINS_USER
+lichess_pat LICHESS_PAT
+typesafe_api_key TYPESAFE_API_KEY
+ROWS
+)"
 sh_rows="$(printf '%s\n' "${AGENT_SECRET_ENV_TABLE[@]}" | sort)"
-ts_count="$(grep -c . <<<"$ts_rows" || true)"
-# Every row-shaped line in the block must have been parsed; a row the regex
-# above cannot read (e.g. a hyphenated file name) would otherwise drop out of
-# BOTH sides and pass silently.
-ts_candidates="$(sed -n '/const simple:/,/^  \]/p' "$plugin" | grep -cE '^[[:space:]]*\[' || true)"
-if [ "$ts_candidates" != "$ts_count" ]; then
-  bad "parity: shell-env.ts has $ts_candidates row-shaped lines but only $ts_count parsed"
-fi
-if [ "$ts_count" -lt 20 ]; then
-  bad "parity: extracted only $ts_count rows from shell-env.ts; the extractor has rotted"
-fi
-if [ "$ts_rows" = "$sh_rows" ]; then
-  pass "parity: table matches shell-env.ts simple table ($ts_count rows)"
+if [ "$expected_rows" = "$sh_rows" ]; then
+  pass "snapshot: table matches the frozen snapshot ($(grep -c . <<<"$sh_rows") rows)"
 else
-  bad "parity: table differs from shell-env.ts simple table"
-  diff <(printf '%s\n' "$ts_rows") <(printf '%s\n' "$sh_rows") | sed 's/^/        /' || true
+  bad "snapshot: table differs from the frozen snapshot"
+  diff <(printf '%s\n' "$expected_rows") <(printf '%s\n' "$sh_rows") | sed 's/^/        /' || true
 fi
-# The special cases must exist on both sides too.
+# The special cases must still be handled.
 for marker in azure_devops_pat bundle_source_host bundle_source_token; do
-  if grep -q "/run/secrets/$marker" "$plugin" && grep -q "/$marker\"" "$script_dir/agent-secret-env.sh"; then
-    pass "parity: special case $marker handled on both sides"
+  if grep -q "/$marker\"" "$script_dir/agent-secret-env.sh"; then
+    pass "special case $marker handled"
   else
-    bad "parity: special case $marker missing on one side"
+    bad "special case $marker missing"
   fi
 done
 

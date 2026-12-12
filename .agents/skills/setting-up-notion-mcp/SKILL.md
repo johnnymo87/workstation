@@ -59,11 +59,10 @@ The full sequence:
 
 4. **Watch devbox**. The auth process exits with `saved oauth tokens` once the callback lands. Tokens go to OpenCode's auth state (managed by OpenCode, not by us — no sops, no Keychain involvement).
 
-5. **Restart `opencode-serve`** so already-running TUI sessions see the new MCP:
+5. **Verify in your session**: Enable `notion` in goose:
 
-   ```bash
-   sudo systemctl restart opencode-serve.service
-   ```
+   - **Mid-turn in goose:** call `swarm__mcp_enable {names: ["notion!"], reason: "<reason>"}`.
+   - **In honk chat:** run `/mcp enable notion!`.
 
 6. **Tear down** the SSH-L window. You only need it for re-auth.
 
@@ -106,7 +105,7 @@ The listener exists **only while `opencode mcp auth` is running**. If you `Ctrl+
 
 - **Confusing the first "missing state parameter" callback for a real failure.** Notion's consent flow can issue an interstitial `GET /callback` with no params before the real redirect. The auth-callback code logs `ERROR ... oauth callback missing state parameter` for it. The genuine callback (`hasCode=true state=<state>`) follows seconds later. Both lines appearing in the log is the success pattern, not a failure.
 
-- **Forgetting to restart `opencode-serve`.** The systemd-managed serve daemon caches the parsed `opencode.json` and the MCP client list at startup. Adding a new MCP entry — even after `home-manager switch` rewrites `opencode.json` — won't be visible to active sessions until `sudo systemctl restart opencode-serve.service`. Symptom: `/mcp` in TUI shows the old list.
+- **Catalog not updated.** Honkd reads `~/.config/honk/mcp-catalog.json`. If a new MCP entry was added, make sure home-manager has deployed the updated catalog so `/mcp list` or `swarm__mcp_list` shows it.
 
 - **Pointing the callback at the wrong port.** `19876` is hardcoded in OpenCode 1.14.x. There's no config knob (see `anomalyco/opencode#18955`, `#23787`). If a future version adds `oauth.callbackPort`, the SSH `-L` forward must follow.
 

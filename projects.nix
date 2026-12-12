@@ -52,14 +52,6 @@
     platforms = [ "cloudbox" ];
   };
 
-  # Patch-carrier repos (opencode forks)
-  opencode-cached = {
-    url = "git@github.com:johnnymo87/opencode-cached.git";
-  };
-  opencode-patched = {
-    url = "git@github.com:johnnymo87/opencode-patched.git";
-  };
-
   # Shared libraries (consumed by other projects as git dependencies)
   sticky-router = {
     url = "git@github.com:johnnymo87/sticky-router.git";

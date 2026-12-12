@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hermetic tests for assets/opencode/skills/reading-jsm-portal-requests/jsm-request.sh.
+# Hermetic tests for assets/agents/skills/reading-jsm-portal-requests/jsm-request.sh.
 #
 # A fake `curl` on PATH serves fixture JSON keyed by URL and records every
 # invocation, so the tests can pin the properties that matter for a helper
@@ -16,7 +16,7 @@
 set -o errexit -o nounset -o pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/../../assets/opencode/skills/reading-jsm-portal-requests/jsm-request.sh"
+SCRIPT="$HERE/../../assets/agents/skills/reading-jsm-portal-requests/jsm-request.sh"
 [ -f "$SCRIPT" ] || { echo "FAIL: cannot find $SCRIPT" >&2; exit 1; }
 
 work="$(mktemp -d)"

@@ -122,136 +122,6 @@ subjects() { awk -F'\t' 'NR>1{print $2}' "$1" | sort -u | tr '\n' ' '; }
 mkproc "$tmpdir/proc"
 
 # =================================================================================================
-# 1. Serves at the CURRENT location are found.
-# =================================================================================================
-root1="$tmpdir/cg1"; out1="$tmpdir/out1"
-mkcg "$root1" 100 1000
-mkcg "$root1/opencode.slice" 20000000000
-mkcg "$root1/opencode.slice/opencode-serve.slice" 19000000000
-mkcg "$root1/opencode.slice/opencode-serve.slice/opencode-serve@4096.service" 5000000000
-mkcg "$root1/opencode.slice/opencode-serve.slice/opencode-serve@4097.service" 4000000000
-run_sampler "$root1" "$out1"
-tsv1="$(find "$out1" -name 'pressure-v3-*.tsv' | head -1)"
-if [ -z "$tsv1" ]; then
-  bad "sampler produced no output file at all"
-else
-  subs="$(subjects "$tsv1")"
-  if grep -q 'serve ' <<<"$subs"; then
-    ok "per-serve rows are emitted for serves at /opencode.slice"
-  else
-    bad "no per-serve rows for the CURRENT serve location" "subjects: $subs"
-  fi
-  got="$(field "$tsv1" serve mem_current)"
-  if [ "$got" = "5000000000" ] || [ "$got" = "4000000000" ]; then
-    ok "per-serve mem_current reflects the real cgroup ($got)"
-  else
-    bad "per-serve mem_current wrong" "got: '$got' want 5000000000 or 4000000000"
-  fi
-  got="$(field "$tsv1" serve-slice mem_current)"
-  if [ "$got" = "19000000000" ]; then
-    ok "serve-slice row reads the REAL parent slice"
-  else
-    bad "serve-slice mem_current wrong" "got: '$got' want 19000000000"
-  fi
-  assert_width "$tsv1" "serves present"
-  # Nothing should be said when everything is found. Without this, a warning
-  # that fired unconditionally would still satisfy the missing-serve assertion.
-  if [ -s "$tmpdir/err" ]; then
-    bad "sampler warned on stderr despite finding serves" "stderr: $(cat "$tmpdir/err")"
-  else
-    ok "sampler is silent on stderr when serves are found"
-  fi
-fi
-
-# =================================================================================================
-# 2. THE REGRESSION. An empty legacy cgroup must not win over the live one.
-#    This is the exact production failure: both paths exist, the legacy one is
-#    readable and empty, and the sampler reported it for weeks.
-# =================================================================================================
-root2="$tmpdir/cg2"; out2="$tmpdir/out2"
-mkcg "$root2" 100 1000
-mkcg "$root2/system.slice" 1
-mkcg "$root2/system.slice/system-opencode\\x2dserve.slice" 34463744   # the ghost: real, readable, empty
-mkcg "$root2/opencode.slice" 20000000000
-mkcg "$root2/opencode.slice/opencode-serve.slice" 19000000000
-mkcg "$root2/opencode.slice/opencode-serve.slice/opencode-serve@4096.service" 5000000000
-run_sampler "$root2" "$out2"
-tsv2="$(find "$out2" -name 'pressure-v3-*.tsv' | head -1)"
-if [ -z "$tsv2" ]; then
-  bad "no output in ghost-cgroup scenario"
-else
-  got="$(field "$tsv2" serve-slice mem_current)"
-  if [ "$got" = "34463744" ]; then
-    bad "GHOST REGRESSION: sampler reported the empty legacy slice" \
-        "got 34463744 (the ghost) instead of 19000000000 (the live slice)" \
-        "this is the 2026-09-16 production bug"
-  elif [ "$got" = "19000000000" ]; then
-    ok "live slice wins over an empty legacy slice (the ghost regression)"
-  else
-    bad "serve-slice mem_current unexpected in ghost scenario" "got: '$got'"
-  fi
-  if grep -q 'serve ' <<<"$(subjects "$tsv2")"; then
-    ok "per-serve rows still emitted when a ghost slice is present"
-  else
-    bad "ghost slice suppressed the per-serve rows"
-  fi
-fi
-
-# =================================================================================================
-# 3. Legacy-only layout is still sampled.
-#    NOT because "devbox has not moved" -- the sampler is wired only in
-#    home.cloudbox.nix and devbox does not run it. Kept because the layout was
-#    real and a host restored from an older generation would present it.
-# =================================================================================================
-root3="$tmpdir/cg3"; out3="$tmpdir/out3"
-mkcg "$root3" 100 1000
-mkcg "$root3/system.slice" 1
-mkcg "$root3/system.slice/system-opencode\\x2dserve.slice" 8000000000
-mkcg "$root3/system.slice/system-opencode\\x2dserve.slice/opencode-serve@4096.service" 8000000000
-run_sampler "$root3" "$out3"
-tsv3="$(find "$out3" -name 'pressure-v3-*.tsv' | head -1)"
-if [ -n "$tsv3" ] && grep -q 'serve ' <<<"$(subjects "$tsv3")"; then
-  ok "legacy system.slice layout is still sampled"
-else
-  bad "legacy layout no longer produces per-serve rows"
-fi
-
-# =================================================================================================
-# 4. NO serve cgroup anywhere must be LOUD, not silent.
-#    Silence is the failure mode that cost us the series; absence of serves has
-#    to be visible in the data, not inferable from the lack of rows.
-# =================================================================================================
-root4="$tmpdir/cg4"; out4="$tmpdir/out4"
-mkcg "$root4" 100 1000
-run_sampler "$root4" "$out4"
-tsv4="$(find "$out4" -name 'pressure-v3-*.tsv' | head -1)"
-if [ -z "$tsv4" ]; then
-  bad "sampler produced nothing when no serves exist (host rows should still emit)"
-else
-  subs4="$(subjects "$tsv4")"
-  errtxt="$(cat "$tmpdir/err" 2>/dev/null || true)"
-  if grep -q 'serve-missing' <<<"$subs4"; then
-    ok "a missing serve cgroup is recorded IN the series (serve-missing row)"
-  else
-    bad "missing serve cgroup left no trace in the TSV" "subjects: $subs4"
-  fi
-  # Match the LITERAL message. `grep -qi serve` also passes on a bash crash
-  # ("serve_cgs: unbound variable") or a permissions error, i.e. it would call
-  # the script working at the moment it broke.
-  if grep -q 'no opencode-serve@\*\.service cgroup under' <<<"$errtxt"; then
-    ok "a missing serve cgroup warns on stderr with its literal message"
-  else
-    bad "missing serve cgroup produced no recognisable stderr warning" "stderr: '$errtxt'"
-  fi
-  assert_width "$tsv4" "serve-missing marker"
-  if grep -q 'host ' <<<"$subs4"; then
-    ok "host rows still emitted when serves are absent"
-  else
-    bad "absence of serves suppressed host rows too" "subjects: $subs4"
-  fi
-fi
-
-# =================================================================================================
 # 5. bazel-slice io_rbytes is populated when io.stat exists.
 #    It was blank in production because the io controller was never enabled in
 #    user@1000.service, so bazel.slice had no io.stat to read. Enabling
@@ -495,7 +365,8 @@ printf '5570000000' > "$b9/memory.swap.peak"
 printf '4294967296' > "$b9/memory.swap.max"
 printf 'high 0\nmax 1010\nfail 1037\n' > "$b9/memory.swap.events"
 printf 'low 0\nhigh 1771\nmax 7\noom 81\noom_kill 75\noom_group_kill 0\n' > "$b9/memory.events"
-mkcg "$root9/opencode.slice/opencode-serve.slice/opencode-serve@4096.service" 5000000000
+mkcg "$root9/system.slice" 1
+mkcg "$root9/system.slice/goose-serve.service" 5000000000
 run_sampler "$root9" "$out9"
 tsv9="$(find "$out9" -name 'pressure-v3-*.tsv' | head -1)"
 if [ -z "$tsv9" ]; then
@@ -515,7 +386,7 @@ else
   # kernel, controller not enabled) reporting 0 would be indistinguishable from
   # "never swapped" -- the structurally-zero-counter failure this epic has
   # already been burned by twice.
-  got="$(field "$tsv9" serve swap_peak)"
+  got="$(field "$tsv9" goose-serve swap_peak)"
   if [ -z "$got" ]; then
     ok "swap_peak is blank, not 0, when memory.swap.peak is absent"
   else

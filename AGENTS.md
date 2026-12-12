@@ -4,7 +4,7 @@ NixOS hosts (devbox on Hetzner, cloudbox on GCP) + nix-darwin (macOS), all shari
 
 ## Host Identification (READ FIRST)
 
-**Always check `$OPENCODE_HOSTNAME` (injected into every bash call by `assets/opencode/plugins/shell-env.ts`) or run `hostname` at the start of any session.** This repo configures three first-class hosts; do NOT assume "devbox" — `cloudbox` and `devbox` are both NixOS, both run on `dev@`, and look superficially identical from inside an opencode session. Skills and configs that look "devbox-shaped" usually apply to both NixOS hosts; check `hostname` before reaching for host-specific guidance.
+**Always run `hostname` at the start of any session.** This repo configures three first-class hosts; do NOT assume "devbox" — `cloudbox` and `devbox` are both NixOS, both run on `dev@`, and look superficially identical from inside an agent session. Skills and configs that look "devbox-shaped" usually apply to both NixOS hosts; check `hostname` before reaching for host-specific guidance.
 
 | `hostname` returns | Host kind | NixOS rebuild | Home-manager |
 |---|---|---|---|
@@ -31,7 +31,7 @@ darwin-switch      # SYSTEM config: sudo darwin-rebuild switch (Admin By Request
 ```
 
 The Mac has no local admin, so root exists only inside an Admin By Request
-window. Almost everything (dotfiles, skills, opencode config, plugins, launchd
+window. Almost everything (dotfiles, skills, goose config, launchd
 agents, `projects.nix`) is user config and deploys with `home-switch`. Only
 `hosts/Y0FMQX93RR-2/` changes (nix.conf, /etc, shells, nix-daemon, nix-gc,
 sudoers) need `darwin-switch`. The one-time move off the old combined
@@ -53,7 +53,7 @@ work <slug>     # creates ~/projects/workstation/.worktrees/<slug> off origin/ma
 ```
 
 On **cloudbox**, a `pre-commit` hook refuses commits made at the primary root of
-`mono`, `pigeon`, `workstation` and `opencode-patched` (enrolled in
+`mono`, `pigeon` and `workstation` (enrolled in
 `users/dev/home.base.nix` via `worktreeGuardRepos`). The same hook also refuses
 an author email that is not configured in a config *file* — one supplied with
 `git -c user.email=` or `GIT_AUTHOR_EMAIL`, which is how 21 commits authored by
@@ -109,19 +109,10 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 
 **Devbox projects live on the local SSD** (`~/projects` on root filesystem). They are reconstructable from git and do not survive full reprovisioning — `ensure-projects` reclones declared projects on login.
 
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| [/rebuild](.opencode/commands/rebuild.md) | Apply system and/or home changes |
-| [/apply-home](.opencode/commands/apply-home.md) | Quick home-manager apply |
-| [/post-provision](.opencode/commands/post-provision.md) | Complete devbox setup after first SSH |
-
 ## Automated Dependency Updates
 
 - **Weekly `flake.lock`**: auto-updated by `.github/workflows/update-flake-lock.yml` (Mondays 07:00 UTC) -- updates stable-channel inputs (`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`; excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`) and opens a PR with auto-merge enabled. Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`; system updates (`nixos-rebuild` / `darwin-switch`) remain manual.
 - **Local packages** (`beads`): auto-updated by `.github/workflows/update-packages.yml` (daily) using `nix-update`. `beads` is **human-merged** (no auto-merge) because `bd` upgrades can trigger cross-clone Dolt schema migrations (`migrating-beads-schema`).
-- **opencode-patched**: auto-updated by `.github/workflows/update-opencode-patched.yml` (every 8 hours) -- checks `johnnymo87/opencode-patched` releases (caching + vim), computes platform hashes, updates `home.base.nix`.
 - **gws**: auto-updated by `.github/workflows/update-gws.yml` (daily) -- checks `googleworkspace/cli` releases, computes platform hashes, updates `pkgs/gws/default.nix`.
 - **bb**: auto-updated by `.github/workflows/update-bb.yml` (daily) -- checks `buildbuddy-io/bazel` releases, computes platform hashes for the four naked-binary assets, updates `pkgs/bb/default.nix`.
 - All workflows except `beads` in `update-packages.yml` open a PR with auto-merge enabled on green CI.
@@ -134,15 +125,13 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 | [Setting Up Hetzner](.agents/skills/setting-up-hetzner/SKILL.md) | Initial machine setup, hcloud context |
 | [Setting Up Cloudbox](.agents/skills/setting-up-cloudbox/SKILL.md) | GCP ARM VM provisioning with nixos-anywhere |
 | [Rebuilding](.agents/skills/rebuilding/SKILL.md) | How to apply changes to any NixOS host (devbox, cloudbox) |
-| [Predicting Switch Restarts](.agents/skills/predicting-switch-restarts/SKILL.md) | Which units a system or home-manager switch would bounce (`switch-impact.sh` dry run), what that does to live goose and opencode turns, and how to switch safely from inside an agent session |
+| [Predicting Switch Restarts](.agents/skills/predicting-switch-restarts/SKILL.md) | Which units a system or home-manager switch would bounce (`switch-impact.sh` dry run), what that does to live goose turns, and how to switch safely from inside an agent session |
 | [Troubleshooting NixOS Host](.agents/skills/troubleshooting-nixos-host/SKILL.md) | SSH issues, host keys, NixOS problems (devbox + cloudbox) |
 | [Automated Updates](.agents/skills/automated-updates/SKILL.md) | GitHub Actions + systemd timer update pipeline |
 | [Managing Secrets](.agents/skills/managing-secrets/SKILL.md) | Adding, removing, and using sops-nix secrets |
 | [Growing Neovim Config](.agents/skills/growing-nvim-config/SKILL.md) | How to incrementally add nvim config |
 | [Clipboard (gclpr & OSC 52)](.agents/skills/clipboard/SKILL.md) | Copy/paste over mosh/SSH via gclpr TCP bridge |
 | [Screenshot to Remote OpenCode](.agents/skills/screenshot-to-remote-opencode/SKILL.md) | Sharing screenshots with remote OpenCode (devbox/cloudbox over SSH) |
-| [OpenCode Agents](.agents/skills/opencode-agents/SKILL.md) | Agent set rationale, what was kept/removed and why |
-| [Tracking Cache Costs](.agents/skills/tracking-cache-costs/SKILL.md) | Measuring OpenCode prompt caching efficiency |
 | [Measuring Session Context](.agents/skills/measuring-session-context/SKILL.md) | `oc-context`: per-session context size / % of window, for deciding who compacts |
 | [Configuring GWS](.agents/skills/configuring-gws/SKILL.md) | Adding, debugging gws accounts and OAuth credentials |
 | [Scrubbing Company References](.agents/skills/scrubbing-company-references/SKILL.md) | Policy for keeping org metadata out of public source |
@@ -151,8 +140,6 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 | [Setting Up Wiz MCP](.agents/skills/setting-up-wiz-mcp/SKILL.md) | OAuth for Wiz's hosted MCP; why the granted scope includes a write scope despite config, and the tool-list check that stands in for "read-only" |
 | [Setting Up DevCycle MCP](.agents/skills/setting-up-devcycle-mcp/SKILL.md) | Local dvc-mcp + client-credentials (sops/Keychain) for DevCycle's feature-flag MCP; hosted remote is unusable (no dynamic client registration) |
 | [Resetting Workspace](.agents/skills/resetting-workspace/SKILL.md) | Manual + nightly cloudbox reset (kill nvims, clear sessions, restart serve) |
-| [Monitoring Serve Pool](.agents/skills/monitoring-serve-pool/SKILL.md) | Wedged-serve detection/recovery (canary timer), "alive but frozen" failure mode, serve memory-limit rationale |
-| [Auditing OpenCode LLM Calls](.agents/skills/auditing-opencode-llm-calls/SKILL.md) | Durable LLM-call capture on cloudbox; attribute surges by agent/model/session |
 | [Operating the aigateway](.agents/skills/operating-aigateway/SKILL.md) | Deploy/route/debug the LLM cost-capture proxy on cloudbox; query the ledger; add prices; roll back |
 
 ## Structure
@@ -171,18 +158,17 @@ workstation/
 │   ├── home.devbox.nix    # Devbox-only (identity, sops secrets)
 │   ├── home.cloudbox.nix  # Cloudbox-only (identity, sops secrets, work tools)
 │   ├── home.darwin.nix    # macOS-only (launchd, ensure-projects, dotfiles migration)
-│   ├── opencode-config.nix  # OpenCode managed config + agents
-│   └── opencode-skills.nix  # System-wide OpenCode skills deployed to ~/.agents/skills/
+│   └── agent-skills.nix   # System-wide agent skills deployed to ~/.agents/skills/
 ├── pkgs/                  # Self-packaged tools (auto-updated by nix-update)
 │   ├── dd-cli/            # Datadog CLI (installed as editable Python tool via home.activation.installDdCli in home.base.nix)
 │   ├── beads/             # Distributed issue tracker
 │   ├── oc-tags/           # Session cost tagging and spend reporting CLI
 │   └── pinentry-op/       # macOS GPG pinentry via 1Password
 ├── assets/                # Content deployed to user
-│   ├── opencode/          # OpenCode agents, skills, plugins, base config
+│   ├── agents/            # AGENTS.md, roles/ (goose delegate roles), skills/
 │   └── nvim/              # Neovim Lua config
 ├── secrets/               # sops-nix encrypted secrets
-└── .agents/skills/        # Repo-specific skills for THIS repo (auto-discovered; .opencode/ is gitignored)
+└── .agents/skills/        # Repo-specific skills for THIS repo (auto-discovered)
 ```
 
 ## Fresh Devbox Setup
@@ -248,7 +234,7 @@ Corollary worth internalising: comparing your branch against `main` proves
 nothing if you run *both* with the same broken flag. Identical failures are
 consistent with "pre-existing repo breakage" and with "my invocation is
 wrong," and only varying the invocation separates them. See
-[Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/opencode/skills/attributing-causes/SKILL.md)
+[Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/agents/skills/attributing-causes/SKILL.md)
 on interrogating the instrument.
 
 **A 404 from api.github.com fetching `claude-failover-proxy-<ver>-linux-arm64`
@@ -316,21 +302,6 @@ that is the intended steady state.
 
 The suite self-tests its detector against planted fixtures before scanning, so
 a rotted regex fails loudly rather than reporting a reassuring "0 violations".
-
-## Front-Door Opacity Guard
-
-`nix flake check` runs `users/dev/test-frontdoor-opacity.sh`: no shipped consumer may address an individual serve (`127.0.0.1:4096-4099`) without an inline exemption.
-
-If it blocks your PR, the fix is **three edits in your own PR**:
-
-1. **Marker** on (or within 3 lines above) the line:
-   `frontdoor-exempt(<ROW>): <one-line reason>`
-2. **Table row** in `docs/plans/2026-07-26-phase9-consumer-disposition.md`. The row must be a C*/D* exemption class **and its path column must name your file** — you cannot borrow another host's row. If no row describes your file, add one.
-3. **Manifest count** for your file in the guard's `EXPECTED_MANIFEST`.
-
-The count is per-file *because* a single scalar merges clean-but-wrong across concurrent PRs. Same-file edits are meant to conflict; resolve them by hand.
-
-**The wrong fix**, which the guard now rejects: citing an existing row that does not describe your file. That was shipped once and reverted. If routing through the door (`:4700`) is possible at all, do that instead of adding an exemption.
 
 ## eternal-machinery CI Runners
 

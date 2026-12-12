@@ -1,16 +1,13 @@
 ---
 name: operating-aigateway
-description: Use when operating, deploying, debugging, or extending the aigateway LLM cost-capture proxy on cloudbox — routing opencode's Vertex providers through it, querying the per-request cost ledger (gateway_request_log), adding model prices, or rolling routing back.
+description: Use when operating, deploying, debugging, or extending the aigateway LLM cost-capture proxy on cloudbox — routing Vertex providers through it, querying the per-request cost ledger (gateway_request_log), adding model prices, or rolling routing back.
 ---
 
 # Operating the aigateway (cloudbox)
 
-A local reverse proxy between opencode and Vertex: it forwards each request,
+A local reverse proxy between local agents and Vertex: it forwards each request,
 parses the response's token usage, prices it, and writes one row per request to
 a Postgres ledger so LLM spend is attributable by user / model / session.
-
-The companion follower that captures opencode-serve's own `service=llm` log lines
-is a different artifact — see the `auditing-opencode-llm-calls` skill.
 
 ## Conventions (public-repo scrubbing)
 
@@ -31,11 +28,11 @@ The GCP project is read from the `google_cloud_project` secret (never hardcoded)
 |-------|----------------|
 | Stack | docker-compose project `dev` (`dev-gateway-1`, `dev-postgres-1`, `dev-redis-1`); ports 8080 / 5432 / 6379 |
 | Lifecycle | `aigateway-enable` / `aigateway-disable` — **not** bare `systemctl start`, see "Turning it on and off" |
-| Intent flag | `/var/lib/aigateway/enabled` (`hosts/cloudbox/aigateway-flag.nix`) — the unit's `ConditionPathExists`, and what the canary and opencode routing both read |
+| Intent flag | `/var/lib/aigateway/enabled` (`hosts/cloudbox/aigateway-flag.nix`) — the unit's `ConditionPathExists`, and what the canary and goose-serve routing read |
 | Liveness | `aigateway-canary.service` + minutely timer; forensics in `/var/lib/aigateway-canary/wedge-*` |
 | Health | `curl -s 127.0.0.1:8080/actuator/health` → `{"status":"UP"}` (unauthenticated; so is `/actuator/health/liveness`, which the canary probes. Every other path on :8080 returns 401 — a TCP check is not a health check) |
 | Ledger | db `aigateway`, user `aigateway`, in `dev-postgres-1`; table `gateway_request_log` |
-| opencode routing | `home.activation.injectAigatewayBaseUrl` in `users/dev/opencode-config.nix` |
+| Gemini routing | `GCP_VERTEX_GEMINI_HOST` in `hosts/cloudbox/configuration.nix` (sets `http://127.0.0.1:8789` when flag is set) |
 | Gateway code | `$GW/server/{PriceTable,UsageParser,ProxyController}.kt`; migrations in `$GW/db/migrations/` |
 
 ## Turning it on and off
@@ -47,7 +44,7 @@ aigateway-disable   # remove the flag, then stop the unit
 
 Use these rather than `systemctl start/stop`. Operator intent is the **flag**,
 not the unit's runtime state, and three things read it: the unit's
-`ConditionPathExists`, `aigateway-canary`, and the opencode routing activation.
+`ConditionPathExists`, `aigateway-canary`, and goose-serve's ExecStart routing.
 A bare `systemctl stop` leaves the flag set, so the canary restarts the gateway
 within a minute — correctly, since you never said you wanted it off. The stop
 itself always succeeds: the canary uses `--job-mode=fail` and skips any pass
@@ -84,22 +81,22 @@ Facts worth keeping, because each of them defeats an obvious "fix":
   backend. "Gemini is down" and "Claude is fine" is a same-day coincidence, not
   a property.
 - **The nightly reset heals this class.** `reset-workspace` restarts
-  `opencode-serve-pool.target`; the serves are `PartOf` it and `wants=`
-  aigateway, so the way back up re-pulls the gateway. That bounded the outage at
-  ~8h, which is why it looked like "down forever" but was not.
+  `goose-serve.service`, which re-pulls dependencies cleanly.
 
-## Routing opencode through the gateway
+## Routing through the gateway
 
-`injectAigatewayBaseUrl` rewrites `~/.config/opencode/opencode.json` on every
-`home-manager switch`, gated on BOTH the intent flag AND the
-`google_cloud_project` secret. When enabled it sets two baseURLs (with the
-project baked into the path):
+Routing through the gateway on cloudbox is wired through two paths:
 
-- `provider.google-vertex-anthropic.options.baseURL` → `http://127.0.0.1:8080/v1/projects/$p/locations/global/publishers/anthropic/models`
-- `provider.google-vertex.options.baseURL` (gemini) → `http://127.0.0.1:8080/v1beta1/projects/$p/locations/global/publishers/google` (note `v1beta1`, no trailing `/models`)
-
-When the flag is absent OR the secret is missing, it strips both → opencode hits
-Vertex directly.
+1. **Gemini (goose-serve):** `goose-serve.service`'s `ExecStart` in
+   `hosts/cloudbox/configuration.nix` checks `/var/lib/aigateway/enabled`:
+   - If present: exports `GCP_VERTEX_GEMINI_HOST=http://127.0.0.1:8789`.
+     `cfp` (>= v0.16.0) sends `streamGenerateContent` to the Gemini Enterprise
+     seat (`agy`) under `CFP_GEMINI_AGY_BUDGET_DOLLARS` and passes everything
+     else, unchanged, to the gateway at `CFP_AIGATEWAY_URL=http://127.0.0.1:8080`.
+   - If absent: exports `GCP_VERTEX_GEMINI_HOST=https://aiplatform.googleapis.com`
+     (direct Vertex).
+2. **Claude (cfp):** `claude-failover-proxy` forwards its Vertex leg to
+   `CFP_AIGATEWAY_URL=http://127.0.0.1:8080`.
 
 **Always `127.0.0.1`, never `localhost`.** The gateway publishes on IPv4
 loopback only, which leaves `[::1]:8080` free, and `kubectl port-forward
@@ -108,28 +105,6 @@ the time, and requests go through the forward instead of the gateway. The
 symptom is a Spring-shaped `{"timestamp",...,"status":404,"path":...}` error
 that has **no matching ledger row**. Check with `ss -tlnp | grep ':8080 '`: the
 gateway should be the only listener.
-
-Note the deliberate asymmetry: **flag set but gateway currently down still
-points opencode at :8080.** That is a loud failure (ECONNREFUSED on the first
-gemini turn) which the canary heals within a minute. The alternative — silently
-falling back to direct Vertex — is a quiet failure that loses exactly the
-per-request attribution the gateway exists to collect, and it does not undo
-itself when the gateway returns, because nothing re-runs this activation.
-
-Apply changes:
-
-```bash
-home-manager switch --flake .#cloudbox
-```
-
-If eval fails with `access to absolute path '/home' is forbidden in pure
-evaluation mode` (caused by any absolute-path reference in the flake), append
-`--impure`.
-
-> `gemini-3.8-flash` is the GLOBAL DEFAULT model on cloudbox, so routing it makes
-> every session depend on the gateway being up — there is no auto-bypass when the
-> gateway is down. Treat routing changes as high blast-radius and verify a live
-> ledger row before declaring success.
 
 ## Querying the cost ledger
 
@@ -182,26 +157,21 @@ docker compose -p dev up -d --build --no-deps migrate gateway
 > spacing. A normal rebuild fits inside that; a slow build or a long migration
 > may not, and being `compose stop`ped mid-deploy is confusing rather than
 > harmful. Bracket a deploy you expect to be slow with `aigateway-disable` /
-> `aigateway-enable` — remembering that disabling also strips opencode's
-> routing on the next home-manager switch.
+> `aigateway-enable` — remembering that disabling causes goose-serve to fall
+> back to direct Vertex on its next restart.
 
 Then confirm health is `UP` and a fresh request produces a populated ledger row.
 
 ## Rollback / panic toggle
 
 ```bash
-# Fastest, temporary (re-asserted on next home-manager switch):
-runtime=~/.config/opencode/opencode.json
-tmp="$(mktemp)"; jq 'del(.provider."google-vertex".options.baseURL)' "$runtime" > "$tmp" && mv "$tmp" "$runtime"
-sudo systemctl restart opencode-serve.service
-
-# Managed: gate OFF both providers (clear intent, then re-switch strips the overrides):
-aigateway-disable && home-manager switch --flake .#cloudbox
+# Disable gateway and bounce goose-serve so it falls back to direct Vertex:
+aigateway-disable
+sudo systemctl restart goose-serve.service
 ```
 
 `sudo systemctl stop aigateway.service` is NOT a rollback: the flag stays set,
-so the canary restarts it within the minute and the next switch re-asserts the
-overrides.
+so the canary restarts it within the minute.
 
 ## Gotchas
 
@@ -215,8 +185,7 @@ overrides.
   bring back a crashed container; `aigateway-canary` is the only thing that will.
   Adding `restart: unless-stopped` in the monorepo compose file would close that
   gap at the right layer.
-- Gemini tool-use: `toolUsePromptTokenCount` is NOT added to input (mirrors
-  `@ai-sdk/google` billing, which is opencode's source of truth). If a live
+- Gemini tool-use: `toolUsePromptTokenCount` is NOT added to input. If a live
   tool-use call shows it reported separately from `promptTokenCount`, tool-use
   input is undercounted — confirm before relying on absolute Gemini input counts.
 - Migrations follow the `flyway-timestamp-migrations` convention (14-digit UTC

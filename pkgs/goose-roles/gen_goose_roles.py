@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate goose role recipes from opencode agent .md files.
+"""Generate goose role recipes from the agent role .md files (assets/agents/roles).
 
 Read-only class comes from the source's own `permission: {write: deny, edit: deny}`,
 so a new reviewer is read-only by construction. Every unexpected shape dies

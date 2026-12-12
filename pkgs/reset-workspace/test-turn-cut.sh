@@ -131,13 +131,12 @@ else bad "failed notify: rc=$RC $OUT"; fi
 
 # ---- call sites in the built script --------------------------------------------
 line_of() { grep -n -m1 -F -- "$1" "$src" | cut -d: -f1; }
-# workstation-i0hi.6 (T5 soak): opencode-serve-pool restart is removed from the
-# main flow; only goose-serve is restarted. `restart_pool_target` must appear
-# only in its function definition (no non-comment call sites).
-if [ "$(grep -v '^[[:space:]]*#' "$src" | grep -c 'restart_pool_target')" -eq 1 ]; then
-  ok "opencode-serve-pool restart call site removed from built script"
+# workstation-i0hi.8: opencode-serve-pool restart and helpers are removed;
+# `restart_pool_target` must not appear in the built script.
+if [ "$(grep -v '^[[:space:]]*#' "$src" | grep -c 'restart_pool_target')" -eq 0 ]; then
+  ok "opencode-serve-pool restart helper removed from built script"
 else
-  bad "restart_pool_target appears outside its definition in built script"
+  bad "restart_pool_target appears in built script"
 fi
 snap_g="$(line_of 'if turn_cut_snapshot_goose; then turn_cut_goose_ok=1; fi')"
 restart_g="$(line_of 'sudo -n systemctl restart "$GOOSE_UNIT"')"

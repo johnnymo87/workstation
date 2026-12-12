@@ -21,10 +21,8 @@ that usually breaks Claude access is user config:
 
 | Broken thing | Where it lives | Fix | Root? |
 |---|---|---|---|
-| opencode config, providers, MCP servers | `users/dev/opencode-config.nix` | `home-switch` | **No** |
-| opencode plugins, skills, agents | `assets/opencode/`, `users/dev/opencode-skills.nix` | `home-switch` | **No** |
-| opencode serve / frontdoor / cfp / tunnels (launchd agents) | `users/dev/home.darwin.nix` | `home-switch`, or `launchctl kickstart -k gui/$(id -u)/org.nix-community.home.<name>` | **No** |
-| the opencode binary itself | `users/dev/home.base.nix` | `home-switch` | **No** |
+| MCP servers, skills, agents | `users/dev/mcp-catalog.nix`, `assets/agents/`, `users/dev/agent-skills.nix` | `home-switch` | **No** |
+| cfp / tunnels (launchd agents) | `users/dev/home.darwin.nix` | `home-switch`, or `launchctl kickstart -k gui/$(id -u)/org.nix-community.home.<name>` | **No** |
 | Remote Login (sshd) itself is off | macOS setting | Sharing pane, or `sudo launchctl enable` + `bootstrap` (see below) | **Yes** |
 | nix.conf, nix-daemon, /etc/bashrc, /etc/shells, login shell, sudoers | `hosts/Y0FMQX93RR-2/` | `darwin-switch` | **Yes** |
 
@@ -51,7 +49,7 @@ on `PATH` (verified 2026-10-30); full paths are belt-and-braces. If `home-switch
   the login password). The same unlock lets the cfp seed work.
 - **The GUI launchd domain is readable over SSH** (verified 2026-10-30), so
   this check works remotely:
-  `launchctl print gui/$(id -u)/org.nix-community.home.opencode-serve-0 | grep state`.
+  `launchctl print gui/$(id -u)/org.nix-community.home.claude-failover-proxy | grep state`.
   Still **unverified**: whether home-manager's `launchctl bootstrap gui/$UID`
   of a *changed* agent succeeds from a non-GUI SSH session (it ignores
   failures). After a remote `home-switch` that changes agents, run that check.

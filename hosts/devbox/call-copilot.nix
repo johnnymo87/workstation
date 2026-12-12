@@ -137,8 +137,7 @@ in
   # one under ~/.local/share. environment.variables reaches login shells only;
   # goose-serve's tool shells are non-login, so set it on that unit as well
   # (goose-serve has restartIfChanged = false: picked up at its next restart,
-  # together with dev's new group). opencode-serve is a user unit; its shells
-  # need the variable set by its own config.
+  # together with dev's new group).
   environment.variables.CALL_COPILOT_DATA_DIR = dataDir;
   systemd.services.goose-serve.environment.CALL_COPILOT_DATA_DIR = dataDir;
   environment.systemPackages = [ loginUrl ];

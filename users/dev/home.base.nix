@@ -4,381 +4,6 @@
 
 let
 
-  # Patched opencode targeting opencode v1.17.13. Patch set (main branch
-  # of opencode-patched, see patches/apply.sh there):
-  #   gemini-empty-parts, tool-fix, cache-thinking-skip, retry-cap, vim.
-  # DROPPED for the 1.17 line (see workstation
-  # docs/plans/2026-06-11-opencode-1.17-cutover-runbook.md):
-  #   - prompt-loop-cache (#25367) + cache-aligned-compaction (#25100): cost-cache
-  #     opts; dropped pending a measured cache-economics pass on 1.17 (whether they
-  #     still help on the rewritten event-sourced loop is unverified; tracking-cache-costs).
-  #   - eager-input-streaming: SUPERSEDED by upstream v1.17.2 transform.ts options()
-  #     (sets toolStreaming=false for vertex/anthropic + non-claude anthropic).
-  #   - instance-state-partition: FIXED UPSTREAM in v1.17.7 (commit 87c33b3, issue
-  #     #29772 — plugin client calls reuse the active listener instance). Verified
-  #     droppable via upstream regression test (Gate 1) + live Question-tool repro
-  #     (Gate 2: 14 ask/reply round-trips, active plugin, 0 partition warnings).
-  #   - mcp-reconnect: 1.17 remote MCP conn is oauth-aware; needs re-engineering. Deferred.
-  # https://github.com/johnnymo87/opencode-patched
-  # All 4 platforms built by the patched fork's CI
-  #
-  # Darwin gotcha: the darwin-*.zip assets must be ad-hoc codesigned by the
-  # upstream CI or macOS kernels will SIGKILL the binary with "Killed: 9".
-  # See opencode-patched/.agents/skills/signing-darwin-binaries/SKILL.md for the full
-  # story (Bun 1.3.12 #29120 regression + the BUN_NO_CODESIGN_MACHO_BINARY
-  # workaround in build-release.yml). If a hash bump here lands a binary
-  # that dies on launch, the upstream workflow has regressed.
-  opencode-platforms = {
-    aarch64-linux = {
-      asset = "opencode-linux-arm64.tar.gz";
-      hash = "sha256-pYrQ9MEku8kUFqswzzS5jX3KnGFthmsZrqoqTGjDRzE=";
-      isZip = false;
-    };
-    aarch64-darwin = {
-      asset = "opencode-darwin-arm64.zip";
-      hash = "sha256-Xpfg25VaJgdHNaui3UniRVH2bfgnt1Oh1Y+4mzdPLTg=";
-      isZip = true;
-    };
-    x86_64-linux = {
-      asset = "opencode-linux-x64.tar.gz";
-      hash = "sha256-8IipwsKrOjenduKvIsqTilYiL2GxgonJ8pNBMORftm0=";
-      isZip = false;
-    };
-    x86_64-darwin = {
-      asset = "opencode-darwin-x64.zip";
-      hash = "sha256-xV4tPEZd0oxDZ4Q2VZrW5MZcwi3Hg+EgBQn5c5mIvvI=";
-      isZip = true;
-    };
-  };
-
-  opencode = let
-    # `upstreamVersion` is the OpenCode version we're patching. `patchedRevision`
-    # bumps when we re-release the same upstream version with updated patches
-    # (e.g. adding a new local patch). Release tag is
-    # `v${upstreamVersion}-patched${patchedRevision == "" ? "" : ".${patchedRevision}"}`.
-    # Bump `patchedRevision` (and the hashes above) for patch-only updates.
-    # Bump `upstreamVersion` (and reset `patchedRevision` to "") for upstream
-    # version bumps -- and check whether any patches in opencode-patched can be
-    # dropped because they're now upstream (see check-sunset.yml in that repo).
-    # CUTOVER DONE (2026-06-11): the old v1.16/1.17 "V2 DB corruption" HOLD was
-    # CLEARED. The DB-corruption fears (subagent seq race #31072, destructive
-    # migration #29908) were empirically disproven for our topology on real v1.17.2
-    # (42-subagent stress: 0 orphans/0 missing/0 dup seq; old history loads; the
-    # migration won't re-fire). Full evidence + the atomic-cutover procedure:
-    #   docs/plans/2026-06-11-opencode-1.17-cutover-runbook.md
-    #
-    # ROLL-FORWARD (2026-07-06): now pins v1.17.13-patched (base upstream bumped
-    # 1.17.7 -> 1.17.13, patchedRevision reset to "", hold moved to 1.17.13).
-    # DROPPED integration-list-batch — UPSTREAMED: v1.17.13 Integration.list does
-    # the bulk Map.groupBy(credentials.all(), integrationID) shape natively (the
-    # "layer 1" half of the workstation-g3iy wedge fix; sunset target from bead
-    # workstation-hbc3). The other 19 patches carry forward; 7 were rebased for
-    # v1.17.13 context drift (retry-cap, sqlite-foreign-key-wrap, serve-lease,
-    # bootstrap-disposed-filter, project-copy-debounce, event-log-gate,
-    # available-cache — none upstreamed). available-cache ("layer 2") is still
-    # needed: upstream >= v1.17.13 still recomputes the ~5k-model availability
-    # projection per /api/model call. WARNING — the switch is NOT the same trivial
-    # in-line bump as a patched.N: v1.17.13 ships 3 NEW upstream migrations over
-    # 1.17.7 (20260622142730_simplify_session_context_epoch,
-    # 20260622170816_reset_v2_session_state, 20260622202450_simplify_session_input)
-    # that DELETE the V2 projection tables (session_message/event/event_sequence/
-    # session_context_epoch/session_input/workspace) on first boot. Canonical
-    # history (message/part tables) is UNTOUCHED, so this is a re-derivable
-    # projection reset, but TEST-MIGRATE a DB copy and confirm old sessions still
-    # render before the fleet switch (Phase 2 of the cutover runbook). Serves pick
-    # up the new binary only on restart (nightly reset / manual switch).
-    #
-    # PATCHED.4 (2026-07-25): pins v1.17.13-patched.4 (build-release.yml
-    # -f version=1.17.13 -f revision=4). Adds ONE patch over patched.3, taking
-    # the set to 24: opus5-adaptive-thinking (cherry-pick of upstream #38757 /
-    # commit 2b2aacc9, in v1.18.5). FIXES the Claude Opus 5 "thinking.type.enabled
-    # is not supported for this model" 400: v1.17.13's variant builder gates
-    # adaptive thinking on a TWO-part opus version regex (opus-(\d+)[.-](\d+)), so
-    # single-part claude-opus-5 fell through to the legacy {thinking:{type:enabled,
-    # budgetTokens}} high/max variant, which Vertex/Anthropic opus-5 rejects. The
-    # patch generalizes the regex (minor optional) so opus-5 -> adaptive. Sunset on
-    # the upstream bump to >= v1.18.5. (patched.3 was a prior patch-set cut on the
-    # same 1.17.13 base.)
-    #
-    # PATCHED.2 (2026-07-24, Phase 8+9 co-land — bead workstation-mlve.3/.4): now
-    # pins v1.17.13-patched.2. Ends the "no patched.N during Phases 0-8" hold.
-    # Adds THREE patches (removing tui-follow-owner, superseded), taking the set
-    # to 21, so the interactive attach TUI rides the opaque FRONT DOOR on a
-    # SESSION-SCOPED /event?session_ids= stream instead of the /global/event
-    # firehose: session-door-routes (server ?session_ids= query field +
-    # session-scoped GET pending permissions/questions + POST questions reply/
-    # reject + permissionRespond message parity + regenerated SDK), tui-door-attach
-    # (scoped subscribe; drop pigeon /route self-resolve — the door owns ownership
-    # and drops the SSE leg on migration; D2 child-poll bounded to newest-30 <
-    # door's 32-cap + fetch-on-reconnect reconcile; D6 route-follow; NEW-A min-open
-    # backoff + jitter; W5 session-scoped reply migration), tui-door-tests (NEW-G
-    # client contract + CI step). This bundles Phase 9: oc-pool-attach /
-    # oc-auto-attach now `attach $FRONTDOOR_URL` (:4700) instead of the resolved
-    # serve, so the door handles owner migration (the removed tui-follow-owner's
-    # job). REVIEWED by adversarial-reviewer-fable on the implementation; CRITICAL/
-    # HIGH/MEDIUM findings fixed before this cut (see opencode-patched plan doc).
-    # DEPLOY ORDER: serves + attach TUIs must restart onto patched.2 together (a
-    # workspace reset does this atomically) — an OLD binary through the door 410s
-    # on /global/event, and the door's new /session routes 404 on an old serve.
-    # (patched.1 was cut then its pin REVERTED after the fable review found the
-    # deploy-window regression; patched.2 folds in the fixes + the Phase 9 co-land.)
-    #
-    # --- historical (1.17.7 hold line, patched.N revisions) ---
-    # This pins v1.17.7-patched.11 (same upstream 1.17.7, build-release.yml
-    # -f version=1.17.7 -f revision=11, staying on the 1.17.7 hold line). patched.11
-    # adds ONE patch over patched.10, taking the set to 18:
-    #   #17 compaction-bounded-load (bead workstation-g3iy): bound the prompt
-    #     loop's per-iteration message load to the compaction window. Upstream
-    #     filterCompactedEffect materializes the ENTIRE session history every
-    #     loop step before discarding everything before the last completed
-    #     compaction boundary; a 17k-part session froze devbox serve-0's main
-    #     loop for minutes per touch (the recurring 2026-07-03 wedges). Lazy
-    #     50-at-a-time paging stops at the boundary — O(window) not O(history),
-    #     output identical. Serves pick it up only on restart.
-    #
-    # patched.10 history (same upstream 1.17.7, build-release.yml
-    # -f version=1.17.7 -f revision=10). patched.10
-    # added ONE patch over patched.9, taking the set to 17:
-    #   #16 event-log-gate (bead workstation-bm1i): gate the durable event LOG
-    #     (EventTable inserts in core/src/event.ts commitSyncEvent) behind a lazy
-    #     read of OPENCODE_EXPERIMENTAL_WORKSPACES. In v1.17.7 every durable event
-    #     commit unconditionally INSERTs a full event row (message.updated.1 =
-    #     complete message snapshot -> O(n^2) bytes per long session; 2.8GB of a
-    #     4.3GB opencode.db on devbox) plus a dup-check SELECT, synchronously
-    #     inside the main-thread commit transaction — a workstation-g3iy wedge
-    #     suspect. Only readers in v1.17.7 are the remote-workspace sync paths
-    #     (unused here). EventSequenceTable (seq counters) still maintained.
-    #     Mirrors upstream's later gate (commit b0017bf1b9); drop on cutover past
-    #     it. Serves pick this up only on restart (nightly reset / manual).
-    #
-    # patched.9 history (same upstream 1.17.7, build-release.yml
-    # -f version=1.17.7 -f revision=9). patched.9
-    # added ONE patch over patched.8, taking the set to 16:
-    #   #15 tui-follow-owner (bead workstation-yl00): make the attached TUI's live
-    #     event stream FOLLOW a session that migrates serves mid-stream. The TUI
-    #     subscribes to a per-PROCESS /global/event firehose pinned (at attach time)
-    #     to whatever serve pigeon /route named then; attach-route-resolve only re-
-    #     resolves /route at the START of an SSE attempt and a healthy /global/event
-    #     attempt never ends on its own, so a session that migrates serves (serve-lease
-    #     idle-migration / pool reshuffle) emits its later turns only on the NEW serve's
-    #     bus while the TUI stays silently pinned to the old one — frozen until manual
-    #     re-attach. (This is the REAL yl00 cause; the earlier #11 event-cold-start-
-    #     directory patch fixed the instance-scoped /event handler, which the TUI does
-    #     not use.) Fix extends attach-route-resolve: a pure confirm-twice/degrade-hard
-    #     evaluateOwnerDrift() + a runSseAttempt() `poll` that re-checks /route every
-    #     OPENCODE_OWNER_POLL_INTERVAL_MS (default 5000) against the attempt's OWN
-    #     per-attempt signal (no AbortSignal.any off the long-lived parent — avoids the
-    #     lyj0 leak); on a confirmed owner change it ends the attempt (drifted:true) so
-    #     startSSE reconnects immediately to the new owner. Gated on a session id (no-op
-    #     for a global TUI). Live TUIs pick this up only on restart (nightly reset /
-    #     manual). NOTE: this is purely client-side; it does not stop migrations, it
-    #     just follows them.
-    #
-    # patched.8 history (same upstream 1.17.7, build-release.yml
-    # -f version=1.17.7 -f revision=8, staying on the 1.17.7 hold line). patched.8
-    # adds TWO patches over patched.7, taking the set to 15:
-    #   #14 bootstrap-disposed-filter (bead workstation-y69t): each `opencode attach`
-    #     TUI held 30-65 churning idle conns to its serve because sync.tsx re-ran the
-    #     full bootstrap() (~15 concurrent GETs) on EVERY server.instance.disposed
-    #     event — unfiltered/undebounced. That event is a GlobalBus broadcast to ALL
-    #     /global/event subscribers on a shared serve, so instance churn in other
-    #     sessions/dirs fired a re-fetch storm in every co-located TUI; Node http's
-    #     default 5s keepAliveTimeout held each burst's sockets idle. This was the
-    #     dominant accumulation on the concentrated serve-0 (mid-day profile: 16 TUIs,
-    #     ~900 conns, 2.5GB swap). Fix filters the re-bootstrap to this TUI's own
-    #     directory+workspace (consistent with the server-side /event disposed gate)
-    #     and 250ms-debounces it. NOTE: live TUIs pick this up only on restart
-    #     (nightly reset / manual) — a profile switch updates the on-disk binary, not
-    #     live processes.
-    #   #13/M3.3 globalbus-maxlisteners (bead workstation-qjk4, commit 13e3747) was
-    #     committed after the patched.7 build point, so it ships here too: uncaps the
-    #     GlobalBus event-listener count (suppresses MaxListenersExceededWarning under
-    #     N co-located TUIs).
-    #
-    # patched.7 history (same upstream 1.17.7, re-released 2026-06-24 via
-    # build-release.yml -f version=1.17.7 -f revision=7, staying on the 1.17.7 hold
-    # line). patched.7 fixes an `opencode attach` SSE reconnect connection LEAK in
-    # the existing #10 attach-route-resolve patch (bead workstation-lyj0): the
-    # reconnect loop shared one long-lived AbortController and never closed a
-    # finished attempt's stream, so each reconnect leaked one ESTABLISHED connection
-    # up to the per-origin pool cap (256). After a rolling serve restart, 18 idle
-    # attach TUIs that all fell back to the default serve pinned ONE serve's event
-    # loop with ~4600 connections (5.9GB RSS, /global/health timing out, slow new
-    # session starts). New packages/tui/src/util/sse.ts runSseAttempt() runs each
-    # (re)connect as a discrete attempt with its own controller (force-closed in
-    # finally) + balanced abort bridge; resolveServeUrl + sdk.global.event take the
-    # short-lived per-attempt signal (also kills the AbortSignal.any listener
-    # accumulation / MaxListenersExceededWarning). NOTE: the running attach CLIENTS
-    # pick this up only when each TUI restarts (nightly reset / manual) — a profile
-    # switch updates the on-disk binary but not live processes. Patch set stays at 13.
-    #
-    # patched.6 history (same upstream 1.17.7, build-release.yml -f revision=6) added
-    # TWO patches from the headless-serve wedge investigation, taking the set to 13:
-    #   (a) #13 step-end-diff-bound (bead workstation-0lik, upstream #29762): bounds
-    #       Snapshot.diffFull's jsdiff structuredPatch (was context:MAX_SAFE_INTEGER
-    #       with no edit/time limit) that pinned one JS thread at 100% CPU (+~1GB
-    #       alloc) on a full-file rewrite of a sub-2MB file at step-end summary time.
-    #       New boundedFilePatch() composes a 1 MiB size pre-guard with jsdiff
-    #       {maxEditLength:4000,timeout:1000ms}; on trip it omits the optional
-    #       FileDiff.patch field (counts-only; consumers already guard typeof
-    #       patch!=="string"). Does NOT address the distinct flat-RSS read-only-
-    #       subagent spin variant (#32965).
-    #   (b) #12 project-copy-debounce EXTENDED (bead workstation-wvv2): gate
-    #       refreshAfterBoot behind OPENCODE_PROJECT_COPY_REFRESH_ON_BOOT — DEFAULT-
-    #       OFF (unset / anything but "1" disables the per-boot O(#dirs) scan; ="1"
-    #       restores the upstream every-boot behavior). Safe headless: source dirs
-    #       self-register via Project.saveProjectDirectory on open, the Move Session
-    #       dialog refreshes on demand, project identity is git-derived (not index-
-    #       derived); the explicit refresh() API is untouched (gate is only at the
-    #       boot entry). No cloudbox systemd-env step needed (binary default is off).
-    #
-    # patched.5 history (same upstream 1.17.7, re-released 2026-06-23 with
-    # project-copy-debounce added on top of patched.4 — build-release.yml
-    # -f version=1.17.7 -f revision=5). patched.5
-    # adds #12 project-copy-debounce (bead workstation-sqd5): tames the 1.17.x
-    # reconnect-storm wedge. ProjectCopy.refreshAfterBoot runs once per location
-    # boot; a reconnect/poll storm fired N concurrent refreshes for the SAME
-    # projectID, each with unbounded-concurrency fs.isDir + a `git worktree list`
-    # subprocess per source dir (one refresh touched 136 dirs), blocking the Bun
-    # event loop (RSS ~19.6 GB, HTTP wedge — serve-0 pinned >100% CPU, Recv-Q
-    # climbing, GET /session timing out). Fix in packages/core/src/project/copy.ts:
-    # a module-scope single-flight Map<projectID,Deferred> coalesces concurrent
-    # refreshes per projectID (each location boot builds a FRESH Service via
-    # LayerMap+Layer.fresh, so the dedup MUST be module-level), and
-    # concurrency:"unbounded" -> REFRESH_CONCURRENCY=4 at both fan-out sites.
-    # patched.4 carried serve-lease Fix C+D: Fix C (bead workstation-uzig) moves the
-    # serve self-heartbeat OFF the agent event loop onto a worker_threads Worker so a
-    # CPU-heavy turn can't starve it -> no false dead-serve / "session lease lost
-    # mid-run"; Fix D (bead workstation-oqa1) re-acquires on a benign owner_generation
-    # bump instead of dying. Both live inside serve-lease.patch.
-    # THE SET IS NOW 28 PATCHES, and `patches/apply.sh` in the fork (its numbered
-    # header block + the PATCHES=() array) is the SOURCE OF TRUTH for what is in a
-    # build. This comment stopped enumerating at #12 and had silently gone stale;
-    # do not treat the list below as current. The first twelve were:
-    # gemini-empty-parts, tool-fix, cache-thinking-skip, retry-cap, vim,
-    # sqlite-foreign-key-wrap, event-session-scope (#7, x8wi), createnext-readback
-    # (#8, mn9r M3), serve-lease (#9, mn9r M4), attach-route-resolve (#10, mn9r M7,
-    # bead workstation-7zr7), event-cold-start-directory (#11, bead workstation-yl00 —
-    # ?session_ids= gates session-scoped /event delivery on session-aggregate
-    # membership instead of an exact-string directory match, fixing the cold-start
-    # live-delivery race where an attached TUI missed pigeon-injected turns),
-    # project-copy-debounce (#12, bead workstation-sqd5, above).
-    # serve-lease adds serve-side session leases + the
-    # OPENCODE_ROUTING_DB/OPENCODE_SERVE_ID flags; the WHOLE feature is gated on
-    # OPENCODE_ROUTING_DB, so until M5 sets that env it is byte-behaviorally a no-op.
-    # attach-route-resolve makes `opencode attach` pool-aware (self-resolve the
-    # owning serve via pigeon GET /route + reconnect on SSE drop); it only activates
-    # for `attach --session`, so default-TUI behavior is unchanged.
-    # instance-state-partition.patch remains DROPPED (fixed upstream by 87c33b3).
-    # patched.9 adds message-serve-provenance (#28, bead workstation-63wo): each
-    # serve stamps {serveId, invocationId, port, pid} onto the assistant rows it
-    # writes, so the phantom-busy sweeper can finalize an orphan as soon as its
-    # creating invocation is gone instead of waiting for the nightly bounce to move
-    # its min-over-pool cutoff (a deferral of up to ~24h). Purely additive: an
-    # unstamped row falls back to that old cutoff, so nothing regresses if the stamp
-    # never appears. The gate requires the writer to be INSIDE the serve's own
-    # cgroup, not merely to have inherited its environment -- since workstation-yt0p
-    # every agent subprocess inherits OPENCODE_SERVE_ID and INVOCATION_ID while
-    # living in oc-agent.slice, where it OUTLIVES a serve restart, and stamping
-    # those would have let the sweeper abort live turns.
-    # NOTE: cloudbox is ~15-way multi-writer on the shared opencode.db, so a switch
-    # that swaps the opencode binary should stop ALL opencode processes at once (serve
-    # + every standalone TUI) from a plain SSH shell. Doing the switch from inside an
-    # opencode session will kill that session mid-switch.
-    upstreamVersion = "1.18.18";
-    patchedRevision = "5";  # ".N" suffix — drop to "" on next upstream version bump
-    tagSuffix = if patchedRevision == "" then "" else ".${patchedRevision}";
-    releaseTag = "v${upstreamVersion}-patched${tagSuffix}";
-    version = if patchedRevision == "" then upstreamVersion else "${upstreamVersion}.${patchedRevision}";
-    # Cron hold: while non-empty, update-opencode-patched.yml tracks the highest
-    # "v${opencodePatchedHold}-patched.N" release instead of releases/latest, so an
-    # auto-bump can never carry us onto a new upstream line. Held at 1.18.18: that is the
-    # line validated by the 2026-08-14 roll-forward (message-ID wrap incident), and the
-    # cron must not carry us off it unattended. Set to "" to resume tracking the newest
-    # release. Greppable
-    # marker only — it does not feed the derivation.
-    opencodePatchedHold = "1.18.18";
-    platformInfo = opencode-platforms.${pkgs.stdenv.hostPlatform.system};
-  in pkgs.stdenv.mkDerivation {
-    pname = "opencode-patched";
-    inherit version;
-    src = pkgs.fetchurl {
-      url = "https://github.com/johnnymo87/opencode-patched/releases/download/${releaseTag}/${platformInfo.asset}";
-      hash = platformInfo.hash;
-    };
-    nativeBuildInputs = [ pkgs.makeWrapper ]
-      ++ lib.optionals platformInfo.isZip [ pkgs.unzip ]
-      ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-        pkgs.autoPatchelfHook
-      ];
-    buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-      pkgs.stdenv.cc.cc.lib
-    ];
-    dontConfigure = true;
-    dontBuild = true;
-    dontStrip = true;
-    unpackPhase = ''
-      runHook preUnpack
-    '' + lib.optionalString platformInfo.isZip ''
-      unzip $src
-    '' + lib.optionalString (!platformInfo.isZip) ''
-      tar -xzf $src
-    '' + ''
-      runHook postUnpack
-    '';
-    installPhase = ''
-      runHook preInstall
-      mkdir -p $out/bin
-      install -m755 bin/opencode $out/bin/opencode
-      wrapProgram $out/bin/opencode \
-        --prefix PATH : ${lib.makeBinPath [ pkgs.fzf pkgs.ripgrep ]}
-      runHook postInstall
-    '';
-    meta = {
-      description = "OpenCode with prompt caching and local patches";
-      homepage = "https://github.com/johnnymo87/opencode-patched";
-      mainProgram = "opencode";
-    };
-  };
-
-  # Interactive opencode pooling (workstation-jiae): a shell "placer" behind a
-  # gated shadow `opencode()` function (see programs.bash.initExtra). It pools a
-  # fresh TUI / `-s` resume onto a pool serve via pigeon and self-hosts (today's
-  # behavior) on any failure. Wired here (not flake.nix localPkgs) because it
-  # needs the real `opencode` binary defined above. K (pool size) is baked from
-  # serve-pool.nix so the placer's internal gate and the function gate agree
-  # per host (cloudbox 4, devbox 2, darwin 2).
-  servePool = import ./serve-pool.nix;
-  servePoolK =
-    if isCloudbox then servePool.forHost.cloudbox.k
-    else if isDarwin then servePool.forHost.darwin.k
-    else servePool.forHost.devbox.k;
-  oc-pool-attach = pkgs.callPackage ../../pkgs/oc-pool-attach { inherit opencode; k = servePoolK; };
-
-  # workstation-j6de: the front door's /doc route-classification gate.
-  # Design: docs/plans/2026-07-25-j6de-doc-classification-gate.md
-  #
-  # Wired HERE, for the same reason as oc-pool-attach above: it needs the real
-  # PINNED `opencode` defined above. That is the whole point of the gate — it
-  # boots the pinned binary, reads its /doc, and fails the build if any route the
-  # server declares is unclassified by the door's table.
-  #
-  # It must depend on BOTH the pinned opencode AND the door's classification
-  # source, so a change to either re-runs it (fable's required constraint). Note
-  # the asymmetry that makes this placement necessary: an opencode PIN BUMP
-  # changes only the home-manager closure, so a gate living in the NixOS closure
-  # (or in flake.nix with its own copy of the pin) would NOT fire at exactly the
-  # moment it exists for.
-  #
-  # cloudbox-only: the front door is a cloudbox service, and booting opencode in
-  # a build sandbox is verified on Linux only. Wiring it on darwin would risk
-  # failing macOS home-manager switches for a gate protecting a service that
-  # does not run there.
-  opencodeFrontdoorRouteGate = pkgs.callPackage ../../pkgs/opencode-frontdoor/route-gate.nix {
-    opencodePatched = opencode;
-    opencodeFrontdoor = pkgs.callPackage ../../pkgs/opencode-frontdoor { };
-  };
-
   # Azure CLI with azure-devops extension (work machines)
   azureCliWithExts = pkgs.azure-cli.withExtensions (with pkgs.azure-cli.extensions; [
     azure-devops
@@ -392,7 +17,7 @@ let
   #
   # Reads BUILDBUDDY_HOST and BUILDBUDDY_API_KEY from env. Both are provisioned
   # per-platform via the standard secrets pattern (sops on cloudbox, Keychain
-  # on macOS). See assets/opencode/skills/using-buildbuddy/SKILL.md.
+  # on macOS). See assets/agents/skills/using-buildbuddy/SKILL.md.
   bb-test-log = pkgs.writeShellApplication {
     name = "bb-test-log";
     runtimeInputs = [ pkgs.curl pkgs.jq ];
@@ -507,11 +132,6 @@ let
     "mono" # work trunk; .agents/skills are served from the tree
     "pigeon" # pigeon-daemon runs tsx against the working tree, so root == prod
     "workstation" # this repo; was sitting on an unpushed main commit on 2026-08-11
-    # Agents commit here constantly (every opencode patch lands through it) and
-    # two `dev@localhost` commits reached its main, which is what the hook's
-    # identity check now refuses. Verified enrollable: no core.hooksPath and no
-    # real hooks in .git/hooks, so nothing is clobbered.
-    "opencode-patched"
   ];
 in
 {
@@ -527,7 +147,6 @@ in
     # with your gh login, so it works from every host.
     (pkgs.callPackage ../../pkgs/em-ci-schedule { }).cli
     pkgs.pandoc
-    opencode
 
     # Cloudflare Workers CLI
     pkgs.wrangler
@@ -546,17 +165,12 @@ in
     # Remote clipboard (gclpr client talks to macOS server over SSH tunnel)
     localPkgs.gclpr
 
-    # Headless opencode session launcher
-    localPkgs.opencode-launch
 
     # `teamclaude status` for codex-lb: per-account 5h/weekly used %, resets,
     # status, refresh age. Cross-host (codex-lb runs on devbox, cloudbox and
     # macOS, each opt-in); says "not enabled on this host" where it is not.
     localPkgs.codex-lb-status
 
-    # Grant an MCP server to an ALREADY-RUNNING session (the mid-flight
-    # counterpart to `opencode-launch --mcp`, which is launch-time only).
-    localPkgs.oc-mcp-enable
 
     # mcp-remote (pkgs/mcp-remote): honkd's --mcp-remote-bin, which gives goose
     # sessions opencode.json's remote MCP servers that send headers (datadog)
@@ -611,12 +225,6 @@ in
       exec ${pkgs.python3}/bin/python3 -m stallwatch.modelswitch "$@"
     '')
 
-    # Boot a PROVABLY isolated throwaway `opencode serve` (verifies via
-    # /proc/<pid>/fd that it holds no handle on the production DB). The
-    # hand-rolled XDG_DATA_HOME recipe does NOT isolate the database, because
-    # the OPENCODE_DB pinned below wins in opencode's resolver -- see the
-    # incident note there and pkgs/oc-throwaway-serve/default.nix.
-    localPkgs.oc-throwaway-serve
 
     # Mobile shell (survives sleep/wake, network changes)
     pkgs.mosh
@@ -638,12 +246,6 @@ in
     # with no org-specific config, so it lives in the shared list (applies to
     # cloudbox and devbox alike) like the other generic CLIs above.
     pkgs.buildifier
-  ]
-  # Interactive opencode pooling placer (workstation-jiae). Only meaningful where
-  # the gated shadow opencode() function exists (K>=2 hosts); the placer also
-  # self-hosts when POOL_K<2, so this gate just avoids shipping a no-op binary.
-  ++ lib.optionals (servePoolK >= 2) [
-    oc-pool-attach
   ]
   # Linux-only tools (devbox, cloudbox). reset-workspace shells out
   # to systemd-run for cgroup re-exec and sudo systemctl restart, so it can't
@@ -1171,22 +773,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
   home.sessionVariables = {
     EDITOR = "nvim";
     VISUAL = "nvim";
-    # Raise opencode's default output-token cap from 32k to 64k. Per Anthropic
-    # (https://docs.anthropic.com/en/build-with-claude/effort): "When running
-    # Claude Opus 4.7/4.8 at xhigh or max effort, set a large max_tokens so the
-    # model has room to think and act across subagents and tool calls.
-    # Starting at 64k tokens and tuning from there is a reasonable default."
-    # Pairs with the adaptive thinking defaults we set in
-    # assets/opencode/opencode.base.json (opus-5-5 medium, claude-fable-5-1 and 5-2 high).
-    # This is a cap, not a forced allocation: models still emit only what they
-    # want, but long thinking runs no longer get truncated at 32k. Other models are
-    # unaffected (their own model.limit.output still wins via Math.min in
-    # packages/opencode/src/provider/transform.ts:1262). NOTE: this only
-    # covers interactive shells (sourced via ~/.profile); the opencode-serve
-    # systemd unit on devbox/cloudbox needs the same var added to its own
-    # Environment list -- see hosts/{devbox,cloudbox}/configuration.nix.
-    OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX = "65536";
-    OPENCODE_DISABLE_CHANNEL_DB = "1";
   } // lib.optionalAttrs (isDarwin || isCloudbox) {
     # Cap JetBrains kotlin-lsp JVM heap — each OpenCode session spawns its
     # own instance; without a cap they grow to ~1.5 GB each.
@@ -1259,26 +845,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
     executable = true;
   };
 
-  # workstation-j6de: force the front door's /doc route-classification gate into
-  # the home-manager closure, so `home-manager switch` cannot succeed while the
-  # door's table fails to classify a route the PINNED opencode declares.
-  #
-  # `home.file` (rather than `home.packages`) deliberately: this only needs to be
-  # a closure dependency to be built, and it must not pollute PATH.
-  #
-  # It is NOT wired by wrapping the frontdoor package. The door self-reports its
-  # store path via /healthz, and the drift canary
-  # (hosts/cloudbox/configuration.nix:1293-1308) compares that against the unit's
-  # ExecStart — a wrapper would make the two differ permanently and fire a FALSE
-  # drift alert forever.
-  #
-  # Deliberate blast radius: if the gate fails, `home-manager switch` fails, and
-  # pull-workstation retries it every 4h — blocking unrelated home-manager
-  # changes until the table is fixed. That is the intended fail-closed behaviour.
-  home.file.".local/share/opencode-frontdoor/route-gate-result" = lib.mkIf isCloudbox {
-    source = "${opencodeFrontdoorRouteGate}/gate-result.txt";
-  };
-
   # GPG - shared settings (both platforms)
   programs.gpg = {
     enable = true;
@@ -1317,218 +883,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
   # lgtm daemon had been silently SIGTERM-ing at its 30s execFile timeout.
   # See pkgs/oc-search/README.md for the measurements.
   #
-  # oc-attach-reap: close attach TUIs whose session no longer exists.
-  #
-  # opencode-launch opens one per session and nothing ever closed them, so they
-  # accumulated until the nightly reset. Measured on cloudbox 2026-09-18: 124
-  # attach processes, 60 of them pointing at sessions that no longer existed.
-  #
-  # The standing cost is not the whole harm. On 2026-09-15 a 34-session
-  # spin-up created ~7-8 GB of new TUIs in five minutes on a host with ~12 GB
-  # available; the kernel evicted ~12 GB of the coldest anon -- largely those
-  # OLD idle TUIs -- and host swap rose 17.17 -> 28.61 GB, stopping only when
-  # user-1000.slice hit its 24 GiB ceiling. Reaping the dead ones removes both
-  # the standing cost and the pool of cold anon a future burst pushes to swap.
-  #
-  # DEFAULT-ON, which is only defensible because the tool fails closed: a
-  # missing, corrupt or empty database, or an implausible orphan fraction, each
-  # make healthy TUIs look dead, and each makes it kill nothing and exit
-  # non-zero. See pkgs/oc-attach-reap/oc_attach_reap.py.
-  #
-  # The 10-minute grace period matters more than it looks: a TUI can exist
-  # before its session row is committed, and without it this races every launch
-  # it is supposed to be cleaning up after.
-  systemd.user.services.oc-attach-reap = lib.mkIf (!isDarwin) {
-    Unit.Description = "Close opencode attach TUIs whose session is gone";
-    Service = {
-      Type = "oneshot";
-      # The db path is DERIVED FROM THE SAME EXPRESSION as the OPENCODE_DB
-      # session variable above, never spelled again. A reaper whose oracle has
-      # drifted from the sessions being created is the one failure its guards
-      # cannot see: old sessions are present and new ones are absent, so each
-      # newly-launched live TUI looks orphaned while the orphan FRACTION stays
-      # tiny -- the guard is built for "the oracle is wrong about everything",
-      # and this is "the oracle is stale". Every new TUI would be killed at the
-      # 10-minute mark, forever, quietly.
-      ExecStart =
-        "${localPkgs.oc-attach-reap}/bin/oc-attach-reap"
-        + " --db ${config.home.homeDirectory}/.local/share/opencode/opencode.db"
-        + " --grace-seconds 600";
-      # Never win a priority contest against the sessions it is tidying up after.
-      Nice = 19;
-      IOSchedulingClass = "idle";
-      Environment = [ "HOME=%h" ];
-      # A refusal exits 3 and is whitelisted; a CRASH still exits 1 and stays
-      # red. An earlier version whitelisted 1 with the rationale that a failed
-      # oneshot would stop its timer -- that is false (OnUnitActiveSec is
-      # relative to the last activation regardless of outcome), and the real
-      # effect would have been to make an uncaught exception look like success,
-      # leaving the reaper inert and invisible to `systemctl --user --failed`.
-      SuccessExitStatus = [ 0 3 ];
-    };
-  };
-
-  systemd.user.timers.oc-attach-reap = lib.mkIf (!isDarwin) {
-    Unit.Description = "Sweep orphaned opencode attach TUIs every 15 minutes";
-    Timer = {
-      OnBootSec = "15min";
-      OnUnitActiveSec = "15min";
-      RandomizedDelaySec = "2min";
-    };
-    # workstation-i0hi.6 (T5 soak): disabled for reversible 1-week soak; delete in T7b.
-    Install.WantedBy = [ ];
-  };
-
-  # lgtm-sessions: list active OpenCode sessions dispatched by lgtm.
-  # See lgtm-3j8 in ~/projects/lgtm beads tracker for design notes.
-  home.file.".local/bin/lgtm-sessions" = {
-    executable = true;
-    text = ''
-      #!${pkgs.bash}/bin/bash
-      set -euo pipefail
-
-      OPENCODE_URL="''${OPENCODE_URL:-http://127.0.0.1:4096}"
-      # front-door cutover (Phase 7.5, completed Phase 9): the health check,
-      # the session LIST, and the per-session `opencode attach` HINT all route
-      # through the opaque front door. The hint used to be resolved
-      # direct-to-owner via GET /route, justified by "the interactive TUI can't
-      # ride the door until Phase 8/9" -- both phases landed (f878865), so that
-      # justification is dead and the lookup with it. OPENCODE_URL is retained
-      # only as a raw-anchor default for this script's other pool-shaped needs.
-      FRONTDOOR_URL="''${FRONTDOOR_URL:-http://127.0.0.1:4700}"
-      # NB: no PIGEON_DAEMON_URL / parse_serve_url here any more. Phase 9 pointed
-      # the attach hint at the front door, which resolves the owner per request,
-      # so this script no longer needs pigeon discovery at all. The helper lives
-      # on (and stays tested) in pkgs/opencode-launch and pkgs/oc-pool-attach,
-      # which still need an owner URL for their degrade paths.
-      PROJECTS_DIR="''${LGTM_PROJECTS_DIR:-$HOME/projects}"
-
-      CURL="${pkgs.curl}/bin/curl"
-      JQ="${pkgs.jq}/bin/jq"
-      GIT="${pkgs.git}/bin/git"
-
-      # Health check. Session metadata (below) comes from the shared opencode.db,
-      # so listing works through the front door (which forwards to a pool serve).
-      if ! "$CURL" -sf -m 5 "$FRONTDOOR_URL/global/health" >/dev/null 2>&1; then
-        echo "OpenCode front door not reachable at $FRONTDOOR_URL" >&2
-        exit 1
-      fi
-
-      # Find lgtm worktrees on disk: ~/projects/<repo>/.worktrees/pr-<N>
-      shopt -s nullglob
-      worktrees=( "$PROJECTS_DIR"/*/.worktrees/pr-[0-9]* )
-      shopt -u nullglob
-
-      if [ ''${#worktrees[@]} -eq 0 ]; then
-        echo "No active lgtm worktrees"
-        exit 0
-      fi
-
-      # Unique project roots (parent dir of .worktrees)
-      declare -A seen_root
-      project_roots=()
-      for wt in "''${worktrees[@]}"; do
-        root="''${wt%/.worktrees/*}"
-        if [ -z "''${seen_root[$root]:-}" ]; then
-          seen_root[$root]=1
-          project_roots+=( "$root" )
-        fi
-      done
-
-      # Resolve org/repo per project root via git remote (cached)
-      declare -A repo_id
-      for root in "''${project_roots[@]}"; do
-        url="$( "$GIT" -C "$root" remote get-url origin 2>/dev/null || true )"
-        # Parse https://github.com/<org>/<repo>(.git) or git@github.com:<org>/<repo>(.git)
-        case "$url" in
-          https://github.com/*)
-            id="''${url#https://github.com/}"
-            ;;
-          git@github.com:*)
-            id="''${url#git@github.com:}"
-            ;;
-          *)
-            id="$(basename "$root")"
-            ;;
-        esac
-        id="''${id%.git}"
-        repo_id[$root]="$id"
-      done
-
-      # Query API per project root and collect sessions whose directory is a
-      # pr-<N> worktree under that root. Build TSV: updated_ms\tcreated_ms\trepo_id\tpr_num\tsession_id
-      now_ms=$(( $(date +%s) * 1000 ))
-      tsv=""
-      for root in "''${project_roots[@]}"; do
-        body="$( "$CURL" -sf -m 10 -H "x-opencode-directory: $root" "$FRONTDOOR_URL/session" || echo "[]" )"
-        prefix="$root/.worktrees/pr-"
-        rows="$(
-          printf '%s' "$body" | "$JQ" -r --arg prefix "$prefix" --arg id "''${repo_id[$root]}" '
-            .[]
-            | select(.directory | startswith($prefix))
-            | (.directory | sub("^.*/pr-"; "")) as $tail
-            | select($tail | test("^[0-9]+$"))
-            | [ .time.updated, .time.created, $id, $tail, .id ]
-            | @tsv
-          '
-        )"
-        if [ -n "$rows" ]; then
-          tsv="$tsv$rows"$'\n'
-        fi
-      done
-
-      # Strip trailing blank line
-      tsv="''${tsv%$'\n'}"
-
-      if [ -z "$tsv" ]; then
-        echo "No active lgtm sessions"
-        exit 0
-      fi
-
-      # Format relative time from epoch ms
-      fmt_ago() {
-        local ms="$1"
-        local secs=$(( (now_ms - ms) / 1000 ))
-        if [ "$secs" -lt 0 ]; then secs=0; fi
-        if [ "$secs" -lt 60 ]; then
-          echo "''${secs}s ago"
-        elif [ "$secs" -lt 3600 ]; then
-          echo "$(( secs / 60 ))m ago"
-        elif [ "$secs" -lt 86400 ]; then
-          echo "$(( secs / 3600 ))h ago"
-        else
-          echo "$(( secs / 86400 ))d ago"
-        fi
-      }
-
-      # Sort by updated desc and render table. Attach hints point at the front
-      # door: it resolves the owning serve per-session on every request, which
-      # is strictly better than baking one serve's URL into a hint the human
-      # may paste minutes later, after the session has migrated. This replaced
-      # a per-session pigeon GET /route call (Phase 9; see
-      # docs/plans/2026-07-26-phase9-consumer-disposition.md row B3).
-      printf '%-50s  %-12s  %-12s  %s\n' "PR" "CREATED" "UPDATED" "SESSION"
-      count=0
-      attach_hints=()
-      while IFS=$'\t' read -r updated created repo_full pr_num sid; do
-        [ -z "$updated" ] && continue
-        printf '%-50s  %-12s  %-12s  %s\n' \
-          "''${repo_full}#''${pr_num}" \
-          "$(fmt_ago "$created")" \
-          "$(fmt_ago "$updated")" \
-          "$sid"
-        attach_hints+=( "opencode attach $FRONTDOOR_URL --session $sid" )
-        count=$(( count + 1 ))
-      done < <(printf '%s\n' "$tsv" | sort -t$'\t' -k1,1nr)
-
-      echo
-      echo "$count session(s). Attach (the front door routes each to its owner):"
-      for hint in "''${attach_hints[@]}"; do
-        echo "  $hint"
-      done
-    '';
-  };
-
   # common.conf is platform-specific - see home.linux.nix and home.darwin.nix
 
   # Tmux
@@ -1702,15 +1056,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
       dd() {
         command dd-cli "$@"
       }
-    '' + lib.optionalString (servePoolK >= 2) ''
-      # Pool interactive opencode (workstation-jiae). This initExtra runs only in
-      # interactive shells (after ~/.bashrc's interactive guard, like dd()), so
-      # nvim jobstart, systemd serves, and `bash -c` agent tooling never see this
-      # function. It delegates to the oc-pool-attach placer, which pools a fresh
-      # TUI / `-s` resume onto a pool serve via pigeon and self-hosts (today's
-      # behavior) on any failure. `command` prevents the function from re-entering
-      # itself; the placer execs the real opencode by absolute store path.
-      opencode() { command oc-pool-attach "$@"; }
     '';
   };
 

@@ -50,7 +50,7 @@ buildGo126Module rec {
   # explicitly. That's intentional — those are deliberate user actions, not
   # silent side effects of `bd init`.
   #
-  # See ~/projects/workstation/assets/opencode/skills/beads/SKILL.md for the
+  # See ~/projects/workstation/assets/agents/skills/beads/SKILL.md for the
   # workstation-wide hook policy.
   postInstall = ''
     mkdir -p $out/libexec

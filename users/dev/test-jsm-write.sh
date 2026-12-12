@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hermetic tests for assets/opencode/skills/reading-jsm-portal-requests/jsm-write.sh.
+# Hermetic tests for assets/agents/skills/reading-jsm-portal-requests/jsm-write.sh.
 #
 # A fake `curl` on PATH serves fixture JSON keyed by method + URL and records
 # argv, stdin and any request body, so the tests pin what matters for a helper
@@ -19,7 +19,7 @@
 set -o errexit -o nounset -o pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/../../assets/opencode/skills/reading-jsm-portal-requests/jsm-write.sh"
+SCRIPT="$HERE/../../assets/agents/skills/reading-jsm-portal-requests/jsm-write.sh"
 [ -f "$SCRIPT" ] || { echo "FAIL: cannot find $SCRIPT" >&2; exit 1; }
 
 work="$(mktemp -d)"

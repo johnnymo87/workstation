@@ -22,8 +22,6 @@ lib.mkIf isDevbox {
   # `-A` makes it idempotent (attach-or-create), so restarting the unit while a
   # server is already up does not fail with "duplicate session".
   #
-  # Deliberately NOT ordered on or bound to opencode-serve-pool: this must stay
-  # out of that cgroup, or the 3 AM nightly restart of the pool would kill it.
   systemd.user.services.tmux-main = {
     Unit = {
       Description = "Detached tmux session 'main'";
