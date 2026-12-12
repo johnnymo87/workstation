@@ -214,6 +214,7 @@
       self-compact-plugin = p.callPackage ./pkgs/self-compact-plugin { };
       session-state-plugin = p.callPackage ./pkgs/session-state-plugin { };
       slack-mcp-server = p.callPackage ./pkgs/slack-mcp-server { };
+      whatsapp-mcp = p.callPackage ./pkgs/whatsapp-mcp { };
       teamclaude = p.callPackage ./pkgs/teamclaude { };
     } // nixpkgs.lib.optionalAttrs (system == devboxSystem || system == darwinSystem) {
       terraform = p.callPackage ./pkgs/terraform { };

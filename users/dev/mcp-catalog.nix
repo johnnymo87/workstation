@@ -10,7 +10,7 @@
 # session via honk chat `/mcp enable` or the `swarm__mcp_*` self-grant tools.
 # Credentials stay OUT of the catalog: every entry carries only a `{file:...}`
 # reference that honkd's wrapper resolves at server spawn time.
-{ config, lib, pkgs, localPkgs, isCloudbox, ... }:
+{ config, lib, pkgs, localPkgs, isCloudbox, isDevbox, ... }:
 
 let
   isDarwin = pkgs.stdenv.isDarwin;
@@ -136,6 +136,12 @@ let
     atlassian = {
       type = "local";
       command = [ "${atlassian-mcp}/bin/atlassian-mcp" ];
+      enabled = false;
+    };
+  } // lib.optionalAttrs isDevbox {
+    whatsapp = {
+      type = "local";
+      command = [ "${localPkgs.whatsapp-mcp}/bin/whatsapp-mcp" "mcp" ];
       enabled = false;
     };
   };

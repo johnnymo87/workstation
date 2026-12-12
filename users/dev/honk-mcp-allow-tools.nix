@@ -52,7 +52,7 @@
 # 2026-11-25 (readOnlyHint=true for every tool listed). A worker that needs a
 # write tool or another toolset gets it added here, and its toolset added to
 # datadogToolsets.
-{ lib, datadog ? true }:
+{ lib, datadog ? true, whatsapp ? false }:
 let
   slackRoReadTools = [
     "attachment_get_data"
@@ -144,6 +144,13 @@ let
     "upsert_datadog_dashboard"
   ];
 
+  whatsappTools = [
+    "whatsapp_mark_read"
+    "whatsapp_read_messages"
+    "whatsapp_send_message"
+    "whatsapp_status"
+  ];
+
   slackReopened = lib.intersectLists slackRoReadTools slackWriteTools;
   datadogReopened = lib.intersectLists datadogReadTools datadogWriteTools;
 
@@ -158,5 +165,8 @@ lib.concatStringsSep " " (
   ++ lib.optionals datadog [
     (flag "datadog" datadogReadTools)
     "--mcp-query-override datadog:toolsets=${lib.concatStringsSep "," datadogToolsets}"
+  ]
+  ++ lib.optionals whatsapp [
+    (flag "whatsapp" whatsappTools)
   ]
 )

@@ -1946,7 +1946,7 @@ down and its silence means nothing. This host has no second leg.
   # reseed — re-run it as part of any from-scratch seed (alongside `login`).
   # Nix-packaged (pkgs/teamclaude) — pulled + installed by home-manager, no checkout.
   # hcloud: Hetzner CLI, authenticated by HCLOUD_TOKEN (sops hcloud_token).
-  home.packages = [ localPkgs.teamclaude pkgs.hcloud honkPkg ];
+  home.packages = [ localPkgs.teamclaude localPkgs.whatsapp-mcp pkgs.hcloud honkPkg ];
 
   # TeamClaude: multi-account Claude Max rotator. A local Anthropic-API proxy on
   # 127.0.0.1:3456 that rotates across personal Max accounts and injects the
@@ -2086,7 +2086,7 @@ down and its silence means nothing. This host has no second leg.
     };
     Service = {
       Type = "simple";
-      ExecStart = "${honkPkg}/bin/honkd --listen 127.0.0.1:4280 --models-file ${import ./honk-models.nix { inherit pkgs; }} --upstream http://127.0.0.1:4080/acp --allow-production-upstream --upstream-secret-file /run/secrets/pigeon_goose_acp_token --turn-hook-url http://127.0.0.1:4731/goose/turn-event --turn-hook-token-file /run/secrets/pigeon_daemon_auth_token --mcp-catalog ${config.home.homeDirectory}/.config/honk/mcp-catalog.json ${import ./honk-mcp-allow-tools.nix { inherit lib; datadog = false; }} --mcp-remote-bin ${config.home.homeDirectory}/.nix-profile/bin/mcp-remote --mcp-self-grant --swarm-default --project-mcp --session-tags-bin ${config.home.homeDirectory}/.nix-profile/bin/session-tags --swarm-mcp-bin ${config.home.homeDirectory}/.nix-profile/bin/honk --swarm-pigeon-url http://127.0.0.1:4731 --swarm-pigeon-token-file /run/secrets/pigeon_daemon_auth_token";
+      ExecStart = "${honkPkg}/bin/honkd --listen 127.0.0.1:4280 --models-file ${import ./honk-models.nix { inherit pkgs; }} --upstream http://127.0.0.1:4080/acp --allow-production-upstream --upstream-secret-file /run/secrets/pigeon_goose_acp_token --turn-hook-url http://127.0.0.1:4731/goose/turn-event --turn-hook-token-file /run/secrets/pigeon_daemon_auth_token --mcp-catalog ${config.home.homeDirectory}/.config/honk/mcp-catalog.json ${import ./honk-mcp-allow-tools.nix { inherit lib; datadog = false; whatsapp = true; }} --mcp-remote-bin ${config.home.homeDirectory}/.nix-profile/bin/mcp-remote --mcp-self-grant --swarm-default --project-mcp --session-tags-bin ${config.home.homeDirectory}/.nix-profile/bin/session-tags --swarm-mcp-bin ${config.home.homeDirectory}/.nix-profile/bin/honk --swarm-pigeon-url http://127.0.0.1:4731 --swarm-pigeon-token-file /run/secrets/pigeon_daemon_auth_token";
       Restart = "always";
       RestartSec = 5;
       RestartSteps = 10;
@@ -2116,6 +2116,29 @@ down and its silence means nothing. This host has no second leg.
   ];
 
   # `coordinator` is installed on every host by users/dev/opencode-skills.nix.
+
+  # Single-contact scoped WhatsApp daemon backing the `whatsapp` MCP server
+  # (users/dev/mcp-catalog.nix). Owns the single whatsmeow linked-device
+  # connection so concurrent goose sessions never hit 440 StreamReplaced.
+  # Stays in standby when unpaired or unconfigured; pair via `whatsapp-mcp pair`
+  # and configure the single allowlisted contact via `whatsapp-mcp set-contact`.
+  systemd.user.services.whatsapp-mcp = {
+    Unit = {
+      Description = "whatsapp-mcp daemon (single-contact scoped WhatsApp MCP backend)";
+      After = [ "network-online.target" ];
+    };
+    Service = {
+      Type = "simple";
+      ExecStart = "${localPkgs.whatsapp-mcp}/bin/whatsapp-mcp daemon";
+      Restart = "on-failure";
+      RestartSec = 10;
+      MemoryMax = "512M";
+      UMask = "0077";
+    };
+    Install = {
+      WantedBy = [ "default.target" ];
+    };
+  };
 
   # ---- stall-watch dead-man watcher (same as cloudbox's) ---------------------
   # devbox runs its own stall-watch for its own programs since 2026-11-04 (the
