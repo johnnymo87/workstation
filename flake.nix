@@ -2695,8 +2695,7 @@
       '';
 
       # agent-secret-env.sh: goose-serve's tool-credential exporter. Sources the
-      # production file and asserts its table equals shell-env.ts's `simple`
-      # table, so the two agents' shells cannot drift apart silently.
+      # production file and pins its secret table to a snapshot.
       agent-secret-env-sh-tests = devboxPkgs.runCommand "agent-secret-env-sh-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnused devboxPkgs.gnugrep devboxPkgs.coreutils devboxPkgs.diffutils ];
       } ''

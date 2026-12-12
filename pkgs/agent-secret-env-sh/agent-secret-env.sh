@@ -4,18 +4,13 @@
 # credentials an agent's shell needs (gh, Atlassian, BuildBuddy, Datadog,
 # Jenkins, ...), reading /run/secrets/<file> directly.
 #
-# WHY THIS EXISTS. opencode sessions get these through the shell-env plugin
-# (assets/opencode/plugins/shell-env.ts, loadSecretEnv), which injects them into
-# every bash tool call. Agents that are NOT opencode -- goose, whose shells are
-# children of goose-serve.service and inherit only that unit's environment --
-# have no plugin hook, so the variables have to be in the serve's own
-# environment. This file is that mechanism in bash.
+# WHY THIS EXISTS. goose's shells are children of goose-serve.service and
+# inherit only that unit's environment, so the variables have to be in the
+# serve's own environment. This file is that mechanism in bash. (It began as a
+# port of opencode's shell-env.ts plugin, retired in workstation-i0hi.8.)
 #
-# THE TABLE BELOW MUST MATCH shell-env.ts's `simple` table, row for row.
-# pkgs/agent-secret-env-sh/test.sh parses both and fails `nix flake check` on
-# any difference, so add a row in both places or neither. The two special cases
-# (azure_devops_pat, bundle_source_host/token) mirror shell-env.ts too and are
-# exercised by the same test.
+# pkgs/agent-secret-env-sh/test.sh pins the table below to a snapshot, so
+# adding or removing a row means editing that snapshot too.
 #
 # USAGE
 #   source /nix/store/...-agent-secret-env.sh
@@ -26,7 +21,7 @@
 # CONTRACT
 #   - Every secret is optional: a missing, unreadable, or empty (after trimming)
 #     file exports nothing. Host-safe where /run/secrets does not exist.
-#   - Values are trimmed of leading/trailing whitespace, as shell-env.ts does.
+#   - Values are trimmed of leading/trailing whitespace.
 #   - Names listed in AGENT_SECRET_ENV_SKIP (space-separated) are never exported.
 #   - Never prints a value. Prints nothing at all.
 #   - Safe under `set -euo pipefail`; defines only agent_secret_env_* names.
