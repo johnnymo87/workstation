@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -73,8 +75,14 @@ Usage:
   whatsapp-mcp pair                    Show QR code in terminal to link WhatsApp account
   whatsapp-mcp set-contact <number>    Configure the single allowlisted E.164 phone number
   whatsapp-mcp status                  Show daemon & pairing status (no PII)
+  whatsapp-mcp incoming-meta [--since <unix|RFC3339>] [--limit N]
+                                       Show health + incoming message metadata only (id, ts; no bodies/PII)
 `)
 }
+
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
 
 func main() {
 	if len(os.Args) < 2 {
@@ -93,6 +101,8 @@ func main() {
 		err = runSetContact(os.Args[2:])
 	case "status":
 		err = runStatus()
+	case "incoming-meta":
+		err = runIncomingMeta(os.Args[2:], filepath.Join(defaultStateDir(), "daemon.sock"), os.Stdout)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -103,6 +113,10 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "whatsapp-mcp %s: %s\n", os.Args[1], allowlist.RedactJIDs(err.Error()))
+		var ue usageError
+		if errors.As(err, &ue) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -252,4 +266,34 @@ func runStatus() error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(st)
+}
+
+func runIncomingMeta(args []string, sockPath string, out io.Writer) error {
+	fs := flag.NewFlagSet("incoming-meta", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	since := fs.String("since", "", "optional Unix seconds or RFC3339 lower bound (inclusive)")
+	limit := fs.Int("limit", 50, "maximum number of incoming messages to return (1-200)")
+	if err := fs.Parse(args); err != nil {
+		return usageError{err: err}
+	}
+	if fs.NArg() != 0 {
+		return usageError{err: errors.New("unexpected positional arguments; usage: whatsapp-mcp incoming-meta [--since <unix|RFC3339>] [--limit N]")}
+	}
+	if *limit < 1 || *limit > 200 {
+		return usageError{err: errors.New("--limit must be between 1 and 200")}
+	}
+	if _, err := daemon.ParseSinceFlexible(*since); err != nil {
+		return usageError{err: err}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := daemon.NewClient(sockPath)
+	resp, err := client.IncomingMeta(ctx, daemon.IncomingMetaRequest{
+		Since: *since,
+		Limit: *limit,
+	})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(resp)
 }

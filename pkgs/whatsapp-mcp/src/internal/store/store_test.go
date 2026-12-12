@@ -259,3 +259,74 @@ func TestContactCannotRewriteOrRevokeFromMeAndReadScopesToAllowlist(t *testing.T
 		t.Fatalf("expected 0 messages for contactB, got %+v", msgsB)
 	}
 }
+
+func TestIncomingMetaFiltersOrdersAndTruncates(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	al, _ := allowlist.New(allowed)
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	base := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+	past := base.Add(-time.Minute)
+
+	// Incoming messages from contact (should be returned, newest first).
+	for _, m := range []Message{
+		{ID: "in-1", ChatJID: allowed, Timestamp: base.Add(10 * time.Second), FromMe: false, Origin: OriginContact, Body: "one"},
+		{ID: "in-2a", ChatJID: allowed, Timestamp: base.Add(20 * time.Second), FromMe: false, Origin: OriginContact, Body: "two-a"},
+		{ID: "in-2b", ChatJID: allowed, Timestamp: base.Add(20 * time.Second), FromMe: false, Origin: OriginContact, Body: "two-b"},
+		{ID: "in-3", ChatJID: allowed, Timestamp: base.Add(30 * time.Second), FromMe: false, Origin: OriginContact, Body: "three"},
+		// Expired incoming -> excluded.
+		{ID: "in-exp", ChatJID: allowed, Timestamp: base.Add(25 * time.Second), FromMe: false, Origin: OriginContact, Body: "exp", ExpiresAt: &past},
+		// Outgoing phone and agent -> excluded.
+		{ID: "out-phone", ChatJID: allowed, Timestamp: base.Add(35 * time.Second), FromMe: true, Origin: OriginPhone, Body: "from phone"},
+		{ID: "out-agent", ChatJID: allowed, Timestamp: base.Add(40 * time.Second), FromMe: true, Origin: OriginAgent, Body: "from agent"},
+	} {
+		if err := st.InsertMessage(ctx, m, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Pending agent send -> excluded.
+	if err := st.ReserveAgentSend(ctx, "pending-1", allowed, "in flight", base.Add(45*time.Second), 5, 20, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark in-3 read on phone -> MUST still appear (read_at does not hide replies).
+	if err := st.MarkReadLocal(ctx, []string{"in-3"}, base.Add(50*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Full query since base+20s (inclusive): should return in-3, in-2b, in-2a (DESC by ts, id).
+	since := base.Add(20 * time.Second)
+	got, truncated, err := st.IncomingMeta(ctx, &since, 50, base.Add(60*time.Second), nil)
+	if err != nil {
+		t.Fatalf("IncomingMeta failed: %v", err)
+	}
+	if truncated {
+		t.Fatalf("expected truncated=false, got true")
+	}
+	wantIDs := []string{"in-3", "in-2b", "in-2a"}
+	if len(got) != len(wantIDs) {
+		t.Fatalf("got %+v, want IDs %v", got, wantIDs)
+	}
+	for i, w := range wantIDs {
+		if got[i].ID != w {
+			t.Fatalf("pos %d: got %q, want %q (all=%+v)", i, got[i].ID, w, got)
+		}
+	}
+
+	// Limit=2 over 4 incoming messages -> keeps newest 2 (in-3, in-2b) and sets truncated=true.
+	got2, trunc2, err := st.IncomingMeta(ctx, nil, 2, base.Add(60*time.Second), nil)
+	if err != nil {
+		t.Fatalf("IncomingMeta limit=2 failed: %v", err)
+	}
+	if !trunc2 {
+		t.Fatalf("expected truncated=true when more than limit rows exist")
+	}
+	if len(got2) != 2 || got2[0].ID != "in-3" || got2[1].ID != "in-2b" {
+		t.Fatalf("expected newest 2 [in-3, in-2b], got %+v", got2)
+	}
+}

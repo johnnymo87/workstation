@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,27 @@ type MessageDTO struct {
 
 type ReadResponse struct {
 	Messages []MessageDTO `json:"messages"`
+}
+
+type IncomingMetaRequest struct {
+	Since string `json:"since,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type IncomingMetaMessage struct {
+	ID string `json:"id"`
+	TS int64  `json:"ts"`
+}
+
+type IncomingMetaResponse struct {
+	V          int                   `json:"v"`
+	Configured bool                  `json:"configured"`
+	Paired     bool                  `json:"paired"`
+	Connected  bool                  `json:"connected"`
+	LoggedOut  bool                  `json:"logged_out"`
+	Outdated   bool                  `json:"outdated"`
+	Truncated  bool                  `json:"truncated"`
+	Messages   []IncomingMetaMessage `json:"messages"`
 }
 
 type SendRequest struct {
@@ -432,6 +454,78 @@ func (d *Daemon) ReadMessages(ctx context.Context, req ReadRequest) (ReadRespons
 	return ReadResponse{Messages: dtos}, nil
 }
 
+// ErrInvalidSince indicates a malformed or out-of-range 'since' timestamp parameter.
+var ErrInvalidSince = errors.New("invalid 'since' timestamp (expected Unix seconds or RFC3339)")
+
+// ParseSinceFlexible parses either a non-negative Unix seconds integer (rejecting
+// millisecond-scale timestamps > 9999999999) or an RFC3339 timestamp.
+func ParseSinceFlexible(raw string) (*time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	if sec, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if sec < 0 || sec > 9999999999 {
+			return nil, fmt.Errorf("%w: Unix seconds out of range", ErrInvalidSince)
+		}
+		t := time.Unix(sec, 0).UTC()
+		return &t, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil, ErrInvalidSince
+	}
+	u := t.UTC()
+	return &u, nil
+}
+
+// IncomingMeta returns health status plus metadata-only (id, ts) records for incoming
+// messages from the allowlisted contact. Never returns message bodies, JIDs, media, or read_at.
+func (d *Daemon) IncomingMeta(ctx context.Context, req IncomingMetaRequest) (IncomingMetaResponse, error) {
+	since, err := ParseSinceFlexible(req.Since)
+	if err != nil {
+		return IncomingMetaResponse{}, err
+	}
+	paired := false
+	connected := false
+	var lids allowlist.LIDResolver
+	if d.transport != nil {
+		paired = d.transport.IsPaired()
+		connected = d.transport.IsConnected()
+		lids = d.transport.LIDs()
+	}
+	resp := IncomingMetaResponse{
+		V:          1,
+		Configured: d.allow.IsConfigured(),
+		Paired:     paired,
+		Connected:  connected,
+		LoggedOut:  d.loggedOut.Load(),
+		Outdated:   d.outdated.Load(),
+		Truncated:  false,
+		Messages:   make([]IncomingMetaMessage, 0),
+	}
+	if !resp.Configured {
+		return resp, nil
+	}
+	msgs, truncated, err := d.msgStore.IncomingMeta(ctx, since, req.Limit, d.now(), lids)
+	if errors.Is(err, allowlist.ErrNotConfigured) {
+		resp.Configured = false
+		return resp, nil
+	}
+	if err != nil {
+		return IncomingMetaResponse{}, err
+	}
+	resp.Truncated = truncated
+	resp.Messages = make([]IncomingMetaMessage, 0, len(msgs))
+	for _, m := range msgs {
+		resp.Messages = append(resp.Messages, IncomingMetaMessage{
+			ID: m.ID,
+			TS: m.Timestamp.UTC().Unix(),
+		})
+	}
+	return resp, nil
+}
+
 // SendMessage sends to the single allowlisted contact (no recipient parameter).
 func (d *Daemon) SendMessage(ctx context.Context, text string) (SendResponse, error) {
 	allowedPN, ok := d.allow.AllowedPN()
@@ -565,6 +659,23 @@ func (d *Daemon) HTTPHandler() http.Handler {
 		resp, err := d.ReadMessages(r.Context(), req)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("POST /incoming-meta", func(w http.ResponseWriter, r *http.Request) {
+		var req IncomingMetaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+			return
+		}
+		resp, err := d.IncomingMeta(r.Context(), req)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrInvalidSince) {
+				status = http.StatusBadRequest
+			}
+			writeErr(w, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -725,6 +836,12 @@ func (c *Client) Status(ctx context.Context) (StatusResponse, error) {
 func (c *Client) ReadMessages(ctx context.Context, req ReadRequest) (ReadResponse, error) {
 	var out ReadResponse
 	err := c.doJSON(ctx, http.MethodPost, "/read", req, &out)
+	return out, err
+}
+
+func (c *Client) IncomingMeta(ctx context.Context, req IncomingMetaRequest) (IncomingMetaResponse, error) {
+	var out IncomingMetaResponse
+	err := c.doJSON(ctx, http.MethodPost, "/incoming-meta", req, &out)
 	return out, err
 }
 

@@ -49,6 +49,12 @@ type Message struct {
 	ExpiresAt *time.Time
 }
 
+// IncomingMessageMeta holds only the non-content metadata of an incoming contact message.
+type IncomingMessageMeta struct {
+	ID        string
+	Timestamp time.Time
+}
+
 type Store struct {
 	db    *sql.DB
 	allow *allowlist.Allowlist
@@ -357,6 +363,85 @@ func (s *Store) ReadMessages(ctx context.Context, limit int, since *time.Time, u
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// IncomingMeta returns metadata (ID and timestamp only — never body, JID, media, or read_at)
+// for incoming messages from the single allowlisted contact, ordered newest-first
+// (timestamp DESC, id DESC). Queries limit+1 rows so the caller learns whether older rows
+// were truncated without ever dropping the newest messages. Strictly read-only (no DELETEs).
+func (s *Store) IncomingMeta(
+	ctx context.Context,
+	since *time.Time,
+	limit int,
+	now time.Time,
+	lids allowlist.LIDResolver,
+) ([]IncomingMessageMeta, bool, error) {
+	allowedJIDs, err := s.allowedChatJIDStrings(ctx, lids)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	var conds []string
+	var args []any
+	conds = append(conds, "pending = 0", "from_me = 0", "origin = ?")
+	args = append(args, OriginContact)
+
+	placeholders := make([]string, len(allowedJIDs))
+	for i, j := range allowedJIDs {
+		placeholders[i] = "?"
+		args = append(args, j)
+	}
+	conds = append(conds, fmt.Sprintf("chat_jid IN (%s)", strings.Join(placeholders, ",")))
+	conds = append(conds, "(expires_at IS NULL OR expires_at > ?)")
+	args = append(args, now.UTC().Unix())
+	retentionCutoff := now.UTC().Add(-DefaultRetentionTTL).Unix()
+	effectiveSince := retentionCutoff
+	if since != nil && since.UTC().Unix() > effectiveSince {
+		effectiveSince = since.UTC().Unix()
+	}
+	conds = append(conds, "timestamp >= ?")
+	args = append(args, effectiveSince)
+	args = append(args, limit+1)
+
+	query := fmt.Sprintf(`
+		SELECT id, timestamp
+		FROM messages
+		WHERE %s
+		ORDER BY timestamp DESC, id DESC
+		LIMIT ?
+	`, strings.Join(conds, " AND "))
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	out := make([]IncomingMessageMeta, 0, min(limit, 50))
+	truncated := false
+	for rows.Next() {
+		var id string
+		var ts int64
+		if err := rows.Scan(&id, &ts); err != nil {
+			return nil, false, err
+		}
+		if len(out) >= limit {
+			truncated = true
+			break
+		}
+		out = append(out, IncomingMessageMeta{
+			ID:        id,
+			Timestamp: time.Unix(ts, 0).UTC(),
+		})
+	}
+	return out, truncated, rows.Err()
 }
 
 // ValidateMarkRead ensures every requested ID exists as an incoming (from_me=0)
