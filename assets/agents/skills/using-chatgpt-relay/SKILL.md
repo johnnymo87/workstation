@@ -17,7 +17,7 @@ over an SSH reverse tunnel from a remote NixOS host (devbox or cloudbox).
 │  REMOTE NIXOS HOST (devbox or cloudbox)  — on the Mac itself, the CLI   │
 │                                            skips the tunnel entirely    │
 │                                                                         │
-│  OpenCode → /ask-question → ask-question CLI                            │
+│  Agent → ask-question CLI                                               │
 │                                      │                                  │
 │                                      │ HTTP POST                        │
 │                                      ▼                                  │

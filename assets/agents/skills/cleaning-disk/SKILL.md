@@ -15,7 +15,6 @@ A nightly systemd timer (`disk-cleanup.timer`) runs at 3 AM on cloudbox and hand
 - Orphan Bazel output base cleanup (output bases whose workspace no longer exists)
 - Safe cache removal (Cypress, coursier, pnpm, pip, Playwright, node-gyp, electron)
 - Stale /tmp cleanup (nix-shell, pip, pyright dirs)
-- OpenCode WAL checkpointing
 
 **Check timer status:** `systemctl --user list-timers | grep disk-cleanup`
 **View last run:** `journalctl --user -u disk-cleanup.service --since today`
@@ -223,7 +222,7 @@ Prevention: keep disk below 80%.
 - `~/.local/share/uv/*` (virtualenvs rebuild on demand)
 
 **Check first:**
-- `~/.local/share/opencode/` -- session history, may want to keep
+- `~/.local/share/goose/` -- session history, may want to keep
 - Project directories outside `~/projects/`
 - `~/.local/share/devenv/` -- may need `direnv allow` after deletion
 

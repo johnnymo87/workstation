@@ -1,11 +1,11 @@
 ---
 name: pagerduty-mcp-setup
-description: Use when setting up or rotating PagerDuty MCP auth for OpenCode on macOS Keychain or cloudbox sops, or when debugging missing PagerDuty tools.
+description: Use when setting up or rotating PagerDuty MCP auth on macOS Keychain or cloudbox sops, or when debugging missing PagerDuty tools.
 ---
 
 # PagerDuty MCP Setup
 
-Uses PagerDuty's official local MCP server with a PagerDuty User API token. The workstation wrapper is Nix-managed, pins `pagerduty-mcp==0.17.0`, injects the token from platform secret storage, and runs with `--enable-write-tools` so incident actions (resolve/acknowledge/reassign) are available. The MCP is `enabled: false` by default, so write tools only load when you deliberately switch the server on.
+Uses PagerDuty's official local MCP server with a PagerDuty User API token. The workstation wrapper is Nix-managed, pins `pagerduty-mcp==0.17.0`, injects the token from platform secret storage, and runs with `--enable-write-tools` so incident actions (resolve/acknowledge/reassign) are available. The MCP is off by default, so write tools only load when you deliberately switch the server on for a session.
 
 | Platform | Token storage | Injection trigger |
 |----------|---------------|-------------------|
@@ -14,11 +14,11 @@ Uses PagerDuty's official local MCP server with a PagerDuty User API token. The 
 
 ## Architecture
 
-- `users/dev/opencode-config.nix` injects `.mcp.pagerduty` into `~/.config/opencode/opencode.json` after `mergeOpencode`.
+- `users/dev/mcp-catalog.nix` injects `.mcp.pagerduty` into `~/.config/honk/mcp-catalog.json`.
 - The MCP command points at a Nix `writeShellApplication` wrapper with `pkgs.uv` in `runtimeInputs`; the wrapper runs `uvx --from 'pagerduty-mcp==0.17.0' pagerduty-mcp --enable-write-tools`.
-- The MCP is `enabled: false` by default to avoid normal-session startup cost and accidental PagerDuty calls. **Enabling it loads both read and write tools** (resolve/acknowledge/reassign incidents), so enable only when you intend to act.
+- The MCP is off by default to avoid normal-session startup cost and accidental PagerDuty calls. **Enabling it loads both read and write tools** (resolve/acknowledge/reassign incidents), so enable only when you intend to act.
 - Write tools require a token whose user can manage the target incidents. A User API token acts as that user, so if you can resolve/ack the incident in the PagerDuty UI, the token can too.
-- If the token is missing, activation deletes `.mcp.pagerduty` so stale credentials do not linger.
+- If the token is missing, activation omits `.mcp.pagerduty` so stale credentials do not linger.
 
 ## Get A Token
 
@@ -48,7 +48,7 @@ home-switch
 Verify without printing the token:
 
 ```bash
-jq '{type:.mcp.pagerduty.type, command:.mcp.pagerduty.command, enabled:.mcp.pagerduty.enabled, hasToken:(.mcp.pagerduty.environment.PAGERDUTY_USER_API_KEY | type == "string" and length > 0)}' ~/.config/opencode/opencode.json
+jq '{type:.mcp.pagerduty.type, command:.mcp.pagerduty.command, hasToken:(.mcp.pagerduty.environment.PAGERDUTY_USER_API_KEY | type == "string" and length > 0)}' ~/.config/honk/mcp-catalog.json
 ```
 
 ## Cloudbox Setup
@@ -72,14 +72,14 @@ Verify without printing the token:
 
 ```bash
 test -s /run/secrets/pagerduty_user_api_key
-jq '{type:.mcp.pagerduty.type, command:.mcp.pagerduty.command, enabled:.mcp.pagerduty.enabled, hasToken:(.mcp.pagerduty.environment.PAGERDUTY_USER_API_KEY | type == "string" and length > 0)}' ~/.config/opencode/opencode.json
+jq '{type:.mcp.pagerduty.type, command:.mcp.pagerduty.command, hasToken:(.mcp.pagerduty.environment.PAGERDUTY_USER_API_KEY | type == "string" and length > 0)}' ~/.config/honk/mcp-catalog.json
 ```
 
 ## Using PagerDuty
 
-Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose; `opencode-launch --mcp pagerduty` or `oc-mcp-enable` in opencode). Pair with `rollbar` for the paged-about-Rollbar triage flow.
+Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose: `swarm__mcp_enable {names: ["pagerduty!"]}`). Pair with `rollbar` for the paged-about-Rollbar triage flow.
 
-> **Gemini incompatibility:** PagerDuty MCP tools expose optional/union parameters (e.g. `get_incident`'s `query_model` = `anyOf[Model, null]`) that Vertex Gemini function-calling rejects (`schema didn't specify the schema type field`). Enable only on a Claude-backed session (default on work hosts; don't pass a Gemini `--model`), and do not flip `.mcp.pagerduty.enabled = true` globally in `~/.config/opencode/opencode.json`.
+> **Gemini incompatibility:** PagerDuty MCP tools expose optional/union parameters (e.g. `get_incident`'s `query_model` = `anyOf[Model, null]`) that Vertex Gemini function-calling rejects (`schema didn't specify the schema type field`). Enable only on a Claude-backed session (default on work hosts; don't pass a Gemini `--model`).
 
 ## Rotation
 
@@ -88,12 +88,11 @@ Rotate when the token is revoked, compromised, no longer has needed permissions,
 1. Create a new PagerDuty User API token.
 2. Store it using the macOS or cloudbox setup command above.
 3. Apply the platform config.
-4. Restart OpenCode.
-5. Revoke the old token in PagerDuty after the new one is verified.
+4. Revoke the old token in PagerDuty after the new one is verified.
 
 ## Tools
 
-PagerDuty documents 64 tools across 14 domains. The workstation wrapper passes `--enable-write-tools`, so **both read and write tools are available when the server is enabled**. Names below are the server's own; opencode exposes them as `pagerduty_<tool>` (e.g. `pagerduty_get_incident`).
+PagerDuty documents 64 tools across 14 domains. The workstation wrapper passes `--enable-write-tools`, so **both read and write tools are available when the server is enabled**. Names below are the server's own; goose exposes them as `pagerduty__<tool>` (e.g. `pagerduty__get_incident`).
 
 | Domain | Read tools |
 |--------|------------|
@@ -121,7 +120,7 @@ Write tools include resolving/acknowledging/reassigning/creating/updating incide
 | No `.mcp.pagerduty` entry | Token missing from Keychain or sops; re-store and re-apply. |
 | MCP status is failed | Run the generated command from `.mcp.pagerduty.command` manually and check `uvx`/network errors. |
 | PagerDuty returns unauthorized | Token was revoked, copied incorrectly, or lacks account access. Rotate it. |
-| `sudo must be owned by uid 0` | In OpenCode bash on cloudbox, use `/run/wrappers/bin/sudo` for the sops command. |
+| `sudo must be owned by uid 0` | In tool bash on cloudbox, use `/run/wrappers/bin/sudo` for the sops command. |
 | EU account API errors | PagerDuty local server supports `PAGERDUTY_API_HOST=https://api.eu.pagerduty.com`; add explicit workstation support before using EU accounts. |
 | Too many tools | Keep the MCP disabled until needed. Tool filtering would require an additional local proxy and is not configured. |
 
@@ -131,4 +130,4 @@ Write tools include resolving/acknowledging/reassigning/creating/updating incide
 - Technical docs: https://pagerduty.github.io/pagerduty-mcp-server/
 - Tools reference: https://pagerduty.github.io/pagerduty-mcp-server/docs/tools/overview
 - Local auth docs: https://pagerduty.github.io/pagerduty-mcp-server/docs/getting-started/authentication
-- OpenCode activation: `users/dev/opencode-config.nix` (`injectPagerDutyMcpSecrets`, `injectPagerDutyMcpSecretsSops`)
+- MCP catalog activation: `users/dev/mcp-catalog.nix`

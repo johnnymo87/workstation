@@ -5,7 +5,7 @@ description: Use when planning a multi-piece task to decide whether to swarm (sp
 
 # Swarm-Shaped Work
 
-A "swarm" is a small set of opencode sessions on the same machine that cooperate on one outcome. Every session is a **worker** — each owns one slice of the work.
+A "swarm" is a small set of goose sessions on the same machine that cooperate on one outcome. Every session is a **worker** — each owns one slice of the work.
 
 The topology is **flat**: shared context lives in a **durable artifact** (beads, a plan file), the human is the integration point, and workers talk to each other directly. A session that only routes messages doubles their count, and messages are a swarm's main cost (see `swarm-messaging`). stall-watch's program coordinators are a different thing: they watch a whole program, and a worker launched with the program's tag is visible to its coordinator without sending it anything.
 
@@ -73,25 +73,20 @@ For each worker, launch from its own dir with a prompt that includes:
 - The other workers' session ids for its known direct hand-offs (e.g. BE → FE for "schema is live"). A worker that doesn't know its peers' ids will route through someone else.
 - That it reports to the human itself, and pulls peer state rather than asking for it.
 
-**Workers are writable — launch them with `--worktree <slug>`.** A swarm worker
+**Workers are writable — launch them in a worktree.** A swarm worker
 edits code, so it must NOT start in a repo's primary root (in the monorepo that's the
-read-only trunk the guard protects). `--worktree <slug>` runs `work <slug>` in
-`<worker-dir>` and lands the session in a fresh `.worktrees/<slug>` off the
+read-only trunk the guard protects). Run `work <slug>` in
+`<worker-dir>` and land the session in a fresh `.worktrees/<slug>` off the
 local trunk, so the worker is isolated and the read-only-main guard is bypassed
 by construction. Give each worker a distinct slug (its role/ticket) to avoid
 collisions. The worktree is reclaimed automatically once its branch merges (the
 nightly `reset-workspace` runs `work --prune-merged`).
 
-**Pass `--no-attach` for workers.** Each launched session otherwise opens an
-`opencode attach` TUI costing ~240 MB, in a tmux scope with no memory cap and
-no reaper. Nobody watches a swarm worker's pane. A 34-session spin-up on
-2026-09-15 created ~7–8 GB of TUIs in five minutes and drove cloudbox 11.4 GB
-into swap; the host stopped swapping only because it hit a 24 GiB ceiling.
-Workers still report normally without one — notification comes from the plugin
-inside `opencode serve`, not from the TUI.
+**Pass `--no-attach` for workers.** `honk launch` opens a new tab running `honk chat` by default. Nobody watches a swarm worker's pane. Avoid unnecessary UI processes and memory overhead during multi-worker spin-up by passing `--no-attach` (or setting `HONK_LAUNCH_NO_ATTACH=1`). Workers notify and coordinate via pigeon/swarm messaging.
 
 ```bash
-opencode-launch --no-attach --worktree be-proj-1234 <worker-dir> "$(cat <<'PROMPT'
+work be-proj-1234
+honk launch --no-attach ~/projects/monorepo/.worktrees/be-proj-1234 "$(cat <<'PROMPT'
 You are the BE worker for PROJ-1234. Your slice: implement the GraphQL
 endpoints for X. You are in a fresh worktree off trunk — commit here and open
 a PR from this branch when done.
@@ -99,16 +94,16 @@ a PR from this branch when done.
 Report your finished slice to the human directly, once. Do not send progress updates to anyone. To learn what a peer is
 doing, read its beads/PR rather than asking it.
 
-Peers: FE=ses_<fe-id>, proto=ses_<proto-id>
+Peers: FE=gse_<fe-id>, proto=gse_<proto-id>
 
-When your API is deployed, use the `swarm_send` tool (to=ses_<fe-id>, kind=status.update, message="API live at /v2/foo") so the FE can proceed.
+When your API is deployed, use the `swarm_send` tool (to=gse_<fe-id>, kind=status.update, message="API live at /v2/foo") so the FE can proceed.
 
 Plan: docs/plans/...
 PROMPT
 )"
 ```
 
-Capture each worker's session id.
+Capture each worker's session id from the stdout of `honk launch` (`native=<id> gse=<pigeon-id> ...`).
 
 ### 3. Distribute the roster
 
@@ -116,10 +111,10 @@ Every worker needs every other worker's id. Ids only exist after launch, so this
 
 ```
 Swarm roster (report to the human, message peers directly):
-- BE:     ses_<be-id>
-- FE:     ses_<fe-id>
-- proto: ses_<proto-id>
-- dbt:    ses_<dbt-id>
+- BE:     gse_<be-id>
+- FE:     gse_<fe-id>
+- proto: gse_<proto-id>
+- dbt:    gse_<dbt-id>
 ```
 
 Fold the "begin now" instruction into this same message rather than sending a second one.
@@ -134,7 +129,7 @@ Once the swarm is live, all cross-session messaging goes through the `swarm_send
 
 Useful conventions (all are `swarm_send` calls):
 
-- **Hand-off, worker to worker**: `to=ses_<peer-worker>, kind=status.update, message="API deployed at /v2/foo"` — sent only when the peer's next action depends on it.
+- **Hand-off, worker to worker**: `to=gse_<peer-worker>, kind=status.update, message="API deployed at /v2/foo"` — sent only when the peer's next action depends on it.
 - **Deliverable, worker to human**: report your own slice yourself, once, when it's done. No session forwards for another.
 - **Blocked on a human decision**: ask the human directly.
 - **Wondering how a peer is doing**: don't send anything. Read its beads, branch, PR, or session transcript.
@@ -149,11 +144,7 @@ Everything else — acks, "starting now", progress percentages, status round-ups
 When the work is done:
 
 ```bash
-# From any shell on the same machine (via front door, no creds needed)
-curl -sf -X DELETE http://127.0.0.1:4700/session/ses_<worker-id>
-# ... etc (or against raw port :4096 with -u "opencode:$(cat /run/secrets/opencode_server_password)")
-
-# Or from chat
+# From Slack chat
 /kill <session-id>
 ```
 
@@ -171,6 +162,6 @@ Old swarm messages stay in the daemon's `swarm_messages` table. They aren't auto
 
 ## See Also
 
-- [`opencode-launch`](../opencode-launch/SKILL.md) — spawn headless sessions.
+- [`opencode-launch`](../opencode-launch/SKILL.md) — spawn headless sessions (`honk launch`).
 - [`swarm-messaging`](../swarm-messaging/SKILL.md) — message economy, coordinators, sender + receiver protocol; the `swarm_send`/`swarm_read`/`swarm_list` tools; envelope format; kinds; replay.
 - pigeon repo `swarm-architecture` / `swarm-operations` skills — daemon internals if you need to debug delivery.

@@ -1,6 +1,6 @@
 ---
 name: tagging-sessions
-description: Policy and commands for session-tags, which attributes opencode and goose session LLM spend to program-of-work tags. Use when checking or setting which spend tag an opencode session is attributed to, when a session-tags report shows untagged (auto:) sessions or tags that look like branch names, when asked which programs of work spend is going to, or before adding, renaming, or bulk-retagging session-tags tags.
+description: Policy and commands for session-tags, which attributes goose session LLM spend to program-of-work tags. Use when checking or setting which spend tag a session is attributed to, when a session-tags report shows untagged (auto:) sessions or tags that look like branch names, when asked which programs of work spend is going to, or before adding, renaming, or bulk-retagging session-tags tags.
 ---
 
 # Tagging Sessions
@@ -18,9 +18,8 @@ policy still applies; there is just no org tag list to pick from.
 ## Commands
 
 ```bash
-session-tags which                  # this session's effective tag ($OPENCODE_SESSION_ID)
-session-tags set <tag>              # tag this session
-session-tags set <tag> goose:$AGENT_SESSION_ID  # tag this goose session (OPENCODE_SESSION_ID is unset there)
+session-tags which                  # this session's effective tag
+session-tags set <tag> goose:$AGENT_SESSION_ID  # tag this goose session
 session-tags set <tag> <session>    # tag another root session
 session-tags set <tag> --goose-dir <dir> # tag goose sessions by working directory
 session-tags ls --counts            # every tag in use, with session counts
@@ -41,7 +40,7 @@ A program's tag is also the key to its stall-watch **coordinator**. session-tags
 will not find that coordinator, because coordinator sessions are not tagged
 with their program's tag. Use `finding-program-coordinators` instead.
 
-Launching sessions? `opencode-launch --tag` writes the same tag and follows the
+Launching sessions? `honk launch --tag` writes the same tag and follows the
 same rules below. Without `--tag`, a launch copies the launcher's tag onto the
 child (so does Slack `/launch` typed in a coordinator's or session's channel) — only an explicit session tag, never an `auto:` fallback. Check
 your own tag before spinning up unrelated work, and pass `--tag auto` to opt out.

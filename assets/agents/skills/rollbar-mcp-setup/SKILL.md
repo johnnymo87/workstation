@@ -1,6 +1,6 @@
 ---
 name: rollbar-mcp-setup
-description: Use when setting up or rotating Rollbar MCP auth for OpenCode on macOS Keychain or cloudbox sops, when triaging a Rollbar error paged via PagerDuty, or when debugging missing Rollbar tools.
+description: Use when setting up or rotating Rollbar MCP auth on macOS Keychain or cloudbox sops, when triaging a Rollbar error paged via PagerDuty, or when debugging missing Rollbar tools.
 ---
 
 # Rollbar MCP Setup
@@ -17,10 +17,10 @@ disabled by default.
 
 ## Architecture
 
-- `users/dev/opencode-config.nix` injects `.mcp.rollbar` into `~/.config/opencode/opencode.json` after `mergeOpencode`.
+- `users/dev/mcp-catalog.nix` injects `.mcp.rollbar` into `~/.config/honk/mcp-catalog.json`.
 - The MCP command points at a Nix `writeShellApplication` wrapper with `pkgs.nodejs` in `runtimeInputs`; the wrapper runs `npx -y '@rollbar/mcp-server@0.5.0'`.
-- The MCP is `enabled: false` by default to avoid normal-session startup cost and accidental Rollbar calls. `update-item` (resolve/assign) is a write tool and works only when the stored token has `write` scope.
-- If the token is missing, activation deletes `.mcp.rollbar` so stale credentials do not linger.
+- The MCP is off by default to avoid normal-session startup cost and accidental Rollbar calls. `update-item` (resolve/assign) is a write tool and works only when the stored token has `write` scope.
+- If the token is missing, activation omits `.mcp.rollbar` so stale credentials do not linger.
 - First run downloads the npm package into `~/.npm`; subsequent runs are cached. The wrapper needs outbound network on first use.
 
 ## Get A Token
@@ -70,7 +70,7 @@ home-switch
 Verify without printing the token:
 
 ```bash
-jq '{type:.mcp.rollbar.type, command:.mcp.rollbar.command, enabled:.mcp.rollbar.enabled, hasToken:(.mcp.rollbar.environment.ROLLBAR_ACCESS_TOKEN | type == "string" and length > 0)}' ~/.config/opencode/opencode.json
+jq '{type:.mcp.rollbar.type, command:.mcp.rollbar.command, hasToken:(.mcp.rollbar.environment.ROLLBAR_ACCESS_TOKEN | type == "string" and length > 0)}' ~/.config/honk/mcp-catalog.json
 ```
 
 ## Cloudbox Setup
@@ -95,19 +95,19 @@ Verify without printing the token:
 
 ```bash
 test -s /run/secrets/rollbar_access_token
-jq '{type:.mcp.rollbar.type, command:.mcp.rollbar.command, enabled:.mcp.rollbar.enabled, hasToken:(.mcp.rollbar.environment.ROLLBAR_ACCESS_TOKEN | type == "string" and length > 0)}' ~/.config/opencode/opencode.json
+jq '{type:.mcp.rollbar.type, command:.mcp.rollbar.command, hasToken:(.mcp.rollbar.environment.ROLLBAR_ACCESS_TOKEN | type == "string" and length > 0)}' ~/.config/honk/mcp-catalog.json
 ```
 
 ## Using Rollbar
 
-Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose; `opencode-launch --mcp rollbar` or `oc-mcp-enable` in opencode). Pair with `pagerduty` for the paged-about-Rollbar triage flow.
+Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose: `swarm__mcp_enable {names: ["rollbar!"]}`). Pair with `pagerduty` for the paged-about-Rollbar triage flow.
 
-> **Gemini incompatibility:** Like PagerDuty, Rollbar MCP tools expose optional/union parameters that Vertex Gemini function-calling rejects (`schema didn't specify the schema type field`). Enable only on a Claude-backed session (default on work hosts; don't pass a Gemini `--model`), and do not flip `.mcp.rollbar.enabled = true` globally in `~/.config/opencode/opencode.json`.
+> **Gemini incompatibility:** Like PagerDuty, Rollbar MCP tools expose optional/union parameters that Vertex Gemini function-calling rejects (`schema didn't specify the schema type field`). Enable only on a Claude-backed session (default on work hosts; don't pass a Gemini `--model`).
 
 ## Tools
 
-The server exposes (verified against `@rollbar/mcp-server` v0.5.0; opencode
-prefixes each name with the server, e.g. `rollbar_get-item-details`):
+The server exposes (verified against `@rollbar/mcp-server` v0.5.0; goose
+prefixes each name with the server, e.g. `rollbar__get-item-details`):
 
 | Tool | Purpose |
 |------|---------|
@@ -127,9 +127,7 @@ workstation wrapper currently wires the single-token env var only.
 ## Paged-About-Rollbar Triage Flow
 
 This MCP is the Rollbar half of the on-call flow; PagerDuty is the other half
-(see `pagerduty-mcp-setup`). Launch a Claude session with both connected (see
-"Recommended: per-session on a Claude model" above — `opencode-launch --mcp
-rollbar --mcp pagerduty --model <claude>`), then:
+(see `pagerduty-mcp-setup`). Launch a Claude session with both connected (e.g. `honk launch --model claude-opus-5-5 ...` then enable via `swarm__mcp_enable`), then:
 
 1. **PagerDuty:** `get_incident` / `list_alerts_from_incident` for the paging
    incident.
@@ -158,8 +156,7 @@ or per your Rollbar access policy.
 1. Create or regenerate a Rollbar project access token with `read`+`write` scopes.
 2. Store it using the macOS or cloudbox setup command above.
 3. Apply the platform config.
-4. Restart OpenCode.
-5. Disable/expire the old token in Rollbar after the new one is verified.
+4. Disable/expire the old token in Rollbar after the new one is verified.
 
 ## Troubleshooting
 
@@ -169,7 +166,7 @@ or per your Rollbar access policy.
 | MCP status is failed | Run the generated command from `.mcp.rollbar.command` manually; check `npx`/network errors and that node can reach the npm registry. |
 | Rollbar returns unauthorized | Token revoked, copied incorrectly, lacks `read` scope, or belongs to a different project. Rotate it. |
 | `update-item` fails with permission error | Stored token lacks `write` scope. The workstation token should be read+write; re-mint with both scopes and re-store. |
-| `sudo must be owned by uid 0` | In OpenCode bash on cloudbox, use `/run/wrappers/bin/sudo` for the sops command. |
+| `sudo must be owned by uid 0` | In tool bash on cloudbox, use `/run/wrappers/bin/sudo` for the sops command. |
 | Wrong project's items | Token is project-scoped. Use the token for the project the error lives in, or wire multi-project config. |
 
 ## References
@@ -179,5 +176,5 @@ or per your Rollbar access policy.
 - Rollbar MCP setup docs: https://docs.rollbar.com/docs/mcp-server-setup
 - Access tokens (scopes, where to find them): https://docs.rollbar.com/docs/access-tokens
 - REST API getting started: https://docs.rollbar.com/reference/getting-started-1
-- OpenCode activation: `users/dev/opencode-config.nix` (`injectRollbarMcpSecrets`, `injectRollbarMcpSecretsSops`)
+- MCP catalog activation: `users/dev/mcp-catalog.nix`
 - PagerDuty half of the flow: `pagerduty-mcp-setup`

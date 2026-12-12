@@ -64,27 +64,23 @@ hook, so this check is what covers them.
 
 ## 3. Adversarial review of the diff
 
-Dispatch `adversarial-reviewer-opus` on the diff before `gh pr create`, by
+Dispatch `adversarial-reviewer` on the diff before `gh pr create`, by
 default and unasked. "The change looks straightforward" is not a reason to
 skip: that judgement is what the review checks.
 
-**Which reviewer.** The `-opus` twin, on every host. `-astra` (gpt-6-astra,
+**Which reviewer.** The default `adversarial-reviewer` (Opus) role, on every host. `-astra` (gpt-6-astra,
 devbox and cloudbox) and `-fable` (claude-fable-5-2) are opt-in: only when the
 user asked for that model.
 
 **If it is unavailable, stop and report** that the diff is unreviewed, and let
-the user decide. No silent fallback — including when `delegate` or `Task` is
+the user decide. No silent fallback — including when `delegate` is
 missing from your session's tools: never start another session to stand in for
-an in-session reviewer (e.g. via `opencode run`, `opencode-launch`,
-`honk launch`, `goose run`, or `swarm_launch`). If the user asked for astra and
+an in-session reviewer (e.g. via `honk launch`, `goose run`, or `swarm_launch`). If the user asked for astra and
 it fails, falling back to opus is fine; say so in one clause (unless they asked
 for both twins: then report it, since two opus reviews are not a second
 opinion).
 
-**An empty result is never a review.** The `subagent-failure` plugin refuses an
-`-astra` dispatch when `astra-probe` says DOWN and rewrites a child that died on
-an API error into a `state="error"` `<task_error>` naming the twin to use.
-Truncated text in it is not a review. A bare empty result means no usable
+**An empty result is never a review.** Truncated text or a bare empty result means no usable
 review was obtained, cause unknown: the step has not happened.
 
 When astra was asked for, run `astra-probe` first (0 UP, 1 DOWN with cause and
@@ -101,7 +97,7 @@ git diff --numstat origin/<trunk>...HEAD
 Skip only if every changed path is `*.md`, `*.lock`, `flake.lock`,
 `package-lock.json` or a snapshot/fixture, **or** the diff totals under ~30
 changed lines. **Never skip on those grounds when the diff touches
-`assets/opencode/**` or any `AGENTS.md`**: prose that changes how agents behave
+`assets/agents/**` or any `AGENTS.md`**: prose that changes how agents behave
 is a behavior change with a `.md` extension. Two non-reasons: "big but
 mechanical", and "it was reviewed at plan time" (the diff review checks the
 drift between the approved design and the code; dispatch anyway and ask for a

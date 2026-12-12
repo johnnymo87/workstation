@@ -77,7 +77,7 @@ everyone else on the host.
 
 ## `gcloud config` Is Shared Host State, Not Per-Session
 
-`gcloud config` is a single file on the machine. Every opencode session on the
+`gcloud config` is a single file on the machine. Every session on the
 host reads and writes the *same* active account. There is no per-session or
 per-process isolation.
 

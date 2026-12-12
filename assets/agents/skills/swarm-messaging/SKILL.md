@@ -1,11 +1,11 @@
 ---
 name: swarm-messaging
-description: Covers the swarm_send/swarm_read/swarm_list protocol between opencode sessions and the message-economy rules for when a message is worth sending. Use when sending messages to other opencode sessions (on this machine or, where the relay is on, another one), when looking for a session on another machine, when starting a fresh session on another machine (swarm_launch), when you receive a swarm_message envelope as the text of a user-message turn, or when deciding whether a message is worth sending at all. Also covers stall-watch's program coordinators, taking the human's words passed on by one, and why a swarm should not route through a session of its own. For scheduling a message to the future, see the scheduling-wakes skill.
+description: Covers the swarm_send/swarm_read/swarm_list protocol between goose sessions and the message-economy rules for when a message is worth sending. Use when sending messages to other goose sessions (on this machine or, where the relay is on, another one), when looking for a session on another machine, when starting a fresh session on another machine (swarm_launch), when you receive a swarm_message envelope as the text of a user-message turn, or when deciding whether a message is worth sending at all. Also covers stall-watch's program coordinators, taking the human's words passed on by one, and why a swarm should not route through a session of its own. For scheduling a message to the future, see the scheduling-wakes skill.
 ---
 
 # Swarm Messaging
 
-Pigeon hosts a durable, replayable message channel between opencode sessions on the same machine, and can relay it to sessions on other machines where that is switched on (see "Sessions on other machines"). The opencode-pigeon plugin exposes three always-on tools:
+Pigeon hosts a durable, replayable message channel between goose sessions on the same machine, and can relay it to sessions on other machines where that is switched on (see "Sessions on other machines"). Goose sessions with swarm tools enabled have access to:
 
 - **`swarm_send`** — send a message to another session.
 - **`swarm_read`** — read your own inbox (replay messages you may have missed); returns the newest 10 by default, with `before`/`since` cursor pagination.
@@ -267,7 +267,7 @@ Call the **`swarm_send`** tool:
 
 | Arg | Required | Meaning |
 |-----|----------|---------|
-| `to` | yes | Recipient session id: `ses_` for an opencode session, `gse_` for a goose session reached through its pigeon mailbox (for example, a program coordinator). |
+| `to` | yes | Recipient session id (`gse_` for a goose session reached through its pigeon mailbox, for example a program coordinator). |
 | `message` | yes | **Raw** payload text. Pigeon wraps it in the `<swarm_message>` envelope for you — do **not** write envelope tags yourself. |
 | `kind` | no | Message kind (default `chat`). |
 | `priority` | no | `urgent` \| `normal` (default) \| `low`. |
@@ -275,7 +275,7 @@ Call the **`swarm_send`** tool:
 
 Your own session is filled in as `from` automatically (from the calling session id), so you can't spoof or typo it. `swarm_send` returns `Queued msg_<id> -> <to>` once the daemon accepts the message (HTTP 202).
 
-Don't know the recipient's id? Call **`swarm_list`** to see local sessions (id, last-updated, directory, title), most-recently-updated first, and only recent ones. In opencode it then lists this machine's goose sessions that accept swarm messages, with each program coordinator marked `coordinator of <tag>`. For a program's coordinator, use `finding-program-coordinators`, which also checks the program is live. For sessions on other machines, call `swarm_list` with `remote: true` (next section).
+Don't know the recipient's id? Call **`swarm_list`** to see local sessions (id, last-updated, directory, title), most-recently-updated first, and only recent ones, with each program coordinator marked `coordinator of <tag>`. For a program's coordinator, use `finding-program-coordinators`, which also checks the program is live. For sessions on other machines, call `swarm_list` with `remote: true` (next section).
 
 ### Message kinds
 
@@ -301,7 +301,7 @@ machines can relay only when **both** halves are switched on: sending on your
 machine, and accepting from your machine on the target's. Each half is off unless
 configured. Check before you send; do not assume it works.
 
-- **Find and check: `swarm_list` with `remote: true`.** It lists opencode
+- **Find and check: `swarm_list` with `remote: true`.** It lists
   sessions held by other machines in the last 7 days (id, seen, machine,
   directory name). Then, per machine, it shows what a send from here would get now:
 
@@ -393,21 +393,15 @@ work has to happen on that machine (a deploy, a rebuild check, something only
 it can reach) instead of asking the human to paste commands, or borrowing an
 existing session there that was doing something else.
 
-Both goose and opencode sessions have `swarm_launch` (in goose from honk's
-swarm extension, along with `swarm_schedule` and `swarm_scheduled`). Since
-`pigeon#272` (`workstation-i0hi.9`), the launched session is **goose** on every
-host, regardless of which harness called `swarm_launch`, and it reports back to
-the launching `gse_` or `ses_` id. **Write the prompt in goose terms**
-(`delegate` with `source:`, `shell`, `load_skill` — never opencode's `Task`
-tool or `-opus` subagent handles).
+In goose, `swarm_launch` is provided by honk's swarm extension (along with `swarm_schedule` and `swarm_scheduled`). The launched session is **goose** on every
+host, and it reports back to the launching `gse_` id. **Write the prompt in goose terms**
+(`delegate` with `source:`, `shell`, `load_skill`).
 
 - **Never start another session to stand in for an in-session reviewer or
   oracle.** Reviewers and oracles run **in-session** (`delegate` with
-  `source: "adversarial-reviewer"` or `"oracle"` in goose; the `Task` tool in
-  opencode). If the reviewer tool is unavailable in your session, stop and
+  `source: "adversarial-reviewer"` or `"oracle"`). If the reviewer tool is unavailable in your session, stop and
   report — never work around it by starting another session (whether via
-  `swarm_launch`, `opencode run`, `opencode-launch`, `honk launch`, or
-  `goose run`).
+  `swarm_launch`, `honk launch`, or `goose run`).
 - **It is off unless both machines opt in.** Yours needs
   `PIGEON_REMOTE_LAUNCH_SEND=1` (otherwise the tool errors with
   `launch_send_disabled`), and the target must list your machine in
@@ -510,13 +504,9 @@ To see more, paginate with cursors — each value is a `msg_id`:
 
 Messages always come back in chronological (oldest-first) order regardless of paging direction. When more exist beyond the page you got, `swarm_read`'s output ends with a hint telling you exactly which cursor to pass next.
 
-Prefer **pulling** over asking. `swarm_read` shows your *own* inbox, so a session wondering how a peer is doing reads that peer's session directly rather than pinging it — instead of status-chasing (same machine only; a peer on another machine can't be read this way, so share state through a bead or pushed branch instead):
+Prefer **pulling** over asking. `swarm_read` shows your *own* inbox, so a session wondering how a peer is doing reads that peer's beads, PR, or branch directly rather than pinging it — instead of status-chasing.
 
-```bash
-curl -sf "http://127.0.0.1:4700/session/$SID/message?limit=3" | jq '.[].info.role'
-```
-
-(Tool names are `swarm_read`/`swarm_send`/`swarm_list` — Anthropic's tool-name regex `^[a-zA-Z0-9_-]{1,128}$` doesn't allow periods, so the underscore form is required.)
+(Tool names are `swarm_read`/`swarm_send`/`swarm_list`.)
 
 ## Verifying delivery
 
@@ -563,6 +553,6 @@ On terminal failure the daemon sends a `delivery.failed` message **back to you**
 - **Don't** split one report into several sends to keep each one short. Count is the cost, not length.
 - **Don't** paraphrase a swarm message to a human who can already see it — point at it in one sentence.
 - **Don't** route your own swarm's traffic through one session. Report your own work to the human yourself, once, when it is done. Handing a finding to another program's coordinator is a different thing; see `finding-program-coordinators`.
-- **Don't** POST to `opencode serve`'s `/session/<id>/prompt_async` directly for cross-session messaging. That route races (concurrent calls from different `x-opencode-directory` headers bypass the per-session busy guard, producing 400 "does not support assistant message prefill" from Anthropic). Always use `swarm_send`.
+- **Don't** bypass `swarm_send` for cross-session messaging. Always use `swarm_send`.
 - **Don't** write the `<swarm_message>` envelope into your `message` — pigeon adds it. Pre-wrapping is rejected (the close tag is forbidden in payloads) and double-wraps confuse receivers. Send only the raw payload.
 - **Don't** paste a received envelope back verbatim as your reply — send only the new payload.

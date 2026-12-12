@@ -36,10 +36,10 @@ concluded that no coordinator existed, which was wrong. Here is what it tried:
 
 | It tried | Why that could not find the coordinator |
 |---|---|
-| `swarm_list` | Lists **opencode** sessions only (and only recent ones). Coordinators are goose sessions, so none of them appear. |
+| `swarm_list` | Lists sessions only (and only recent ones). Coordinators live in goose's `sessions.db`, and did not appear in initial listings. |
 | The program epic's bead notes ("there is no coordinator") | The notes described one swarm's own topology. Nobody updates a program's beads when stall-watch binds or rebinds its coordinator, so the notes are not a registry. |
-| grep of `opencode.db` titles | The wrong database. Coordinators live in goose's `sessions.db`, and their titles are not the tag. |
-| `swarm_send` to the `ses_` that launched the program's swarm | A launcher is not a coordinator. Its worktree was gone, and pigeon returned `delivery.failed`. |
+| grep of session DB titles | The wrong approach. Coordinators live in goose's `sessions.db`, and their titles are not the tag. |
+| `swarm_send` to the session that launched the program's swarm | A launcher is not a coordinator. Its worktree was gone, and pigeon returned `delivery.failed`. |
 | (not tried) `session-tags` | Would not have helped. Coordinator sessions are **not** tagged with their program's tag. They report as `stall-watcher-runs` or `auto:goose/stallwatch-<tag>-<ms>`. |
 
 The tag was enough. It is the key to the registry, and the session never
@@ -56,12 +56,11 @@ finding to the stall-watcher coordinator on cloudbox, and could not.
 this host cannot reach it" (exit 2), and goose's `swarm_list remote: true` did
 not show coordinators. Pigeon had made coordinators reachable and listed across
 machines on 2026-11-06, but neither tool had learned to use that. Both do now:
-`coordinator` asks pigeon for other machines' coordinators, and both
-harnesses' `swarm_list remote: true` lists them.
+`coordinator` asks pigeon for other machines' coordinators, and `swarm_list remote: true` lists them.
 
-(The table above describes 2026-10-24. Since 2026-11-06 opencode's `swarm_list`
-does show this machine's goose sessions with coordinators marked; the registry
-is still the authority, because only it checks that the program is live.)
+(The table above describes 2026-10-24. Swarm listings now show coordinators
+marked; the registry is still the authority, because only it checks that the
+program is live.)
 
 ## The lookup
 
@@ -120,7 +119,7 @@ the `to=` line and exits 3.
 Without the command (a host with no eng-agent-platform checkout), the same
 listing is one call: **`swarm_list` with `remote: true`** prints "Program
 coordinators (stall-watch) on machines other than <host>", one
-`gse_…  <machine>  coordinator of <tag>` row each, in opencode and in goose.
+`gse_…  <machine>  coordinator of <tag>` row each.
 It does none of the liveness checks above.
 
 **Which tag?** Use the tag of the program that owns the problem, not your own.
@@ -134,7 +133,7 @@ the tag.
 
 - **Your message wakes the coordinator.** Since 2026-10-31, pigeon pushes swarm
   mail into a coordinator's goose session as its own turn the moment you send
-  it, the same way it pushes into an opencode session. That holds whether the
+  it. That holds whether the
   program's heartbeat is on or off. If the coordinator is mid-turn, the message
   queues behind that turn. Its answer is also posted in the human's chat
   channel for that program, so the human sees the exchange without you reporting

@@ -42,16 +42,16 @@ PR progress:
    (compare with `origin/<trunk>`, never local trunk), and no invented author
    email on them.
 3. **Adversarial review of the diff, unasked:** dispatch
-   `adversarial-reviewer-opus` (in goose: `delegate` with
+   `adversarial-reviewer` (`delegate` with
    `source: "adversarial-reviewer"`) with the intent, the range
    `origin/<trunk>...HEAD`, and what is out of scope. Apply what holds up. If
-   the reviewer is unavailable (including when `delegate` or `Task` is missing
+   the reviewer is unavailable (including when `delegate` is missing
    from your session) or returns nothing, stop and report the diff as
    unreviewed — never start another session to stand in for an in-session
-   reviewer (e.g. via `opencode run`, `opencode-launch`, `honk launch`,
+   reviewer (e.g. via `honk launch`,
    `goose run`, or `swarm_launch`). Skip only for a diff that is all
    docs/locks/fixtures or under ~30 lines, and never when it touches
-   `assets/opencode/**` or an `AGENTS.md`. Do not narrate the review to the
+   `assets/agents/**` or an `AGENTS.md`. Do not narrate the review to the
    user.
 
 Details, including the skip rule and the opt-in twins:

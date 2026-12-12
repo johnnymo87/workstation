@@ -7,7 +7,7 @@ description: Use when reading or writing Jira tickets, fetching Confluence pages
 
 Two complementary tools. **Read this whole file before choosing one** — picking the wrong tool is the most common mistake.
 
-- **Atlassian MCP** (`atlassian` MCP server): mutations, JQL/CQL search, arbitrary fields, and Confluence create/edit. This is the default for everything except rich reads. Tool names in this skill are the server's own; opencode exposes them as `atlassian_<tool>` (e.g. `atlassian_createJiraIssue`). The server is Atlassian MCP **v2**: only ~25 tools are in your tool list, and everything else is reached through `discover` (see "Tools not in your list" below).
+- **Atlassian MCP** (`atlassian` MCP server): mutations, JQL/CQL search, arbitrary fields, and Confluence create/edit. This is the default for everything except rich reads. Tool names in this skill are the server's own; goose exposes them as `atlassian__<tool>` (e.g. `atlassian__createJiraIssue`). The server is Atlassian MCP **v2**: only ~25 tools are in your tool list, and everything else is reached through `discover` (see "Tools not in your list" below).
 - **nvim** (`:FetchJiraTicket` / `:FetchConfluencePage`): the best *read* path — it renders a ticket or page (plus threaded comments and image attachments) to Markdown on disk.
 
 ## Decision Matrix
@@ -36,10 +36,7 @@ Two complementary tools. **Read this whole file before choosing one** — pickin
 
 ## If the Atlassian MCP is unavailable: STOP and report
 
-If you cannot get the `atlassian` MCP tools — `oc-mcp-enable` (or `opencode-launch --mcp
-atlassian`) fails, the connect reports any status other than `connected`, or the tools never
-appear in your tool list — **stop and tell the human**. Quote the error verbatim and say
-which write you were about to make.
+If you cannot get the `atlassian` MCP tools — `swarm__mcp_enable` fails, the server reports any status other than connected, or the tools never appear in your tool list — **stop and tell the human**. Quote the error verbatim and say which write you were about to make.
 
 **Do not fall back to the Jira or Confluence REST API.** Your bash environment holds
 `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` because the nvim read path and

@@ -1,6 +1,6 @@
 ---
 name: figma-mcp-setup
-description: Use when an agent needs to read a Figma design (frames, layout, copy, components, rendered screenshots) from OpenCode, when setting up or rotating the Figma MCP token on macOS Keychain or cloudbox sops, when Figma tools are missing or failing, or when someone proposes Figma's official remote/desktop MCP server instead.
+description: Use when an agent needs to read a Figma design (frames, layout, copy, components, rendered screenshots) from goose, when setting up or rotating the Figma MCP token on macOS Keychain or cloudbox sops, when Figma tools are missing or failing, or when someone proposes Figma's official remote/desktop MCP server instead.
 ---
 
 # Figma MCP Setup
@@ -21,25 +21,25 @@ devbox gets no entry (personal host).
 ## Why not Figma's own MCP server
 
 The internal MCP guide points at Figma's official server. Neither form of it
-works from OpenCode on cloudbox:
+works from our hosts:
 
 | Option | Blocker |
 |--------|---------|
-| Remote, `https://mcp.figma.com/mcp` | OAuth only, and only for clients in Figma's [MCP Catalog](https://www.figma.com/mcp-catalog/) (Claude Code, Cursor, VS Code, ...). OpenCode's dynamic client registration gets **403** from `https://api.figma.com/v1/oauth/mcp/register`, and a PAT as a bearer gets **401**. Measured 2026-10-12. |
+| Remote, `https://mcp.figma.com/mcp` | OAuth only, and only for clients in Figma's [MCP Catalog](https://www.figma.com/mcp-catalog/) (Claude Code, Cursor, VS Code, ...). Dynamic client registration gets **403** from `https://api.figma.com/v1/oauth/mcp/register`, and a PAT as a bearer gets **401**. Measured 2026-10-12. |
 | Desktop, `http://127.0.0.1:3845/mcp` | Served by the Figma desktop app with Dev Mode on. There is no desktop app on a headless host. |
 
-Revisit if OpenCode joins the catalog: the remote server has more tools
+Revisit if official remote MCP becomes accessible: the remote server has more tools
 (`get_design_context`, `get_screenshot`, `get_variable_defs`, Code Connect),
 but also write tools, so a swap would need its own read-only story.
 
 ## Tools
 
-Both are reads. Nothing here can change a Figma file.
+Both are reads. Nothing here can change a Figma file. Goose exposes them prefixed with the server name: `figma__<tool>`.
 
 | Tool | What it does |
 |------|--------------|
-| `figma_get_figma_data(fileKey, nodeId?, depth?)` | Simplified node tree: layout, text content (the copy), styles, components. Pass `nodeId` to scope to one frame; a whole file can be huge. |
-| `figma_download_figma_images(fileKey, nodes, localPath, pngScale?)` | Renders nodes to PNG/SVG on local disk. `localPath` is **relative to** `/tmp/opencode/figma-images` and cannot escape it. Read the PNG afterwards to look at the frame. |
+| `figma__get_figma_data(fileKey, nodeId?, depth?)` | Simplified node tree: layout, text content (the copy), styles, components. Pass `nodeId` to scope to one frame; a whole file can be huge. |
+| `figma__download_figma_images(fileKey, nodes, localPath, pngScale?)` | Renders nodes to PNG/SVG on local disk. `localPath` is **relative to** `/tmp/opencode/figma-images` and cannot escape it. Read the PNG afterwards to look at the frame. |
 
 Get `fileKey` and `nodeId` from a Figma link ("Copy link to selection"):
 `https://www.figma.com/design/<fileKey>/<name>?node-id=12-345` means
@@ -58,7 +58,7 @@ On a View or Collab seat, a single exploratory session can spend the month.
 Plan the calls: get the node links from the designer, fetch each frame once
 with `nodeId` set and a small `depth`, and save what you learn (to the plan doc,
 say) instead of fetching again. Put every node you want rendered into one
-`figma_download_figma_images` call: that is one Tier 1 request per format (PNG, SVG)
+`figma__download_figma_images` call: that is one Tier 1 request per format (PNG, SVG)
 instead of one per node. Files in a Starter-plan team are capped at about 6
 reads a month whatever the seat.
 
@@ -67,10 +67,8 @@ else using the same person's PATs, draws on it.
 
 ## Using it
 
-The entry is `enabled: false`. Enable per-session via the `enabling-mcp-servers` skill
-(`swarm__mcp_enable` in goose; `oc-mcp-enable` or `opencode-launch --mcp` in opencode).
-In opencode, the grant is lost when the serve restarts (nightly reset included); re-enable
-if the tools disappear.
+The entry is off by default. Enable per-session via the `enabling-mcp-servers` skill
+(`swarm__mcp_enable` in goose: `swarm__mcp_enable {names: ["figma"]}`).
 
 ## Get a token
 
@@ -104,17 +102,11 @@ Commit `secrets/cloudbox.yaml` (it is encrypted), then apply:
 
 ```bash
 sudo nixos-rebuild switch --flake .#cloudbox          # materializes /run/secrets/figma_access_token
-nix run home-manager -- switch --flake .#cloudbox     # writes .mcp.figma into opencode.json
+nix run home-manager -- switch --flake .#cloudbox     # writes .mcp.figma into ~/.config/honk/mcp-catalog.json
 ```
 
 The sops key must exist before `hosts/cloudbox/configuration.nix` declares
 `figma_access_token`, or the nixos-rebuild fails. They land together.
-
-**Then restart the serves.** opencode reads its config, and expands the
-`{file:}` token reference, when a serve starts. Serves started before the
-switch don't have `mcp.figma`, and `oc-mcp-enable` reports it as "not
-configured". Run `reset-workspace` (see the workstation repo-local `resetting-workspace` skill) or
-wait for the 3 AM nightly reset.
 
 ## macOS setup
 
@@ -126,11 +118,11 @@ home-switch
 ## Verify
 
 ```bash
-jq '.mcp.figma | {command, enabled, key: .environment.FIGMA_API_KEY}' ~/.config/opencode/opencode.json
+jq '.mcp.figma | {command, key: .environment.FIGMA_API_KEY}' ~/.config/honk/mcp-catalog.json
 # key must be a {file:...} reference, never the token itself.
 ```
 
-Then grant it to a session and call `figma_get_figma_data` on a known node.
+Then grant it to a session and call `figma__get_figma_data` on a known node.
 
 ## Hardening (do not undo)
 
@@ -148,28 +140,23 @@ Then grant it to a session and call `figma_get_figma_data` on a known node.
 
 1. Mint a new token as above (same single scope).
 2. Store it with the cloudbox `sops set` command or the macOS `security` command.
-3. Cloudbox: commit `secrets/cloudbox.yaml`, then `nixos-rebuild switch`. No
-   home-manager switch is needed (opencode.json holds only a file reference),
-   but running serves expanded that reference at startup and still hold the
-   old token: restart them (`reset-workspace`, or the nightly reset). macOS:
-   `home-switch`, then restart OpenCode.
-4. Only then revoke the old token in Figma. Revoking first makes every figma
-   call 403 until the serves restart.
+3. Apply the platform config (cloudbox: commit `secrets/cloudbox.yaml`, then `nixos-rebuild switch`; macOS: `home-switch`).
+4. Revoke the old token in Figma after the new one is verified.
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---------|-------|
-| `MCP server 'figma' is not configured on this host` | Check `jq .mcp.figma ~/.config/opencode/opencode.json`. Null: the secret is missing or the switch hasn't been applied. Present: the serve started before the switch; restart it. |
-| `403` / `Forbidden` from a tool | Token expired (90-day cap), lacks `file_content:read`, or the owner cannot open that file. Right after a rotation: the serve still holds the old token; restart it. |
+| `MCP server 'figma' is not configured on this host` | Check `jq .mcp.figma ~/.config/honk/mcp-catalog.json`. Null: the secret is missing or the switch hasn't been applied. |
+| `403` / `Forbidden` from a tool | Token expired (90-day cap), lacks `file_content:read`, or the owner cannot open that file. |
 | `429` rate limit | Seat quota. `X-Figma-Rate-Limit-Type: low` means a View/Collab seat (about 20 Tier 1 calls a month); wait for the reset, or use a token from a Dev/Full-seat owner. |
 | `resolves outside the allowed image directory` | `localPath` must be relative, e.g. `my-frame`, not `/tmp/...`. |
-| Gemini-tier subagent returns empty while figma is granted | Test the server against Gemini (workstation repo-local `opencode-agents` skill, "Testing a new MCP server against Gemini"); if it fails, add `figma*: false` to the Gemini-tier agents. |
+| Gemini-tier subagent returns empty while figma is granted | Test the server against Gemini; if it fails, do not enable it on Gemini sessions. |
 
 ## References
 
 - Server: https://github.com/GLips/Figma-Context-MCP (MIT)
 - Package: `pkgs/figma-mcp-server/default.nix` (bump instructions inside)
-- Activation: `users/dev/opencode-config.nix` (`figmaMcpCommand`, `injectFigmaMcpSecrets`, `injectFigmaMcpSecretsSops`)
+- Activation: `users/dev/mcp-catalog.nix` (`figmaMcpCommand`)
 - PAT scopes: https://developers.figma.com/docs/rest-api/scopes/
-- Figma official MCP (for when OpenCode is admitted): https://developers.figma.com/docs/figma-mcp-server/
+- Figma official MCP: https://developers.figma.com/docs/figma-mcp-server/

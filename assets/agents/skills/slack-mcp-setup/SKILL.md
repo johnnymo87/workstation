@@ -15,40 +15,23 @@ No browser cookie scraping -- tokens don't expire unless revoked.
 
 ## Architecture
 
-- **Slack MCP** is injected into opencode.json with the xoxp token from Keychain (macOS) or sops (cloudbox)
-- Two server variants are injected:
+- **Slack MCP** is injected into `~/.config/honk/mcp-catalog.json` with the xoxp token from Keychain (macOS) or sops (cloudbox)
+- Two server variants are available:
   - **`slack`** — read **+ write** (can post messages and upload files)
-  - **`slack-ro`** — read-**only** (cannot post or upload). Used by lgtm's read-only gather session (`opencode-launch --mcp slack-ro`).
+  - **`slack-ro`** — read-**only** (cannot post or upload).
 - Both run a **pinned, nix-built** server (`localPkgs.slack-mcp-server`), **not** `npx -y slack-mcp-server@latest`. See "Why a pinned build" below.
-- **Both are disabled by default** (`"enabled": false`) to keep slack tools out of normal sessions
-- To use Slack: grant it to a session (`oc-mcp-enable <session-id> slack-ro`; `slack` only when the session must post), or launch with `--mcp slack-ro` / `--mcp slack`. See "Using Slack" below.
+- **Both are disabled by default** to keep slack tools out of normal sessions
+- To use Slack: grant it per-session via `swarm__mcp_enable` (`slack-ro` for reading; `slack!` only when the session must post). See the `enabling-mcp-servers` skill.
 
 **Why disabled by default?**
 - Prevents accidental Slack API calls from main agents
 - Reduces MCP server startup overhead when not needed
 - Slack tools only available when explicitly enabled
 
-> **What the tool env vars actually do (common gotcha):** the korotovsky server
-> registers **all read tools by default**; each side-effecting tool is opt-in via
-> its **own** env var. So if a
-> session is missing the Slack *read* tools, that is **not** a server or
-> token-scope problem — it is an **opencode gating/connection** issue:
-> 1. the global `tools: {"slack_*": false, "slack-ro_*": false}` gate disables the
->    tools for every agent unless a session is granted them, and
-> 2. `enabled: false` means the server is never auto-connected — a session only
->    gets Slack if something runs `POST /mcp/<server>/connect` (which is what
->    `opencode-launch --mcp <server>` does).
->
-> Note also that `--mcp` folds the tools into a **single prompt** (per-turn
-> scope), and the in-memory connect is **lost on an opencode-serve restart**
-> (no auto-reconnect while `enabled: false`). For Slack use across turns, grant
-> the server with `oc-mcp-enable`: its permission persists on the session, though
-> the connection does not, so re-run it after a serve restart.
-
 ### Which gate registers which tool
 
-Tool names below are the server's own. opencode exposes them prefixed with the
-server name: `slack_<tool>` or `slack-ro_<tool>` (e.g. `slack_file_upload`).
+Tool names below are the server's own. Goose exposes them prefixed with the
+server name: `slack__<tool>` or `slack-ro__<tool>` (e.g. `slack__file_upload`).
 
 | Env var | Tool it registers | `slack` | `slack-ro` |
 |---|---|---|---|
@@ -71,7 +54,7 @@ Both variants set `SLACK_MCP_LOG_LEVEL=warn`, and that is a security setting,
 not a preference. The server's logger middleware logs **every tool call's params
 at INFO** — which for `file_upload` is the file content and for
 `conversations_add_message` is the message text. The MCP process's stderr is
-inherited by `opencode-serve`, so at the default level everything you upload is
+inherited by the host service (honkd / goose-serve), so at the default level everything you upload is
 also durably in the journal. (With `file_path` the logged param is only the
 path; with `content` / `content_base64` it is the payload, so a secret uploaded
 that way lands in stderr as well as in Slack.) At `warn`, failures still log
@@ -171,8 +154,7 @@ absolute path (`agent-model-signature`), `conversations_add_message` and
 standalone model signature (`--Claude`, `— Claude`, `--Gemini`, etc.), only the
 model name is swapped to match the session's live model in `sessions.db`
 (tracking mid-session Opus ↔ Gemini switches). Unsigned messages and errors pass
-through unchanged. OpenCode shares one MCP process per serve, so OpenCode
-sessions run the same rewrite in `assets/opencode/plugins/slack-signature.ts`.
+through unchanged.
 
 **Upgrading:** bump `rev`/`hash` in `pkgs/slack-mcp-server/default.nix` and
 re-download the PR patch. `git apply --check` passing tells you **nothing about
@@ -241,14 +223,14 @@ Commit and push the updated secrets file, then on cloudbox:
 ```bash
 cd ~/projects/workstation && git pull
 sudo nixos-rebuild switch --flake .#cloudbox          # Deploys sops secrets
-nix run home-manager -- switch --flake .#cloudbox     # Injects into opencode.json
+nix run home-manager -- switch --flake .#cloudbox     # Injects into ~/.config/honk/mcp-catalog.json
 ```
 
 ## Verify (both platforms)
 
 ```bash
-jq '{slack: .mcp.slack, "slack-ro": .mcp."slack-ro"}' ~/.config/opencode/opencode.json
-# Both should show type, command, enabled: false, and environment with SLACK_MCP_XOXP_TOKEN.
+jq '{slack: .mcp.slack, "slack-ro": .mcp."slack-ro"}' ~/.config/honk/mcp-catalog.json
+# Both should show type, command, and environment with SLACK_MCP_XOXP_TOKEN.
 # slack also has SLACK_MCP_ADD_MESSAGE_TOOL: "true"; slack-ro must NOT (read-only).
 ```
 
@@ -264,7 +246,6 @@ If you do need to refresh:
 2. Copy the new User OAuth Token
 3. Store it (platform-specific, see above)
 4. Apply configuration (platform-specific, see above)
-5. Restart OpenCode
 
 ## Troubleshooting
 
@@ -277,32 +258,28 @@ If you do need to refresh:
 | `attachment_get_data tool is disabled` | `SLACK_MCP_ATTACHMENT_TOOL` missing; re-run the home-manager switch. |
 | `refusing to send credentials to non-Slack attachment host` | Working as intended — our host guard. The file's `url_private` points off Slack. Do **not** "fix" it by relaxing the guard; treat the file as hostile. |
 | `not_authed` | Token not injected. Check Keychain/sops storage, re-apply config. |
-| `status=failed (Operation timed out after 30000ms)` (or `75000ms`) from `oc-mcp-enable` | Almost always a **cold cache**, not a token or network problem. In stdio mode the server answers nothing until its users + channels caches load, and with no cache file it fetches them first (~37s measured for ~2.5k channels). If opencode kills it first, the cache is never written and every retry fails the same way. The generated config sets `"timeout": 75000` on both variants; if the `mcp.slack-ro` block lacks it, re-apply config. If it still times out (a bigger workspace), warm the cache once outside opencode: run the `command` from `jq '.mcp."slack-ro"' ~/.config/opencode/opencode.json` with `SLACK_MCP_XOXP_TOKEN="$(cat ~/.config/opencode/secrets/slack_mcp_xoxp_token)"` (cloudbox: `/run/secrets/slack_mcp_xoxp_token`), stdin held open, until `<team>_channels_cache_v2.json` appears, then kill it. The cache lives in `~/Library/Caches/slack-mcp-server/` (macOS) or `~/.cache/slack-mcp-server/` (Linux), keyed by team id. An expired cache is fine (served stale, refreshed in the background); only a missing one blocks. If `#channel` name lookups miss after a cold start, the fetch may have been rate-limited and cached partially: delete the channels cache file and warm it again. |
+| Server timeout on cold start | Almost always a **cold cache**, not a token or network problem. In stdio mode the server answers nothing until its users + channels caches load, and with no cache file it fetches them first (~37s measured for ~2.5k channels). The cache lives in `~/Library/Caches/slack-mcp-server/` (macOS) or `~/.cache/slack-mcp-server/` (Linux), keyed by team id. An expired cache is fine (served stale, refreshed in the background); only a missing one blocks. If `#channel` name lookups miss after a cold start, the fetch may have been rate-limited and cached partially: delete the channels cache file and warm it again. |
 | No Slack config after switch | macOS: `security find-generic-password -s slack-mcp-xoxp-token`. Cloudbox: `cat /run/secrets/slack_mcp_xoxp_token`. |
 
 ## Using Slack
 
-Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose;
-`oc-mcp-enable` or `opencode-launch --mcp` in opencode). Prefer the read-only `slack-ro`;
-grant `slack` (`slack!` in goose) only when the session must post or upload. Do not flip
-`mcp.slack.enabled` in `~/.config/opencode/opencode.json` by hand — the global `slack_*: false`
-gate still hides the tools, and the next home-manager switch rewrites the file.
+Enable per-session via the `enabling-mcp-servers` skill (`swarm__mcp_enable` in goose). Prefer the read-only `slack-ro`;
+grant `slack` (`slack!` in goose) only when the session must post or upload.
 
 **Available tools:**
-- `slack_channels_list` - List channels
-- `slack_conversations_history` - Get channel messages
-- `slack_conversations_replies` - Get thread replies
-- `slack_conversations_search_messages` - Search messages with filters
-- `slack_conversations_add_message` - Post messages (use carefully)
-- `slack_attachment_get_data` - Download a file by ID (5 MB cap)
-- `slack_file_upload` - Upload a file (`file_path` from the staging dir, or `content` / `content_base64`; see Files above)
+- `slack__channels_list` - List channels
+- `slack__conversations_history` - Get channel messages
+- `slack__conversations_replies` - Get thread replies
+- `slack__conversations_search_messages` - Search messages with filters
+- `slack__conversations_add_message` - Post messages (use carefully)
+- `slack__attachment_get_data` - Download a file by ID (5 MB cap)
+- `slack__file_upload` - Upload a file (`file_path` from the staging dir, or `content` / `content_base64`; see Files above)
 
 ## References
 
 - Repo: https://github.com/korotovsky/slack-mcp-server
 - Auth docs: https://github.com/korotovsky/slack-mcp-server/blob/master/docs/01-authentication-setup.md#option-2-using-slack_mcp_xoxp_token-user-oauth
-- macOS activation: `users/dev/opencode-config.nix` (`injectSlackMcpSecrets`)
-- Cloudbox activation: `users/dev/opencode-config.nix` (`injectSlackMcpSecretsSops`)
+- MCP catalog activation: `users/dev/mcp-catalog.nix`
 - Composing messages and attaching files day-to-day: `formatting-slack-messages`
-- Granting the MCP to a session: `pkgs/oc-mcp-enable`, `pkgs/opencode-launch`
+- Enabling the MCP in a session: `enabling-mcp-servers`
 - Pinned server build: `pkgs/slack-mcp-server/default.nix` (+ vendored `pr-334-file-upload.patch`)

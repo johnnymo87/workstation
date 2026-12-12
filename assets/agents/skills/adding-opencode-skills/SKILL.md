@@ -1,11 +1,11 @@
 ---
 name: adding-opencode-skills
-description: Use when adding, editing, renaming, or moving an OpenCode skill, deciding between a repo-local and a system-wide (workstation-deployed) skill, or debugging why a newly-added skill is not picked up or logs "failed to load skill".
+description: Use when adding, editing, renaming, or moving an agent skill, deciding between a repo-local and a system-wide (workstation-deployed) skill, or debugging why a newly-added skill is not picked up or logs "failed to load skill".
 ---
 
-# Adding OpenCode Skills
+# Adding Agent Skills
 
-Two valid locations for an OpenCode skill, with different deploy mechanics. Pick the right one or your skill won't appear (or will appear stale).
+Two valid locations for an agent skill, with different deploy mechanics. Pick the right one or your skill won't appear (or will appear stale).
 
 For generic skill-authoring discipline (TDD-for-skills, frontmatter rules, structure, search-optimization), see `superpowers:writing-skills` and Anthropic's [skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices). This skill covers **placement and deployment**, not authoring.
 
@@ -16,17 +16,16 @@ For generic skill-authoring discipline (TDD-for-skills, frontmatter rules, struc
 | **One specific repo** (its config, its workflows, its conventions) | `<repo>/.agents/skills/<name>/SKILL.md` | None — auto-discovered when CWD is inside that repo |
 | **A workflow usable from any project** (creating PRs, using gws, fetching Atlassian content, etc.) | `~/projects/workstation/assets/agents/skills/<name>/` + register in `users/dev/agent-skills.nix` | home-manager switch — symlinks into `~/.agents/skills/` |
 
-System-wide skills deploy to `~/.agents/skills/` because it is the cross-tool root: opencode scans it (as an "external" root, alongside `~/.claude/skills/`) and goose treats it as its canonical global skills directory. **Deploy each skill to exactly one root.** opencode keys skills by frontmatter `name`, and on a collision the winner is whichever file finished parsing last (parsing is concurrent), so a second copy under `~/.config/opencode/skills/` gives an undefined winner, not an override. `~/.config/agents/skills/` is scanned by goose but not by opencode, so don't use it either.
+System-wide skills deploy to `~/.agents/skills/` because it is the global root: goose treats it as its canonical global skills directory, and break-glass tools link to it. **Deploy each skill to exactly one root.** Goose discovers skills by directory name and frontmatter `name`.
 
-Repo-local skills go in `<repo>/.agents/skills/`, and **only** there. opencode and Codex read it from anywhere in the repo (they walk up to the repo root); goose reads it when launched at the repo root. Do not keep skills in `.claude/skills/` or `.opencode/skill(s)/` — not as the primary copy, not as a mirror, not as a symlink. A mirror is a second root for the same `name`, which in opencode is a random winner, and copies drift. When consolidating:
+Repo-local skills go in `<repo>/.agents/skills/`, and **only** there. Goose reads it when launched at the repo root. Do not keep skills in `.claude/skills/` — not as the primary copy, not as a mirror, not as a symlink. When consolidating:
 
 - **Diff duplicate copies first** and merge real differences before deleting one; then `git mv` into `.agents/skills/`.
 - **Grep for the old path** (inside the skill, in commands, AGENTS.md/CLAUDE.md, scripts) and update every reference; a skill's own docs and helper scripts often hardcode it.
-- **Only skills move.** opencode commands, agents, plugins and `opencode.json` stay under `.opencode/`; `.claude/commands` and `settings*` stay under `.claude/`.
-- **Generators recreate the dirs.** Nx `configure-ai-agents` and `bd init`/`bd setup codex` write skill dirs under `.claude/skills`, `.opencode/skills` or `.agents/skills/beads`; delete those skill dirs after running them (leave whatever else they write).
-- **Scope.** Repos the human owns: just do it. Shared team repos: only as a PR the team reviews, and say in it that Claude Code reads only `.claude/skills/`, so teammates on Claude Code lose those skills. Third-party upstream clones (opencode, goose, ccusage, ...): never.
+- **Generators recreate the dirs.** Nx `configure-ai-agents` and `bd init`/`bd setup codex` write skill dirs under `.claude/skills` or `.agents/skills/beads`; delete those skill dirs after running them (leave whatever else they write).
+- **Scope.** Repos the human owns: just do it. Shared team repos: only as a PR the team reviews, and say in it that Claude Code reads only `.claude/skills/`, so teammates on Claude Code lose those skills. Third-party upstream clones (goose, ccusage, ...): never.
 
-Some repos (workstation included) gitignore `.opencode/`, so a skill written there loads in the session and is silently never committed. A flat `foo.md` in a skills dir is never loaded; it must be `<name>/SKILL.md`.
+A flat `foo.md` in a skills dir is never loaded; it must be `<name>/SKILL.md`.
 
 **Rule of thumb:** if the skill mentions paths inside one specific repo, it belongs in that repo's `.agents/skills/`. If it could just as well be invoked from any project, it goes system-wide via workstation.
 
@@ -41,7 +40,7 @@ Some repos (workstation included) gitignore `.opencode/`, so a skill written the
    description: Use when [specific triggering conditions, third person, no workflow summary]
    ---
    ```
-2. Commit. **No rebuild needed.** OpenCode auto-discovers `.agents/skills/` when CWD is inside the repo.
+2. Commit. **No rebuild needed.**
 3. Optionally add a row to that repo's `AGENTS.md` skills table for human discoverability.
 
 That's it.
@@ -76,7 +75,7 @@ That's it.
    };
    ```
    Then merge into `home.file = ... // yourSkillExtras;` (mirror `atlassianExtras`).
-4. Verify Nix evaluates: `nix flake check --no-build`.
+4. Verify Nix evaluates: `nix flake check --keep-going`.
 4b. **`git add` the new skill dir before switching** — Nix flakes only snapshot
    git-tracked files, so an untracked `SKILL.md` deploys as a dangling symlink
    (see Gotchas §7). Staging is enough; you don't have to commit yet.
@@ -94,7 +93,7 @@ That's it.
 
 | Skill location | What to do |
 |---|---|
-| `<repo>/.agents/skills/<name>/SKILL.md` | Edit, commit. Effective immediately for any new OpenCode session run from that repo. |
+| `<repo>/.agents/skills/<name>/SKILL.md` | Edit, commit. Effective immediately for any new session run from that repo. |
 | `workstation/assets/agents/skills/<name>/` | Edit the source, then apply it as in Workflow B step 5 (home-manager switch on NixOS hosts, `home-switch` on macOS) to refresh the symlink target. |
 | `~/.agents/skills/<name>/` directly | **Don't.** It's either a Nix store symlink (read-only) or it'll be skipped/clobbered on next switch. Edit the source in workstation. |
 | `~/projects/superpowers/skills/<name>/` | That's the upstream superpowers repo (deployed via `mkOutOfStoreSymlink`). Commit and push there separately; live immediately on next session. |
@@ -160,7 +159,7 @@ skill in `agent-skills.nix` (a tracked file — its edit *is* seen) but never
 `git add` the new `assets/agents/skills/<name>/SKILL.md`, the switch builds a
 generation that knows to deploy the skill but copies **no content** for it. You
 get a deployed symlink pointing at a store path that lacks the file — a dangling
-link — and OpenCode logs:
+link — and the agent logs:
 
 ```
 level=ERROR message="failed to load skill" skill=~/.agents/skills/<name>/SKILL.md

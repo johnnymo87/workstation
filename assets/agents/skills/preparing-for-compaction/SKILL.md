@@ -1,6 +1,6 @@
 ---
 name: preparing-for-compaction
-description: Use when the user wants to compact and continue, or when context is getting long and work needs to survive compaction (opencode or goose) - prepares durable context and a resumption prompt, then calls self_compact_and_resume
+description: Use when the user wants to compact and continue, or when context is getting long and work needs to survive compaction — prepares durable context and a resumption prompt, then calls self_compact_and_resume
 ---
 
 # Preparing for Compaction
@@ -13,9 +13,9 @@ The user wants to continue working but needs to compact. Compaction itself produ
 
 ## How Compaction Actually Works (read this once)
 
-Compaction has two parts, and understanding both keeps you from doing redundant work. Both opencode and goose give you the same tool, `self_compact_and_resume(prompt)`; what differs is when it runs and what the summary looks like (see "Harness differences" below).
+Compaction has two parts, and understanding both keeps you from doing redundant work. Goose gives you the `self_compact_and_resume(prompt)` tool.
 
-**The retrospective summary.** The harness summarizes the conversation so far. opencode runs its `compaction` agent and produces a structured Markdown summary (Goal, Instructions (verbatim user directives), Discoveries, Accomplished, Relevant files), which the next session sees as the first assistant message. goose runs a one-shot summarization of the visible history; the originals stay visible to the human but are hidden from you, and you see the summary plus a short note that you compacted yourself.
+**The retrospective summary.** The harness summarizes the conversation so far via a one-shot summarization of the visible history; the originals stay visible to the human but are hidden from you, and you see the summary plus a short note that you compacted yourself.
 
 **Your prospective resumption prompt.** The `prompt` you pass is delivered *after* the summary as the next user message. This is for narrowing scope, giving an explicit first action, referencing durable artifacts by name, and carrying forward user intent or process-discipline lessons that wouldn't be obvious from the log.
 
@@ -35,18 +35,11 @@ Compaction has two parts, and understanding both keeps you from doing redundant 
 
 4. **Draft and apply a resumption prompt.** Draft a concise message for the post-compaction session and pass it as the `prompt` argument to the `self_compact_and_resume` tool. See "Resumption Prompt Shape" below. Call the tool **alone**, as the last thing you do in the step, and **read its result**.
 
-   If the tool is not in your tool list, fall back to printing the prompt for the user to paste after `/compact` (see the harness notes for what `/compact` does there).
+   If the tool is not in your tool list, fall back to printing the prompt for the user to paste after `/compact` (in honk chat).
 
-## Harness differences
+## How self_compact_and_resume works in goose
 
-**opencode** (`self_compact_and_resume` is a plugin tool):
-- Returns almost instantly with "Compaction queued" — no waiting.
-- If it says "Compaction NOT queued", nothing will happen when the turn ends, and the result says why. Don't tell the user you're compacting. Say it failed and give the reason, then either call the tool again (if the cause looks transient) or fall back to printing the prompt for them to paste after `/compact`. If it says the *replacement* was not queued, an earlier call's compaction is still armed with that earlier prompt.
-- If compaction cannot be started after the turn ends, the plugin retries it. If it still fails, your prompt comes back to you as a user message that starts `[self-compact] Compaction FAILED (<reason>)`: the session was not compacted. Tell the user, and follow that message's instructions.
-- Compaction begins after THIS turn closes (once you stop responding). Do NOT call other tools or generate more text trying to "wait for" or "verify" compaction — that just delays it.
-- The TUI streams the retrospective summary once it starts. When compaction completes, your resumption prompt arrives as the next user message and a fresh turn begins automatically.
-
-**goose** (`self_compact_and_resume` is built into the agent loop):
+`self_compact_and_resume` is built into the agent loop:
 - Returns "Compaction runs right after this step; your prompt will be the next user message." Compaction then runs **within the same turn**: the summary replaces your context, the human sees "Context self-compacted.", and your prompt arrives as the next user message. Keep working from it; there is no new turn to wait for, and nothing for the human to do.
 - **Restate the original request in the prompt.** Self-requested compaction does not carry the user's last message forward verbatim; if the prompt does not say what you were asked to do, you will not know.
 - **At most once per turn.** A second call in the same turn returns "Already self-compacted in this turn" — carry on from the resume prompt. Never answer a resume prompt by compacting again.
