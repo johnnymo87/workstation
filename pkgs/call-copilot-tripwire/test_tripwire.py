@@ -60,6 +60,12 @@ DENIED = [
     "cat <<EOF\n$(sudo call-copilot-login-url)\nEOF",
     "git commit -m \"see `call-copilot-login-url`\"",
     "sudo env -S 'call-copilot-login-url'",
+    # Review round 2.
+    "sudo sh -c 'echo AAAA > /var/lib/call-copilot/cockpit.secret'",
+    "sudo bash -c 'cat < /var/lib/call-copilot/cockpit.secret'",
+    "sudo sh -c 'tr x y </proc/$(pgrep -f call-copilot)/environ'",
+    "eval 'sudo call-copilot-login-url'",
+    "sudo script -qc call-copilot-login-url /dev/null",
     "callctl login-url",
     "sudo callctl login-url",
     "uv run callctl login-url",
@@ -148,6 +154,8 @@ ALLOWED = [
     "export X=1; CALL_COPILOT_DATA_DIR=/tmp/cc-smoke callctl login-url --base http://127.0.0.1:9999",
     "sudo cat /proc/1234/environ | tr '\\0' '\\n' | grep GOOSE",
     "sudo ls /run/secrets/goose_token",
+    "sqlite3 /var/lib/call-copilot/calls.db .dump > /tmp/x.sql",
+    "sudo tee /tmp/out < /var/lib/call-copilot/calls.db >/dev/null",
     # Corpus replay (goose session history): legitimate commands kept allowed.
     "sudo sh -c 'cd /run/secrets && find . -maxdepth 1 -type f | sort | xargs sha256sum' > /tmp/s.sha256",
     "sudo ls -la /run/secrets/",
@@ -163,6 +171,13 @@ class ClassifyTest(unittest.TestCase):
         for cmd in DENIED:
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(tripwire.classify(cmd), cmd)
+
+    def test_long_input_is_fast(self):
+        import time
+        for blob in ("A" * 400_000, "\\ " * 200_000, "echo $(" + "x" * 200_000, "'" + "y" * 400_000):
+            t = time.time()
+            tripwire.classify(blob)
+            self.assertLess(time.time() - t, 2.0)
 
     def test_allowed(self):
         for cmd in ALLOWED:

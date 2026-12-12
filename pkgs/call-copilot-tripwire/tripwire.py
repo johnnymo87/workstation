@@ -131,6 +131,7 @@ SUB_MARK = "\x00"  # stands in a word for the output of a command substitution
 class Cmd:
     words: list[str] = field(default_factory=list)
     stdin_texts: list[str] = field(default_factory=list)  # heredoc bodies, here-strings
+    redirects: list[str] = field(default_factory=list)  # redirect targets (opened by THIS shell)
     piped_from: "Cmd | None" = None
 
 
@@ -211,6 +212,7 @@ def lex(s: str) -> Parsed:
             cmd.stdin_texts.append(w)
         elif skip_target:
             skip_target = False
+            cmd.redirects.append(w)
         else:
             cmd.words.append(w)
 
@@ -246,13 +248,15 @@ def lex(s: str) -> Parsed:
             if i + 1 < n and s[i + 1] == "\n":
                 i += 2
                 continue
-            word = (word or []) + [s[i + 1] if i + 1 < n else ""]
+            word = word if word is not None else []
+            word.append(s[i + 1] if i + 1 < n else "")
             i += 2
             continue
         if c == "'":
             j = s.find("'", i + 1)
             j = n if j < 0 else j
-            word = (word or []) + [s[i + 1:j]]
+            word = word if word is not None else []
+            word.append(s[i + 1:j])
             i = j + 1
             continue
         if c == '"':
@@ -275,20 +279,23 @@ def lex(s: str) -> Parsed:
                 else:
                     buf.append(s[i])
                     i += 1
-            word = (word or []) + ["".join(buf)]
+            word = word if word is not None else []
+            word.append("".join(buf))
             i += 1
             continue
         if s.startswith("$(", i) and not s.startswith("$((", i):
             j = _match_paren(s, i + 2)
             p.subs.append(s[i + 2:j])
-            word = (word or []) + [SUB_MARK + str(len(p.subs) - 1) + SUB_MARK]
+            word = word if word is not None else []
+            word.append(SUB_MARK + str(len(p.subs) - 1) + SUB_MARK)
             i = j + 1
             continue
         if c == "`":
             j = s.find("`", i + 1)
             j = n if j < 0 else j
             p.subs.append(s[i + 1:j])
-            word = (word or []) + [SUB_MARK + str(len(p.subs) - 1) + SUB_MARK]
+            word = word if word is not None else []
+            word.append(SUB_MARK + str(len(p.subs) - 1) + SUB_MARK)
             i = j + 1
             continue
         if c == "#" and word is None:
@@ -353,7 +360,8 @@ def lex(s: str) -> Parsed:
             end_cmd(pipe=pipe)
             i += 2 if s.startswith(("&&", "||", ";;", "|&"), i) else 1
             continue
-        word = (word or []) + [c]
+        word = word if word is not None else []
+        word.append(c)
         i += 1
     end_cmd()
     return p
@@ -516,6 +524,15 @@ def classify_cmd(cmd: Cmd, subs: list[str], ctx: Ctx, mentions: bool) -> str | N
             stdin_is_commands = True
             words = []
             break
+        if b == "eval":
+            return child(" ".join(words[i + 1:]), escalated, as_service)
+        if b == "script":
+            # script [opts] -c 'cmd' [file]
+            for j in range(i + 1, len(words) - 1):
+                w2 = words[j]
+                if w2 in ("-c", "--command") or (w2.startswith("-") and not w2.startswith("--") and w2.endswith("c")):
+                    return child(words[j + 1], escalated, as_service)
+            return None
         if b == "ssh":
             j = _opts(words, i + 1, "ssh", SSH_VALUED, lambda k, v: None)
             if j + 1 < len(words):
@@ -563,6 +580,13 @@ def classify_cmd(cmd: Cmd, subs: list[str], ctx: Ctx, mentions: bool) -> str | N
         break
 
     argv = words[i:]
+    # A redirect is opened by the shell parsing this text, so it is privileged
+    # only when that shell is (sudo sh -c '... > cockpit.secret'), not because
+    # of this command's own sudo (sudo cat < x opens x as dev).
+    if ctx.escalated:
+        for w in (_resolve(r, subs) for r in cmd.redirects):
+            if PROTECTED_RE.search(w) or (mentions and ENVIRON_RE.match(w)):
+                return "redirects to or from a call-copilot secret path in a privileged shell"
     if escalated:
         for w in words:
             if PROTECTED_RE.search(w):
