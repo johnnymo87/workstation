@@ -590,6 +590,7 @@ class TestProtocol(Exchange):
                 "libseccomp_version": LIBSECCOMP,
                 "policy_sha256": POLICY_SHA,
                 "own_modes": ["edit", "read", "journal"],
+                "sync_keep": True,
                 "server": SERVER_PATH,
                 "unit_digest": UNIT_DIGEST,
             },
@@ -1767,6 +1768,22 @@ class TestSyncRemove(SkillsExchange):
         return server.files_sha256(server.Tree(
             dirs=(), files=tuple((p, t.encode()) for p, t in files.items())))
 
+    def sync_keep(self, files, keep, expect, skill="keistos", **kw):
+        return self.ask({"v": 2, "op": "sync", "root": self.root, "character": "Lyra Vance",
+                         "skill": skill, "expect_sha256": expect, "files": files,
+                         "keep": keep}, **kw)
+
+    def disk(self, skill="keistos"):
+        """{relative path: text} of her folder for the skill, as on disk."""
+        out = {}
+        base = self.her(skill)
+        for here, _, names in os.walk(base):
+            for name in names:
+                path = os.path.join(here, name)
+                with open(path) as handle:
+                    out[os.path.relpath(path, base)] = handle.read()
+        return out
+
     def test_an_emptied_profile_root_goes_too(self):
         throwaway = self.make_root("agent-history-escape-x")
         msg = {"v": 2, "op": "sync", "root": throwaway, "character": "Escape Probe",
@@ -1876,6 +1893,94 @@ class TestSyncRemove(SkillsExchange):
         os.symlink("/etc/passwd", self.her("other", "bad"))  # a stricter rule, say
         self.assertEqual(self.remove(self.sha({"SKILL.md": "x"}))["ok"], True)
         self.assertFalse(os.path.exists(self.her("keistos")))
+
+    def test_sync_keep_carries_unchanged_files_over(self):
+        old = {"SKILL.md": "v1", "days/a.md": "day a", "days/b.md": "day b"}
+        self.sync(old)
+        new = {"SKILL.md": "v2", "days/c.md": "day c"}
+        answer = self.sync_keep(
+            {"SKILL.md": "v2", "days/c.md": "day c"}, ["days/a.md", "days/b.md"], self.sha(old))
+        self.assertEqual(answer["ok"], True)
+        whole = {**new, "days/a.md": "day a", "days/b.md": "day b"}
+        self.assertEqual(answer["files_sha256"], self.sha(whole))
+        self.assertEqual(self.disk(), whole)
+        self.assertEqual(self.staging_left(), [])
+
+    def test_sync_keep_with_no_files_and_removal_by_omission(self):
+        old = {"SKILL.md": "v1", "days/a.md": "day a", "days/b.md": "day b"}
+        self.sync(old)
+        answer = self.sync_keep({}, ["SKILL.md", "days/a.md"], self.sha(old))
+        kept = {"SKILL.md": "v1", "days/a.md": "day a"}
+        self.assertEqual(answer["files_sha256"], self.sha(kept))
+        self.assertEqual(self.disk(), kept)
+        # a folder whose files all went is gone with them
+        answer = self.sync_keep({}, ["SKILL.md"], self.sha(kept))
+        self.assertEqual(self.disk(), {"SKILL.md": "v1"})
+        self.assertFalse(os.path.exists(self.her("keistos", "days")))
+
+    def test_sync_keep_reads_the_disk_not_the_client(self):
+        old = {"SKILL.md": "v1", "a.md": "a"}
+        self.sync(old)
+        # the same hash, the same content: the carried bytes are the disk's
+        answer = self.sync_keep({"SKILL.md": "v2"}, ["a.md"], self.sha(old))
+        self.assertEqual(answer["files_sha256"], self.sha({"SKILL.md": "v2", "a.md": "a"}))
+
+    def test_sync_keep_checks_expect_first(self):
+        self.sync({"SKILL.md": "v1", "a.md": "a"})
+        stale = self.sha({"SKILL.md": "older"})
+        # a stale base is a conflict even when keep names a file that is not there
+        self.assertRefused(
+            self.sync_keep({}, ["gone.md"], stale), "conflict", "not as expected")
+        self.assertRefused(self.sync_keep({}, ["a.md"], None), "conflict")
+        self.assertEqual(self.disk(), {"SKILL.md": "v1", "a.md": "a"})
+
+    def test_sync_keep_refusals_change_nothing(self):
+        old = {"SKILL.md": "v1", "days/a.md": "a"}
+        self.sync(old)
+        base = self.sha(old)
+        for label, files, keep in (
+            ("missing", {"SKILL.md": "v2"}, ["days/nope.md"]),
+            ("a folder", {"SKILL.md": "v2"}, ["days"]),
+            ("also in files", {"days/a.md": "x"}, ["days/a.md"]),
+            ("dotdot", {"SKILL.md": "v2"}, ["../x"]),
+            ("hidden", {"SKILL.md": "v2"}, [".x"]),
+            ("absolute", {"SKILL.md": "v2"}, ["/days/a.md"]),
+            ("empty part", {"SKILL.md": "v2"}, ["days//a.md"]),
+            ("not a list", {"SKILL.md": "v2"}, "days/a.md"),
+            ("null", {"SKILL.md": "v2"}, None),
+            ("not text", {"SKILL.md": "v2"}, [1]),
+            ("nothing at all", {}, []),
+            ("a file and a folder", {"days/a.md/x": "y"}, ["days/a.md"]),
+        ):
+            with self.subTest(label):
+                self.assertRefused(self.sync_keep(files, keep, base), "refused")
+                self.assertEqual(self.disk(), old)
+        self.assertEqual(self.staging_left(), [])
+
+    def test_sync_keep_in_a_skill_that_does_not_exist_is_refused(self):
+        self.assertRefused(self.sync_keep({"SKILL.md": "x"}, ["a.md"], None), "refused", "to keep")
+        self.assertFalse(os.path.exists(self.her()))
+
+    def test_sync_keep_respects_the_caps_on_her_whole_folder(self):
+        self.sync({"SKILL.md": "x" * 6})
+        self.patch("MAX_TOTAL_BYTES", 10)
+        self.assertRefused(
+            self.sync_keep({"b.md": "y" * 6}, ["SKILL.md"], self.sha({"SKILL.md": "x" * 6})),
+            "refused", "cannot be kept")
+
+    def test_sync_without_keep_still_needs_files(self):
+        self.assertRefused(self.sync({}), "refused", "non-empty")
+        self.assertRefused(self.sync_keep({}, [], None), "refused", "non-empty")
+
+    def test_a_large_journal_syncs_by_changed_files_only(self):
+        days = {f"days/{n:03d}.md": "d" * 20000 for n in range(60)}
+        self.sync({"SKILL.md": "v1", **days})
+        old = {"SKILL.md": "v1", **days}
+        msg = {"v": 2, "op": "sync", "root": self.root, "character": "Lyra Vance",
+               "skill": "keistos", "expect_sha256": self.sha(old),
+               "files": {"SKILL.md": "v2"}, "keep": sorted(days)}
+        self.assertLess(len(json.dumps(msg)), 8 * 1024)
+        self.assertEqual(self.ask(msg)["files_sha256"], self.sha({"SKILL.md": "v2", **days}))
 
     def test_a_large_reviewed_skill_fits_one_request(self):
         files = {"SKILL.md": "x" * (900 * 1024)}
