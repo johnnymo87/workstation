@@ -2,11 +2,9 @@
 
 Global instructions for every agent session this user runs, on any machine and
 in any harness. This file is `~/.agents/AGENTS.md`, the harness-agnostic
-location: goose reads it natively as its global hints, and opencode reads it
-as its global `~/.config/opencode/AGENTS.md`, which is a link to this file.
-Rules that only make sense inside one harness live beside that harness instead
-(opencode: `~/.config/opencode/AGENTS.opencode.md`). Repo-specific instructions live in each
-project's `AGENTS.md`.
+location: goose reads it natively as its global hints, and the devbox Claude
+Code break-glass CLI reads it as `~/.claude/CLAUDE.md` (`users/dev/breakglass.nix`).
+Repo-specific instructions live in each project's `AGENTS.md`.
 
 Source: `assets/agents/AGENTS.md` in the
 [workstation](https://github.com/johnnymo87/workstation) repo, deployed by
@@ -16,13 +14,13 @@ a home-manager store link is). Edits made here are overwritten on the next
 switch; change the source.
 
 Skills sources live in `assets/agents/skills/` of the same repo. They're
-deployed to `~/.agents/skills/` by `users/dev/agent-skills.nix`, where both
-opencode and goose discover them.
+deployed to `~/.agents/skills/` by `users/dev/agent-skills.nix`, where goose
+(and Claude Code break-glass, via `~/.claude/skills`) discovers them.
 
 ## Skills
 
-Both harnesses discover skills natively (opencode via `available_skills` in the
-system prompt; goose via its `skills` extension) from `~/.agents/skills/`. The
+goose discovers skills natively (its `skills` extension) from
+`~/.agents/skills/`. The
 canonical list and deployment scope (`cross` vs `work-only`) live in
 `users/dev/agent-skills.nix` — no hand-maintained duplicate table here.
 
@@ -57,29 +55,22 @@ here rather than patched into their files:
 
 Two routes to `gh pr create` means two sets of pre-PR checks, one of which is
 nobody's. If you find a third, add a row here rather than following it.
-Harness-specific overrides (opencode's Task routing and its superpowers
-bootstrap path) are in that harness's own instructions file.
 
 ## Advisor and Reviewer Subagents
 
-The oracle (read-only advisor) and the adversarial reviewer exist in both
-harnesses, generated from the same agent definitions
-(`assets/agents/roles/*.md`):
-
-- **opencode:** Task-tool agents such as `oracle-opus` and
-  `adversarial-reviewer-opus`. Which handle to use on which host, and what to do
-  when one is unavailable, is in `~/.config/opencode/AGENTS.opencode.md`.
-- **goose:** `delegate` with `source:` one of `oracle`, `adversarial-reviewer`,
-  `code-reviewer`, `spec-reviewer`, `implementer` (or twin sources `oracle-astra`,
-  `adversarial-reviewer-astra`, `oracle-fable`, `adversarial-reviewer-fable`). The read-only roles get
-  `ro-shell` in place of the developer shell.
+The oracle (read-only advisor), the adversarial reviewer and the plan-execution
+roles are goose recipes generated from the agent definitions in
+`assets/agents/roles/*.md` (`pkgs/goose-roles`): `delegate` with `source:` one
+of `oracle`, `adversarial-reviewer`, `code-reviewer`, `spec-reviewer`,
+`implementer` (or twin sources `oracle-astra`, `adversarial-reviewer-astra`,
+`oracle-fable`, `adversarial-reviewer-fable`). The read-only roles get
+`ro-shell` in place of the developer shell.
 
 Wherever a skill says "dispatch `adversarial-reviewer-opus`" (or the oracle),
-it names a role; use your harness's handle for it. Always run reviewers and
-oracles in-session (`delegate` in goose, `Task` in opencode); if your session
+it names a role; in goose that is `delegate(source: "adversarial-reviewer")`.
+Always run reviewers and oracles in-session (`delegate`); if your session
 lacks that tool, stop and report rather than starting another session to stand
-in for it (e.g. via `opencode run`, `opencode-launch`, `honk launch`,
-`goose run`, or `swarm_launch`).
+in for it (e.g. via `honk launch`, `goose run`, or `swarm_launch`).
 
 ### Executing a plan (subagent-driven-development)
 
@@ -88,11 +79,11 @@ The superpowers plan-execution templates say "Task tool (general-purpose)" and
 the named role, which carries the role's instructions and (where the host has
 one) a cheaper execution model:
 
-| Template says | opencode (Task tool) | goose (`delegate`) |
-|---|---|---|
-| `Task tool (general-purpose)` to implement a task | `subagent_type: "implementer"` | `source: "implementer"` |
-| `Task tool (general-purpose)` to review spec compliance | `subagent_type: "spec-reviewer"` | `source: "spec-reviewer"` |
-| `Task tool (superpowers:code-reviewer)` | `subagent_type: "code-reviewer"` | `source: "code-reviewer"` |
+| Template says | goose (`delegate`) |
+|---|---|
+| `Task tool (general-purpose)` to implement a task | `source: "implementer"` |
+| `Task tool (general-purpose)` to review spec compliance | `source: "spec-reviewer"` |
+| `Task tool (superpowers:code-reviewer)` | `source: "code-reviewer"` |
 
 Put the template's prompt in goose's `instructions`. You (the lead) stay on the
 planning model and coordinate. On goose, always name the `source`: a
@@ -225,15 +216,10 @@ Do this instead:
   `/tmp/*` is already allowed for external-directory access, so a `$(mktemp -d)`
   worktree works out of the box.
 
-**Structural enforcement:** the read-only review/advisor subagents
-(`code-reviewer`, `spec-reviewer`, `adversarial-reviewer-opus`,
-`oracle-opus`, and their `-astra` twins) have these git subcommands denied at
-the permission layer (`assets/agents/roles/*.md`). The twins are generated
-from the same source file as the `-opus` agents and only their model pin is
-rewritten, so the denylist is inherited rather than duplicated — there is no
-second copy to forget to update. goose's read-only delegate roles get the
-same effect from `ro-shell`, which limits git to read-only subcommands. The
-rule therefore holds even if a subagent forgets it. That guard is a backstop, not
+**Structural enforcement:** goose's read-only delegate roles (`oracle`,
+`adversarial-reviewer`, `code-reviewer`, `spec-reviewer` and their twins) get
+`ro-shell` in place of the developer shell, which limits git to read-only
+subcommands. The rule therefore holds even if a subagent forgets it. That guard is a backstop, not
 a license — the convention above binds all sessions and subagents regardless of
 which agent they run as.
 
@@ -275,10 +261,6 @@ Check which machine you are on before acting on host-specific guidance:
 hostname                   # devbox | cloudbox | <macOS hostname>
 ```
 
-opencode bash calls also carry `$OPENCODE_HOSTNAME` (injected by its
-`shell-env.ts` plugin), which saves the subprocess; goose tool shells do not
-have it, so use `hostname` there.
-
 The repo-level `AGENTS.md` (in any workstation checkout) has a full host
 table mapping hostnames to flake targets and rebuild commands. Don't assume
 "devbox" — `cloudbox` and `devbox` are both NixOS hosts running on `dev@` and
@@ -286,24 +268,20 @@ look identical from inside an agent session.
 
 ## Secrets in bash sessions
 
-opencode's bash tool runs **non-interactive** shells. `~/.bashrc` short-circuits
-on the interactive guard (`[[ $- == *i* ]] || return`), so the
+Agent tool shells are **non-interactive**. `~/.bashrc` short-circuits on the
+interactive guard (`[[ $- == *i* ]] || return`), so the
 `programs.bash.initExtra` block in `users/dev/home.cloudbox.nix` — which exports
-the work tokens — never runs. To close that gap, the same `shell-env.ts` plugin
-reads the sops-decrypted `/run/secrets/*` files directly and injects them into
-every bash invocation (see `loadSecretEnv` in `shell-env.ts`). On cloudbox that means
-`JENKINS_API_TOKEN`, `JENKINS_USER`, `GH_TOKEN`, `GITHUB_API_TOKEN`, `BUNDLE_*`,
-`DD_PAT`, `BUILDBUDDY_*`, `BA_CLI_REPO`, `GOOGLE_CLOUD_PROJECT`,
-the Atlassian vars, etc. are all available in opencode bash sessions.
+the work tokens — never runs there.
 
-The read is host-safe: where `/run/secrets/*` does not exist
-(devbox/macOS) each lookup returns `undefined` and nothing is injected.
-
-goose tool shells get the same credentials by a different route:
+goose tool shells get the credentials another way:
 `goose-serve.service` sources `agent-secret-env-sh` **once, at start**, and its
 shells inherit that environment. A secret added or rotated since goose-serve
 last started is therefore not visible to goose until goose-serve restarts
 (nightly, or by hand).
+On cloudbox that means `JENKINS_API_TOKEN`, `JENKINS_USER`, `GH_TOKEN`,
+`GITHUB_API_TOKEN`, `BUNDLE_*`, `DD_PAT`, `BUILDBUDDY_*`, `BA_CLI_REPO`,
+`GOOGLE_CLOUD_PROJECT`, the Atlassian vars, etc. are all available. Where
+`/run/secrets/*` does not exist each lookup exports nothing.
 
 ### Jenkins is reachable, through a path that fails loud
 
@@ -362,7 +340,7 @@ To detach from the shell session (Ctrl+C / shell exit):
 setsid nohup <command> < /dev/null > /tmp/log 2>&1 & disown
 ```
 
-**This does NOT survive `systemctl restart` of the unit you're in.** `setsid`/`nohup` do not escape the systemd cgroup (`KillMode=control-group`), and tool shells run inside `opencode-serve@<port>.service` or `goose-serve.service` (exception: opencode on cloudbox scopes each bash call; check `cat /proc/self/cgroup`).
+**This does NOT survive `systemctl restart` of the unit you're in.** `setsid`/`nohup` do not escape the systemd cgroup (`KillMode=control-group`), and goose tool shells run inside `goose-serve.service` or a scope under `goose-agent.slice` (check `cat /proc/self/cgroup`).
 
 To outlive a restart of your own unit (e.g. nightly reset), escape the cgroup with `systemd-run --user` and **always cap memory** (uncapped jobs land in `app.slice` and can freeze the host; a job killed at `MemoryMax` leaves a log that stops mid-way and `journalctl --user -u my-job-…` says "killed by the OOM killer" — raise the cap or shrink the job rather than retrying unchanged):
 
