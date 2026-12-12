@@ -347,6 +347,41 @@ in
         group = "dev";
         mode = "0400";
       };
+      # call-copilot runtime secrets (call-copilot-729.22, design §8.9).
+      # These can place REAL PSTN calls (LiveKit SIP trunk -> Twilio), so:
+      #   * root:root 0400 (the sops-nix default) -- NOT owner=dev like the
+      #     agent-facing secrets above;
+      #   * NEVER exported in home.devbox.nix, shell-env.ts, agent-secret-env
+      #     or goose-serve/opencode-serve env;
+      #   * consumed only via the root-only rendered env file below, which
+      #     systemd (PID 1) reads for the call-copilot unit's EnvironmentFile
+      #     (unit lands in T13, call-copilot-729.23).
+      # DELIBERATELY NO restartUnits: a secret change must never bounce the
+      # unit mid-call (T13 sets restartIfChanged = false for the same reason).
+      # After rotating one, restart call-copilot by hand between calls.
+      # Caller ID and trunk ID stay here, not in public .nix.
+      call_copilot_livekit_url = { };
+      call_copilot_livekit_api_key = { };
+      call_copilot_livekit_api_secret = { };
+      call_copilot_livekit_sip_trunk_id = { };
+      call_copilot_deepgram_api_key = { };
+      call_copilot_caller_id = { };
+    };
+
+    # EnvironmentFile for the call-copilot unit (T13): root:root 0400, read by
+    # PID 1 before the service starts. OPENAI/GEMINI reuse the existing keys.
+    templates."call-copilot.env" = {
+      mode = "0400";
+      content = ''
+        LIVEKIT_URL=${config.sops.placeholder.call_copilot_livekit_url}
+        LIVEKIT_API_KEY=${config.sops.placeholder.call_copilot_livekit_api_key}
+        LIVEKIT_API_SECRET=${config.sops.placeholder.call_copilot_livekit_api_secret}
+        LIVEKIT_SIP_TRUNK_ID=${config.sops.placeholder.call_copilot_livekit_sip_trunk_id}
+        DEEPGRAM_API_KEY=${config.sops.placeholder.call_copilot_deepgram_api_key}
+        CALL_COPILOT_CALLER_ID=${config.sops.placeholder.call_copilot_caller_id}
+        OPENAI_API_KEY=${config.sops.placeholder.openai_api_key}
+        GEMINI_API_KEY=${config.sops.placeholder.gemini_api_key}
+      '';
     };
 
   };
