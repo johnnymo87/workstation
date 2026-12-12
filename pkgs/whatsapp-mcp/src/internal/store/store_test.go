@@ -330,3 +330,85 @@ func TestIncomingMetaFiltersOrdersAndTruncates(t *testing.T) {
 		t.Fatalf("expected newest 2 [in-3, in-2b], got %+v", got2)
 	}
 }
+
+func TestOldestMessageAndBackfillRetentionByMessageTimestamp(t *testing.T) {
+	ctx := context.Background()
+	allowed := types.NewJID("15551112222", types.DefaultUserServer)
+	al, _ := allowlist.New(allowed)
+	st, err := Open(filepath.Join(t.TempDir(), "messages.db"), al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Empty store -> OldestMessage returns nil.
+	oldest, err := st.OldestMessage(ctx, nil)
+	if err != nil || oldest != nil {
+		t.Fatalf("expected (nil, nil) on empty store, got (%+v, %v)", oldest, err)
+	}
+
+	ingestNow := time.Date(2026, 12, 11, 22, 0, 0, 0, time.UTC)
+
+	// Pending agent send must NOT be returned as OldestMessage.
+	if err := st.ReserveAgentSend(ctx, "pending-old", allowed, "in flight", ingestNow.Add(-100*time.Hour), 5, 20, nil); err != nil {
+		t.Fatal(err)
+	}
+	oldest, err = st.OldestMessage(ctx, nil)
+	if err != nil || oldest != nil {
+		t.Fatalf("expected nil ignoring pending rows, got (%+v, %v)", oldest, err)
+	}
+
+	// Insert a live message from today and a backfilled message from 85 days ago.
+	msgTodayTS := ingestNow.Add(-1 * time.Hour)
+	msgBackfillTS := ingestNow.Add(-85 * 24 * time.Hour)
+
+	inserted, err := st.InsertMessageIfNew(ctx, Message{
+		ID: "live-today", ChatJID: allowed, Timestamp: msgTodayTS,
+		FromMe: false, Origin: OriginContact, Body: "today",
+	}, nil)
+	if err != nil || !inserted {
+		t.Fatalf("expected live-today inserted=true, got (%v, %v)", inserted, err)
+	}
+	// Duplicate insert reports inserted=false.
+	insertedDup, err := st.InsertMessageIfNew(ctx, Message{
+		ID: "live-today", ChatJID: allowed, Timestamp: msgTodayTS,
+		FromMe: false, Origin: OriginContact, Body: "today",
+	}, nil)
+	if err != nil || insertedDup {
+		t.Fatalf("expected duplicate inserted=false, got (%v, %v)", insertedDup, err)
+	}
+
+	insertedOld, err := st.InsertMessageIfNew(ctx, Message{
+		ID: "backfilled-85d", ChatJID: allowed, Timestamp: msgBackfillTS,
+		FromMe: true, Origin: OriginPhone, Body: "85 days ago",
+	}, nil)
+	if err != nil || !insertedOld {
+		t.Fatalf("expected backfilled-85d inserted=true, got (%v, %v)", insertedOld, err)
+	}
+
+	oldest, err = st.OldestMessage(ctx, nil)
+	if err != nil || oldest == nil || oldest.ID != "backfilled-85d" || !oldest.FromMe {
+		t.Fatalf("expected oldest=backfilled-85d, got (%+v, %v)", oldest, err)
+	}
+
+	// 4 days after ingest: backfilled message is 89 days old -> MUST still be retained.
+	day4 := ingestNow.Add(4 * 24 * time.Hour)
+	msgs, err := st.ReadMessages(ctx, 20, nil, false, day4, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[0].ID != "backfilled-85d" {
+		t.Fatalf("at 89d age expected both messages retained, got %+v", msgs)
+	}
+
+	// 6 days after ingest: backfilled message is 91 days old (only 6 days since ingest!)
+	// -> MUST be purged based on its own message timestamp, while live-today remains.
+	day6 := ingestNow.Add(6 * 24 * time.Hour)
+	msgs, err = st.ReadMessages(ctx, 20, nil, false, day6, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].ID != "live-today" {
+		t.Fatalf("at 91d message age (6d post-ingest) expected backfilled-85d purged, got %+v", msgs)
+	}
+}

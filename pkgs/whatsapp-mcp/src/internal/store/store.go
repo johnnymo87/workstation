@@ -117,14 +117,21 @@ func (s *Store) Close() error {
 
 // InsertMessage enforces the allowlist BEFORE writing to SQLite.
 func (s *Store) InsertMessage(ctx context.Context, msg Message, lids allowlist.LIDResolver) error {
+	_, err := s.InsertMessageIfNew(ctx, msg, lids)
+	return err
+}
+
+// InsertMessageIfNew enforces the allowlist BEFORE writing to SQLite and
+// reports whether a new row was inserted (false when the message ID already existed).
+func (s *Store) InsertMessageIfNew(ctx context.Context, msg Message, lids allowlist.LIDResolver) (bool, error) {
 	if !s.allow.IsConfigured() {
-		return allowlist.ErrNotConfigured
+		return false, allowlist.ErrNotConfigured
 	}
 	if !s.allow.MatchesChatJID(ctx, msg.ChatJID, lids) {
-		return allowlist.ErrNotAllowlisted
+		return false, allowlist.ErrNotAllowlisted
 	}
 	if msg.ID == "" {
-		return errors.New("message id required")
+		return false, errors.New("message id required")
 	}
 	fromMe := 0
 	if msg.FromMe {
@@ -145,12 +152,19 @@ func (s *Store) InsertMessage(ctx context.Context, msg Message, lids allowlist.L
 	if msg.ExpiresAt != nil {
 		expiresAt = msg.ExpiresAt.UTC().Unix()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO messages (id, chat_jid, timestamp, from_me, origin, body, media_type, read_at, expires_at, pending)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT(id) DO NOTHING
 	`, msg.ID, msg.ChatJID.ToNonAD().String(), msg.Timestamp.UTC().Unix(), fromMe, origin, msg.Body, msg.MediaType, readAt, expiresAt)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // ReserveAgentSend checks the allowlist and both sliding-window rate limits (10m and 24h)
@@ -491,6 +505,45 @@ func (s *Store) Count(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE pending = 0`).Scan(&n)
 	return n, err
+}
+
+// OldestMessage returns the oldest non-pending allowlisted message, used as an
+// anchor for single-chat on-demand history sync requests. Returns (nil, nil) if
+// no allowlisted message is stored yet.
+func (s *Store) OldestMessage(ctx context.Context, lids allowlist.LIDResolver) (*Message, error) {
+	allowedJIDs, err := s.allowedChatJIDStrings(ctx, lids)
+	if err != nil {
+		return nil, err
+	}
+	placeholders := make([]string, len(allowedJIDs))
+	args := make([]any, len(allowedJIDs))
+	for i, j := range allowedJIDs {
+		placeholders[i] = "?"
+		args[i] = j
+	}
+	query := fmt.Sprintf(`
+		SELECT id, chat_jid, timestamp, from_me, origin, body, media_type
+		FROM messages
+		WHERE pending = 0 AND chat_jid IN (%s)
+		ORDER BY timestamp ASC, id ASC
+		LIMIT 1
+	`, strings.Join(placeholders, ","))
+
+	var m Message
+	var chatStr string
+	var ts int64
+	var fromMe int
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&m.ID, &chatStr, &ts, &fromMe, &m.Origin, &m.Body, &m.MediaType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m.ChatJID, _ = types.ParseJID(chatStr)
+	m.Timestamp = time.Unix(ts, 0).UTC()
+	m.FromMe = fromMe != 0
+	return &m, nil
 }
 
 func (s *Store) RateLimitRemaining(ctx context.Context, now time.Time, max10m, max24h int) (rem10m, rem24h int, err error) {

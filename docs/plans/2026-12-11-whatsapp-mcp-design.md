@@ -78,7 +78,7 @@ The allowlist holds **exactly one** 1:1 DM contact, loaded from:
 ## 5. MCP Tools (Minimal Surface)
 
 1. **`whatsapp_read_messages`** — params: `limit` (default 20, max 100), `since` (optional RFC3339), `unread_only` (default false). Returns chronological messages with per-response random-nonce prompt-injection delimiters (§6) and no JIDs/phone numbers (`direction: "from_contact" | "from_me"`, `origin: "agent" | "phone"`).
-2. **`whatsapp_send_message`** — params: `text` (required, non-empty, max 4000 chars). Enforces rate limit (§7), optionally appends `WHATSAPP_MCP_SIGNATURE` (default `"\n[sent via assistant]"`), sends via `whatsmeow`, records in `messages.db`, returns `{ message_id, timestamp }`.
+2. **`whatsapp_send_message`** — params: `text` (required, non-empty, max 4000 chars). Enforces rate limit (§7), optionally appends `WHATSAPP_MCP_SIGNATURE` (default empty `""`), sends via `whatsmeow`, records in `messages.db`, returns `{ message_id, timestamp }`.
 3. **`whatsapp_mark_read`** — params: `message_ids` (1–50 strings). Verifies every ID exists in `messages.db` with `from_me = false`, sends read receipt to the stored `chat_jid` for each message (note: this sends blue ticks to the contact on the user's behalf), updates `read_at`.
 4. **`whatsapp_status`** — params: none. Returns `{ configured, paired, connected, logged_out, outdated, stored_messages, rate_limit_remaining_10m, rate_limit_remaining_24h }`.
 

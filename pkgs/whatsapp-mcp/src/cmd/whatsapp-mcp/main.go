@@ -77,6 +77,8 @@ Usage:
   whatsapp-mcp status                  Show daemon & pairing status (no PII)
   whatsapp-mcp incoming-meta [--since <unix|RFC3339>] [--limit N]
                                        Show health + incoming message metadata only (id, ts; no bodies/PII)
+  whatsapp-mcp backfill [--days 90] [--max-pages 40] [--page-timeout 15]
+                                       Backfill up to 90 days of 1:1 history for the allowlisted contact
 `)
 }
 
@@ -103,6 +105,8 @@ func main() {
 		err = runStatus()
 	case "incoming-meta":
 		err = runIncomingMeta(os.Args[2:], filepath.Join(defaultStateDir(), "daemon.sock"), os.Stdout)
+	case "backfill":
+		err = runBackfill(os.Args[2:], filepath.Join(defaultStateDir(), "daemon.sock"), os.Stdout)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -296,4 +300,49 @@ func runIncomingMeta(args []string, sockPath string, out io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(out).Encode(resp)
+}
+
+func runBackfill(args []string, sockPath string, out io.Writer) error {
+	fs := flag.NewFlagSet("backfill", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	days := fs.Int("days", daemon.DefaultBackfillDays, "number of days of history to backfill (1-90)")
+	maxPages := fs.Int("max-pages", daemon.DefaultBackfillMaxPages, "maximum on-demand history pages to request (1-100)")
+	pageTimeout := fs.Int("page-timeout", int(daemon.DefaultBackfillPageTimeout/time.Second), "per-page wait timeout in seconds (1-60)")
+	if err := fs.Parse(args); err != nil {
+		return usageError{err: err}
+	}
+	if fs.NArg() != 0 {
+		return usageError{err: errors.New("unexpected positional arguments; usage: whatsapp-mcp backfill [--days 90] [--max-pages 40] [--page-timeout 15]")}
+	}
+	if *days < 1 || *days > daemon.MaxBackfillDays {
+		return usageError{err: fmt.Errorf("--days must be between 1 and %d", daemon.MaxBackfillDays)}
+	}
+	if *maxPages < 1 || *maxPages > daemon.MaxBackfillMaxPages {
+		return usageError{err: fmt.Errorf("--max-pages must be between 1 and %d", daemon.MaxBackfillMaxPages)}
+	}
+	if *pageTimeout < 1 || *pageTimeout > daemon.MaxBackfillPageTimeoutSecs {
+		return usageError{err: fmt.Errorf("--page-timeout must be between 1 and %d", daemon.MaxBackfillPageTimeoutSecs)}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	totalTimeout := time.Duration(*maxPages)*time.Duration(*pageTimeout)*time.Second + 30*time.Second
+	if totalTimeout < 60*time.Second {
+		totalTimeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, totalTimeout)
+	defer cancel()
+
+	client := daemon.NewClient(sockPath)
+	resp, err := client.Backfill(ctx, daemon.BackfillRequest{
+		Days:               *days,
+		MaxPages:           *maxPages,
+		PageTimeoutSeconds: *pageTimeout,
+	})
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(resp)
 }
