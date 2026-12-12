@@ -1125,12 +1125,17 @@ lib.mkIf isDarwin {
                   rm -f "$NIX_SSH_ASKPASS_ONCE"
                   exec /usr/bin/security find-generic-password -s ssh-mldsa44-ed25519-passphrase -w
                 ''}"
-                if ! NIX_SSH_ASKPASS_ONCE="$sentinel" \
+                if NIX_SSH_ASKPASS_ONCE="$sentinel" \
                      SSH_AUTH_SOCK="$sock" \
                      SSH_ASKPASS="$askpass" \
                      SSH_ASKPASS_REQUIRE=force \
                      ${pkgs.coreutils}/bin/timeout 15 \
                      ${pkgs.openssh}/bin/ssh-add "$key" </dev/null >/dev/null; then
+                  # Export Nix OpenSSH's agent into the user's GUI launchd domain
+                  # once the hybrid key is loaded so GUI apps and child shells
+                  # pick up ~/.ssh/nix-agent.sock automatically.
+                  /bin/launchctl setenv SSH_AUTH_SOCK "$sock" || true
+                else
                   echo "nix-ssh-agent: failed to auto-load $key (wrong/missing Keychain item ssh-mldsa44-ed25519-passphrase?)" >&2
                 fi
                 rm -f "$sentinel"
@@ -2001,6 +2006,17 @@ EOF
       fi
     '')
     ];
+    profileExtra = lib.mkAfter ''
+      # Point login shells (including non-interactive `bash -l -c`) at Nix
+      # OpenSSH 10.6's ssh-agent once the hybrid ML-DSA key is loaded in it.
+      if [ -S "$HOME/.ssh/nix-agent.sock" ]; then
+        _nix_agent_keys="$(SSH_AUTH_SOCK="$HOME/.ssh/nix-agent.sock" ${pkgs.openssh}/bin/ssh-add -l 2>/dev/null || true)"
+        case "$_nix_agent_keys" in
+          *MLDSA44-ED25519*) export SSH_AUTH_SOCK="$HOME/.ssh/nix-agent.sock" ;;
+        esac
+        unset _nix_agent_keys
+      fi
+    '';
     shellAliases = {
       ssdb = "screenshot-to-devbox";
       # Why `mosh` is not the real mosh here: see mosh-via-ssh-config.
@@ -2020,23 +2036,67 @@ EOF
 
   # Ensure ~/.ssh/config starts with `IgnoreUnknown UseKeychain` BEFORE Nix
   # OpenSSH 10.6p2 lands on PATH, so interactive ssh/scp/git/mosh never fail
-  # on macOS's Apple-only `UseKeychain` directive during or after home-switch.
+  # on macOS's Apple-only `UseKeychain` directive during or after home-switch,
+  # and route cloudbox/devbox directly to ~/.ssh/nix-agent.sock via IdentityAgent
+  # so clean or non-bash login shells (`zsh -l`, `env -i`, scripts, GUI apps)
+  # authenticate with the hybrid ML-DSA key even without SSH_AUTH_SOCK exported.
   home.activation.sshNixCompat = lib.hm.dag.entryAfter ["writeBoundary"] ''
     ssh_cfg="${config.home.homeDirectory}/.ssh/config"
     marker_start="# BEGIN nix-openssh-compat managed block"
     marker_end="# END nix-openssh-compat managed block"
-    if [ -f "$ssh_cfg" ] && ! ${pkgs.gnugrep}/bin/grep -qxF "$marker_start" "$ssh_cfg"; then
-      tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
-      {
-        printf '%s\n' "$marker_start"
-        printf '# Nix OpenSSH 10.6p2 does not recognise Apple UseKeychain; ignoring it\n'
-        printf '# here keeps both Nix ssh and /usr/bin/ssh working on one ~/.ssh/config.\n'
-        printf 'IgnoreUnknown UseKeychain\n'
-        printf '%s\n\n' "$marker_end"
-        cat "$ssh_cfg"
-      } > "$tmp"
-      chmod 600 "$tmp"
-      mv "$tmp" "$ssh_cfg"
+    agent_start="# BEGIN nix-agent-hosts managed block"
+    agent_end="# END nix-agent-hosts managed block"
+    if [ -f "$ssh_cfg" ]; then
+      if ! ${pkgs.gnugrep}/bin/grep -qxF "$marker_start" "$ssh_cfg"; then
+        tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
+        {
+          printf '%s\n' "$marker_start"
+          printf '# Nix OpenSSH 10.6p2 does not recognise Apple UseKeychain; ignoring it\n'
+          printf '# here keeps both Nix ssh and /usr/bin/ssh working on one ~/.ssh/config.\n'
+          printf 'IgnoreUnknown UseKeychain\n'
+          printf '%s\n\n' "$marker_end"
+          cat "$ssh_cfg"
+        } > "$tmp"
+        chmod 600 "$tmp"
+        mv "$tmp" "$ssh_cfg"
+      fi
+
+      agent_hosts="cloudbox cloudbox-* devbox devbox-*"
+      for _h in cloudbox devbox; do
+        _ip="$(${pkgs.gawk}/bin/awk -v h="$_h" '$1=="Host" && $2==h{f=1; next} f && $1=="Host"{f=0} f && $1=="HostName"{print $2; exit}' "$ssh_cfg" 2>/dev/null || true)"
+        if [ -n "$_ip" ]; then
+          agent_hosts="$agent_hosts $_ip"
+        fi
+      done
+
+      _n_as="$(${pkgs.gnugrep}/bin/grep -cxF "$agent_start" "$ssh_cfg" || true)"
+      _n_ae="$(${pkgs.gnugrep}/bin/grep -cxF "$agent_end" "$ssh_cfg" || true)"
+      _n_ce="$(${pkgs.gnugrep}/bin/grep -cxF "$marker_end" "$ssh_cfg" || true)"
+      if [ "$_n_as" -eq "$_n_ae" ] && [ "$_n_ce" -ge 1 ]; then
+        tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
+        ${pkgs.gawk}/bin/awk \
+          -v cs="$marker_end" \
+          -v as="$agent_start" \
+          -v ae="$agent_end" \
+          -v hosts="$agent_hosts" '
+          $0 == as { skip = 1; next }
+          $0 == ae { skip = 0; next }
+          !skip { print }
+          $0 == cs {
+            print as
+            print "# Route NixOS hosts that require ssh-mldsa44-ed25519 directly to the"
+            print "# Nix OpenSSH ssh-agent so plain ssh works in zsh/clean/GUI shells too."
+            print "Host " hosts
+            print "    IdentityAgent ~/.ssh/nix-agent.sock"
+            print "Host *"
+            print ae
+          }
+        ' "$ssh_cfg" > "$tmp"
+        chmod 600 "$tmp"
+        mv "$tmp" "$ssh_cfg"
+      else
+        echo "sshNixCompat: skipping nix-agent-hosts update due to unbalanced markers in $ssh_cfg" >&2
+      fi
     fi
   '';
 
