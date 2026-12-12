@@ -69,27 +69,40 @@ lib.mkIf isDevbox {
       run mv -f "$dst.hm-tmp" "$dst"
     fi
 
-    # Claude Code: replace our entry (found by its command) and keep the rest
-    # of settings.json, which is a user file (editorMode, permissions, ...).
+    # Claude Code: replace our hook (found by its command) and keep the rest
+    # of settings.json, a user file (editorMode, permissions, other hooks).
+    # Never fails the switch: any jq error, or a file of a shape we do not
+    # expect, leaves the file alone and says so.
     settings="${config.home.homeDirectory}/.claude/settings.json"
-    run mkdir -p "$(dirname "$settings")"
-    if [ ! -e "$settings" ] && [ -z "''${DRY_RUN:-}" ]; then echo '{}' > "$settings"; fi
-    if ${pkgs.jq}/bin/jq -e 'type == "object"' "$settings" >/dev/null 2>&1; then
-      new="$(${pkgs.jq}/bin/jq --argjson entry ${lib.escapeShellArg claudeEntry} '
+    jq=${pkgs.jq}/bin/jq
+    if [ -z "''${DRY_RUN:-}" ]; then
+      mkdir -p "$(dirname "$settings")"
+      [ -e "$settings" ] || echo '{}' > "$settings"
+    fi
+    new=""
+    if [ -e "$settings" ] && $jq -se 'length == 1 and (.[0] | type == "object")' "$settings" >/dev/null 2>&1; then
+      new="$($jq --argjson entry ${lib.escapeShellArg claudeEntry} '
+        def ours: (type == "object") and ((.command? // "") | tostring | test("call-copilot-tripwire"));
         .hooks.PreToolUse = (
           [ (.hooks.PreToolUse // [])[]
-            | select(([.hooks[]? | (.command // "")] | any(test("call-copilot-tripwire"))) | not) ]
+            | if (type == "object") and ((.hooks? | type) == "array")
+              then .hooks |= map(select(ours | not)) else . end
+            | select((type != "object") or ((.hooks? | type) != "array") or (.hooks | length > 0)) ]
           + [ $entry ])
-      ' "$settings")"
-      if [ "$new" != "$(cat "$settings")" ]; then
-        if [ -z "''${DRY_RUN:-}" ]; then
-          printf '%s\n' "$new" > "$settings.hm-tmp" && mv -f "$settings.hm-tmp" "$settings"
-        else
-          echo "would update $settings (call-copilot tripwire hook)"
-        fi
+      ' "$settings" 2>/dev/null)" || new=""
+    fi
+    if [ -z "$new" ]; then
+      echo "call-copilot-tripwire: $settings has an unexpected shape; Claude Code hook NOT installed" >&2
+    elif [ "$new" != "$(cat "$settings")" ]; then
+      if [ -z "''${DRY_RUN:-}" ]; then
+        # cp first so the rewrite keeps the file's mode.
+        cp -p "$settings" "$settings.hm-tmp" \
+          && printf '%s\n' "$new" > "$settings.hm-tmp" \
+          && mv -f "$settings.hm-tmp" "$settings" \
+          || echo "call-copilot-tripwire: could not write $settings" >&2
+      else
+        echo "would update $settings (call-copilot tripwire hook)"
       fi
-    else
-      echo "call-copilot-tripwire: $settings is not a JSON object; Claude Code hook NOT installed" >&2
     fi
   '';
 }
