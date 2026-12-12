@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"compress/zlib"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	wastore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -35,10 +37,24 @@ import (
 )
 
 const (
-	DefaultMaxSends10m  = 5
-	DefaultMaxSends24h  = 20
-	DefaultMaxTextRunes = 4000
-	DefaultSignature    = "\n[sent via assistant]"
+	DefaultMaxSends10m           = 5
+	DefaultMaxSends24h           = 20
+	DefaultMaxTextRunes          = 4000
+	DefaultSignature             = ""
+	DefaultBackfillDays          = 90
+	MaxBackfillDays              = 90
+	DefaultBackfillMaxPages      = 40
+	MaxBackfillMaxPages          = 100
+	DefaultBackfillPageSize      = 50
+	DefaultBackfillPageTimeout   = 15 * time.Second
+	MaxBackfillPageTimeoutSecs   = 60
+	MaxBackfillDecompressedBytes = 64 << 20
+)
+
+var (
+	ErrBackfillInProgress     = errors.New("history backfill already in progress")
+	ErrNoAnchorMessage        = errors.New("no anchor message stored yet; send or receive at least one message with the allowlisted contact first")
+	ErrInvalidBackfillRequest = errors.New("invalid backfill request")
 )
 
 type PairEvent struct {
@@ -116,6 +132,24 @@ type MarkReadResponse struct {
 	Marked int `json:"marked"`
 }
 
+type BackfillRequest struct {
+	Days               int `json:"days,omitempty"`
+	MaxPages           int `json:"max_pages,omitempty"`
+	PageTimeoutSeconds int `json:"page_timeout_seconds,omitempty"`
+}
+
+type BackfillResponse struct {
+	PagesRequested    int    `json:"pages_requested"`
+	PagesCompleted    int    `json:"pages_completed"`
+	MessagesExamined  int    `json:"messages_examined"`
+	MessagesInserted  int    `json:"messages_inserted"`
+	DroppedOtherChats int    `json:"dropped_other_chats"`
+	DroppedTooOld     int    `json:"dropped_too_old"`
+	StopReason        string `json:"stop_reason"`
+	OldestTimestamp   string `json:"oldest_timestamp,omitempty"`
+	StoredMessages    int    `json:"stored_messages"`
+}
+
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
@@ -125,6 +159,8 @@ type ErrorResponse struct {
 type Transport interface {
 	SendText(ctx context.Context, target types.JID, text string) (id string, ts time.Time, err error)
 	MarkRead(ctx context.Context, ids []types.MessageID, ts time.Time, chat, sender types.JID) error
+	RequestHistorySync(ctx context.Context, anchor *types.MessageInfo, count int) (reqID string, err error)
+	DownloadOnDemandHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error)
 	IsPaired() bool
 	IsConnected() bool
 	OwnJID() types.JID
@@ -149,9 +185,12 @@ type Daemon struct {
 	transport Transport
 	log       waLog.Logger
 
-	sendMu    sync.Mutex
-	loggedOut atomic.Bool
-	outdated  atomic.Bool
+	sendMu        sync.Mutex
+	backfillMu    sync.Mutex
+	historyWaitMu sync.Mutex
+	historyWaitCh chan *waE2E.HistorySyncNotification
+	loggedOut     atomic.Bool
+	outdated      atomic.Bool
 }
 
 func NewDaemon(cfg Config, al *allowlist.Allowlist, msgStore *store.Store, transport Transport, logger waLog.Logger) *Daemon {
@@ -231,6 +270,22 @@ func (d *Daemon) handleMessage(ctx context.Context, evt *events.Message) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
+
+	// Peer ProtocolMessages carrying HistorySyncNotification arrive from our
+	// own phone (Chat == OwnJID, IsFromMe == true), so they do not match the
+	// contact allowlist. Intercept them here BEFORE MatchesMessageSource:
+	// NEVER download non-ON_DEMAND sync types (INITIAL_BOOTSTRAP, FULL, RECENT,
+	// PUSH_NAME, etc.), and only forward ON_DEMAND notifications to an active
+	// single-contact backfill waiter.
+	if evt.Info.IsFromMe {
+		if notif := extractHistorySyncNotification(evt.Message); notif != nil {
+			if notif.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND {
+				d.deliverOnDemandHistoryNotification(notif)
+			}
+			return
+		}
+	}
+
 	var lids allowlist.LIDResolver
 	if d.transport != nil {
 		lids = d.transport.LIDs()
@@ -626,6 +681,352 @@ func (d *Daemon) MarkRead(ctx context.Context, ids []string) (MarkReadResponse, 
 	return MarkReadResponse{Marked: len(ids)}, nil
 }
 
+func extractHistorySyncNotification(m *waE2E.Message) *waE2E.HistorySyncNotification {
+	if m == nil {
+		return nil
+	}
+	if pm := m.GetProtocolMessage(); pm != nil && pm.GetHistorySyncNotification() != nil {
+		return pm.GetHistorySyncNotification()
+	}
+	if dsm := m.GetDeviceSentMessage().GetMessage(); dsm != nil {
+		if pm := dsm.GetProtocolMessage(); pm != nil && pm.GetHistorySyncNotification() != nil {
+			return pm.GetHistorySyncNotification()
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) deliverOnDemandHistoryNotification(notif *waE2E.HistorySyncNotification) {
+	d.historyWaitMu.Lock()
+	ch := d.historyWaitCh
+	d.historyWaitMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- notif:
+	default:
+	}
+}
+
+type backfillPageResult struct {
+	examined          int
+	inserted          int
+	droppedOtherChats int
+	droppedTooOld     int
+	reachedCutoff     bool
+	endOfHistory      bool
+	oldestAnchor      *store.Message
+}
+
+func (d *Daemon) ingestOnDemandHistorySync(
+	ctx context.Context,
+	hs *waHistorySync.HistorySync,
+	now time.Time,
+	cutoff time.Time,
+	lids allowlist.LIDResolver,
+) (backfillPageResult, error) {
+	var res backfillPageResult
+	if hs == nil {
+		return res, nil
+	}
+	if hs.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
+		return res, fmt.Errorf("unexpected history sync type %s (expected ON_DEMAND)", hs.GetSyncType())
+	}
+
+	for _, conv := range hs.GetConversations() {
+		if conv == nil {
+			continue
+		}
+		convJID, err := types.ParseJID(conv.GetID())
+		if err != nil {
+			res.droppedOtherChats++
+			continue
+		}
+		convJID = convJID.ToNonAD()
+		// Strictly 1:1 DM with the single allowlisted contact (PN or LID);
+		// drop all other chats, groups, broadcasts, and newsletters before storage.
+		if (convJID.Server != types.DefaultUserServer && convJID.Server != types.HiddenUserServer) ||
+			!d.allow.MatchesChatJID(ctx, convJID, lids) {
+			res.droppedOtherChats++
+			continue
+		}
+
+		if conv.EndOfHistoryTransferType != nil {
+			switch conv.GetEndOfHistoryTransferType() {
+			case waHistorySync.Conversation_COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+				waHistorySync.Conversation_COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS:
+				res.endOfHistory = true
+			}
+		}
+
+		for _, hsMsg := range conv.GetMessages() {
+			webMsg := hsMsg.GetMessage()
+			if webMsg == nil || webMsg.GetKey() == nil {
+				continue
+			}
+			id := webMsg.GetKey().GetID()
+			tsSec := webMsg.GetMessageTimestamp()
+			if id == "" || tsSec == 0 {
+				continue
+			}
+			res.examined++
+			ts := time.Unix(int64(tsSec), 0).UTC()
+			fromMe := webMsg.GetKey().GetFromMe()
+
+			// Track oldest valid message in the allowlisted conversation so pagination
+			// can advance even past non-text stubs or already-stored rows.
+			if res.oldestAnchor == nil || ts.Before(res.oldestAnchor.Timestamp) ||
+				(ts.Equal(res.oldestAnchor.Timestamp) && id < res.oldestAnchor.ID) {
+				res.oldestAnchor = &store.Message{
+					ID:        id,
+					ChatJID:   convJID,
+					Timestamp: ts,
+					FromMe:    fromMe,
+				}
+			}
+
+			// Belt-and-suspenders: if the message key carries a remoteJID, assert it also matches.
+			if remoteStr := webMsg.GetKey().GetRemoteJID(); remoteStr != "" {
+				remoteJID, parseErr := types.ParseJID(remoteStr)
+				if parseErr != nil || !d.allow.MatchesChatJID(ctx, remoteJID.ToNonAD(), lids) {
+					res.droppedOtherChats++
+					continue
+				}
+			}
+
+			if ts.Before(cutoff) {
+				res.droppedTooOld++
+				res.reachedCutoff = true
+				continue
+			}
+
+			raw := unwrapMessage(webMsg.GetMessage())
+			if raw == nil || raw.GetProtocolMessage() != nil {
+				continue
+			}
+			body, mediaType := extractBody(raw)
+			if body == "" && mediaType == "" {
+				continue
+			}
+
+			var expiresAt *time.Time
+			if expTS := webMsg.GetEphemeralExpirationTimestamp(); expTS > 0 {
+				t := time.Unix(int64(expTS), 0).UTC()
+				expiresAt = &t
+			} else if expSec := extractExpirationSeconds(raw); expSec > 0 {
+				t := ts.Add(time.Duration(expSec) * time.Second)
+				expiresAt = &t
+			} else if dur := webMsg.GetEphemeralDuration(); dur > 0 {
+				start := ts
+				if stTS := webMsg.GetEphemeralStartTimestamp(); stTS > 0 {
+					start = time.Unix(int64(stTS), 0).UTC()
+				}
+				t := start.Add(time.Duration(dur) * time.Second)
+				expiresAt = &t
+			} else if convExp := conv.GetEphemeralExpiration(); convExp > 0 {
+				t := ts.Add(time.Duration(convExp) * time.Second)
+				expiresAt = &t
+			}
+			if expiresAt != nil && !expiresAt.After(now) {
+				continue
+			}
+
+			origin := store.OriginContact
+			var readAt *time.Time
+			if fromMe {
+				origin = store.OriginPhone // Never OriginAgent: backfill must not consume send rate limits.
+			} else {
+				// Mark backfilled historical contact messages as read so unread_only
+				// queries are not flooded with up to 90 days of prior history.
+				rt := ts
+				readAt = &rt
+			}
+
+			inserted, err := d.msgStore.InsertMessageIfNew(ctx, store.Message{
+				ID:        id,
+				ChatJID:   convJID,
+				Timestamp: ts,
+				FromMe:    fromMe,
+				Origin:    origin,
+				Body:      body,
+				MediaType: mediaType,
+				ReadAt:    readAt,
+				ExpiresAt: expiresAt,
+			}, lids)
+			if err != nil {
+				return res, err
+			}
+			if inserted {
+				res.inserted++
+			}
+		}
+	}
+	return res, nil
+}
+
+// Backfill requests older messages for the single allowlisted 1:1 chat via
+// WhatsApp's on-demand per-chat history sync (PEER_DATA_OPERATION_REQUEST_MESSAGE
+// / HISTORY_SYNC_ON_DEMAND), paginating backwards up to req.Days (default & max 90).
+func (d *Daemon) Backfill(ctx context.Context, req BackfillRequest) (BackfillResponse, error) {
+	days := req.Days
+	if days == 0 {
+		days = DefaultBackfillDays
+	}
+	if days < 1 || days > MaxBackfillDays {
+		return BackfillResponse{}, fmt.Errorf("%w: days must be between 1 and %d", ErrInvalidBackfillRequest, MaxBackfillDays)
+	}
+	maxPages := req.MaxPages
+	if maxPages == 0 {
+		maxPages = DefaultBackfillMaxPages
+	}
+	if maxPages < 1 || maxPages > MaxBackfillMaxPages {
+		return BackfillResponse{}, fmt.Errorf("%w: max_pages must be between 1 and %d", ErrInvalidBackfillRequest, MaxBackfillMaxPages)
+	}
+	pageTimeout := DefaultBackfillPageTimeout
+	if req.PageTimeoutSeconds < 0 || req.PageTimeoutSeconds > MaxBackfillPageTimeoutSecs {
+		return BackfillResponse{}, fmt.Errorf("%w: page_timeout_seconds must be between 1 and %d", ErrInvalidBackfillRequest, MaxBackfillPageTimeoutSecs)
+	}
+	if req.PageTimeoutSeconds > 0 {
+		pageTimeout = time.Duration(req.PageTimeoutSeconds) * time.Second
+	}
+
+	if !d.allow.IsConfigured() {
+		return BackfillResponse{}, allowlist.ErrNotConfigured
+	}
+	if d.transport == nil || !d.transport.IsPaired() {
+		return BackfillResponse{}, errors.New("WhatsApp account is not paired; run 'whatsapp-mcp pair'")
+	}
+	if !d.transport.IsConnected() {
+		return BackfillResponse{}, errors.New("WhatsApp daemon is not connected")
+	}
+
+	if !d.backfillMu.TryLock() {
+		return BackfillResponse{}, ErrBackfillInProgress
+	}
+	defer d.backfillMu.Unlock()
+
+	lids := d.transport.LIDs()
+	now := d.now()
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+
+	anchor, err := d.msgStore.OldestMessage(ctx, lids)
+	if err != nil {
+		return BackfillResponse{}, err
+	}
+	if anchor == nil {
+		return BackfillResponse{}, ErrNoAnchorMessage
+	}
+
+	var resp BackfillResponse
+	if anchor.Timestamp.Before(cutoff) {
+		resp.StopReason = "already_at_cutoff"
+		resp.OldestTimestamp = anchor.Timestamp.UTC().Format(time.RFC3339)
+		resp.StoredMessages, _ = d.msgStore.Count(ctx)
+		return resp, nil
+	}
+
+	waitCh := make(chan *waE2E.HistorySyncNotification, 8)
+	d.historyWaitMu.Lock()
+	d.historyWaitCh = waitCh
+	d.historyWaitMu.Unlock()
+	defer func() {
+		d.historyWaitMu.Lock()
+		if d.historyWaitCh == waitCh {
+			d.historyWaitCh = nil
+		}
+		d.historyWaitMu.Unlock()
+	}()
+
+	resp.StopReason = "max_pages"
+	for page := 0; page < maxPages; page++ {
+		if err := d.allow.IsAllowedTarget(ctx, anchor.ChatJID, lids); err != nil {
+			return resp, err
+		}
+		anchorInfo := &types.MessageInfo{
+			MessageSource: types.MessageSource{
+				Chat:     anchor.ChatJID.ToNonAD(),
+				IsFromMe: anchor.FromMe,
+			},
+			ID:        anchor.ID,
+			Timestamp: anchor.Timestamp,
+		}
+		reqID, err := d.transport.RequestHistorySync(ctx, anchorInfo, DefaultBackfillPageSize)
+		if err != nil {
+			return resp, errors.New(allowlist.RedactJIDs(err.Error()))
+		}
+		resp.PagesRequested++
+
+		// Wait for the matching ON_DEMAND HistorySyncNotification from the phone.
+		var notif *waE2E.HistorySyncNotification
+		timer := time.NewTimer(pageTimeout)
+	waitLoop:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return resp, ctx.Err()
+			case <-timer.C:
+				resp.StopReason = "timeout"
+				break waitLoop
+			case n := <-waitCh:
+				if n == nil || n.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND {
+					continue
+				}
+				if reqID != "" && n.GetPeerDataRequestSessionID() != "" && n.GetPeerDataRequestSessionID() != reqID {
+					d.log.Debugf("on-demand history sync session id mismatch (got=%s want=%s); accepting serialized ON_DEMAND response", n.GetPeerDataRequestSessionID(), reqID)
+				}
+				notif = n
+				timer.Stop()
+				break waitLoop
+			}
+		}
+		if notif == nil {
+			break
+		}
+
+		hs, err := d.transport.DownloadOnDemandHistorySync(ctx, notif)
+		if err != nil {
+			return resp, errors.New(allowlist.RedactJIDs(err.Error()))
+		}
+		pageRes, err := d.ingestOnDemandHistorySync(ctx, hs, now, cutoff, lids)
+		if err != nil {
+			return resp, err
+		}
+
+		resp.PagesCompleted++
+		resp.MessagesExamined += pageRes.examined
+		resp.MessagesInserted += pageRes.inserted
+		resp.DroppedOtherChats += pageRes.droppedOtherChats
+		resp.DroppedTooOld += pageRes.droppedTooOld
+
+		if pageRes.reachedCutoff {
+			resp.StopReason = "reached_cutoff"
+			break
+		}
+		if pageRes.endOfHistory {
+			resp.StopReason = "end_of_history"
+			break
+		}
+		if pageRes.oldestAnchor == nil {
+			resp.StopReason = "empty_page"
+			break
+		}
+		if pageRes.oldestAnchor.ID == anchor.ID || pageRes.oldestAnchor.Timestamp.After(anchor.Timestamp) {
+			resp.StopReason = "no_progress"
+			break
+		}
+		anchor = pageRes.oldestAnchor
+	}
+
+	_ = d.msgStore.PurgeExpired(ctx, now, store.DefaultRetentionTTL)
+	if oldest, err := d.msgStore.OldestMessage(ctx, lids); err == nil && oldest != nil {
+		resp.OldestTimestamp = oldest.Timestamp.UTC().Format(time.RFC3339)
+	}
+	resp.StoredMessages, _ = d.msgStore.Count(ctx)
+	return resp, nil
+}
+
 // ---------------------------------------------------------------------------
 // HTTP-over-Unix-domain-socket server
 // ---------------------------------------------------------------------------
@@ -707,6 +1108,29 @@ func (d *Daemon) HTTPHandler() http.Handler {
 		resp, err := d.MarkRead(r.Context(), req.MessageIDs)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("POST /backfill", func(w http.ResponseWriter, r *http.Request) {
+		var req BackfillRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+			return
+		}
+		resp, err := d.Backfill(r.Context(), req)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrBackfillInProgress):
+				status = http.StatusConflict
+			case errors.Is(err, ErrInvalidBackfillRequest),
+				errors.Is(err, ErrNoAnchorMessage),
+				errors.Is(err, allowlist.ErrNotConfigured),
+				errors.Is(err, allowlist.ErrNotAllowlisted):
+				status = http.StatusBadRequest
+			}
+			writeErr(w, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -859,6 +1283,41 @@ func (c *Client) MarkRead(ctx context.Context, ids []string) (MarkReadResponse, 
 
 func (c *Client) ReloadAllowlist(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/reload-allowlist", nil, nil)
+}
+
+func (c *Client) Backfill(ctx context.Context, req BackfillRequest) (BackfillResponse, error) {
+	// Multi-page history backfill can exceed the default 30s client timeout;
+	// rely on ctx cancellation/deadline instead.
+	longClient := &http.Client{
+		Transport: c.http.Transport,
+		Timeout:   0,
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return BackfillResponse{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon/backfill", bytes.NewReader(b))
+	if err != nil {
+		return BackfillResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := longClient.Do(httpReq)
+	if err != nil {
+		return BackfillResponse{}, fmt.Errorf("daemon unreachable (%s): %w", c.sockPath, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		var er ErrorResponse
+		if decErr := json.NewDecoder(resp.Body).Decode(&er); decErr == nil && er.Error != "" {
+			return BackfillResponse{}, errors.New(er.Error)
+		}
+		return BackfillResponse{}, fmt.Errorf("daemon returned HTTP %d", resp.StatusCode)
+	}
+	var out BackfillResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return BackfillResponse{}, err
+	}
+	return out, nil
 }
 
 func (c *Client) PairStream(ctx context.Context, onEvent func(PairEvent)) error {
@@ -1039,6 +1498,74 @@ func (t *WhatsMeowTransport) MarkRead(ctx context.Context, ids []types.MessageID
 		return errors.New("client not initialized")
 	}
 	return cli.MarkRead(ctx, ids, ts, chat, sender)
+}
+
+func (t *WhatsMeowTransport) RequestHistorySync(ctx context.Context, anchor *types.MessageInfo, count int) (string, error) {
+	t.mu.Lock()
+	cli := t.cli
+	t.mu.Unlock()
+	if cli == nil {
+		return "", errors.New("client not initialized")
+	}
+	if anchor == nil {
+		return "", errors.New("anchor message required")
+	}
+	req := cli.BuildHistorySyncRequest(anchor, count)
+	resp, err := cli.SendPeerMessage(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return string(resp.ID), nil
+}
+
+// DownloadOnDemandHistorySync downloads, zlib-decompresses, and unmarshals an
+// ON_DEMAND HistorySyncNotification directly without calling whatsmeow's
+// DownloadHistorySync storage hooks (so whatsmeow_lid_map, contacts, pushnames,
+// and message secrets are never mutated by history blobs).
+func (t *WhatsMeowTransport) DownloadOnDemandHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {
+	if notif == nil {
+		return nil, errors.New("history sync notification is nil")
+	}
+	if notif.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND {
+		return nil, fmt.Errorf("refusing to download non-ON_DEMAND history sync type %s", notif.GetSyncType())
+	}
+	t.mu.Lock()
+	cli := t.cli
+	t.mu.Unlock()
+	if cli == nil {
+		return nil, errors.New("client not initialized")
+	}
+
+	var data []byte
+	var err error
+	if notif.InitialHistBootstrapInlinePayload != nil {
+		data = notif.InitialHistBootstrapInlinePayload
+	} else if data, err = cli.Download(ctx, notif); err != nil {
+		return nil, fmt.Errorf("failed to download on-demand history sync: %w", err)
+	}
+
+	zr, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare history sync decompression: %w", err)
+	}
+	defer zr.Close()
+
+	rawData, err := io.ReadAll(io.LimitReader(zr, MaxBackfillDecompressedBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decompress history sync: %w", err)
+	}
+	if len(rawData) > MaxBackfillDecompressedBytes {
+		return nil, fmt.Errorf("decompressed history sync exceeds %d bytes", MaxBackfillDecompressedBytes)
+	}
+
+	var hs waHistorySync.HistorySync
+	if err := proto.Unmarshal(rawData, &hs); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal history sync: %w", err)
+	}
+	if hs.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
+		return nil, fmt.Errorf("downloaded history sync had unexpected type %s", hs.GetSyncType())
+	}
+	return &hs, nil
 }
 
 func (t *WhatsMeowTransport) IsPaired() bool {

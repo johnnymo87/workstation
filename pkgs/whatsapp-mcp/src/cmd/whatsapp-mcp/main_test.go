@@ -102,3 +102,27 @@ func TestRunIncomingMetaCLIValidationAndRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected parsed CLI output: %+v", parsed)
 	}
 }
+
+func TestRunBackfillCLIValidation(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "daemon.sock")
+	var buf bytes.Buffer
+	cases := [][]string{
+		{"extra"},
+		{"--days", "0"},
+		{"--days", "91"},
+		{"--max-pages", "0"},
+		{"--max-pages", "101"},
+		{"--page-timeout", "0"},
+		{"--page-timeout", "61"},
+	}
+	for _, args := range cases {
+		err := runBackfill(args, sockPath, &buf)
+		if err == nil {
+			t.Fatalf("expected error for args %v", args)
+		}
+		var ue usageError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected usageError for args %v, got %T: %v", args, err, err)
+		}
+	}
+}
