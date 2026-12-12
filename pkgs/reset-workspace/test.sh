@@ -1,45 +1,13 @@
 #!/usr/bin/env bash
 # unwired-test(workstation-3g4j): 150 assertions, incl. two LINE-ORDER invariants S2 rests on. Registering it was TRIED AND BACKED OUT: two SIGPIPE assertions pass outside the nix sandbox and fail inside (rc 141 / disposition), and a `trap - PIPE` in the derivation did NOT fix it -- suspected process-substitution or /dev/fd behaviour. See 3g4j before retrying.
-# Unit + source-guard tests for reset-workspace's pool-aware health poll.
+# Unit + source-guard tests for reset-workspace.
 #
-# mn9r M7: after restarting opencode-serve-pool.target, readiness must be
-# confirmed for EVERY serve in the pool, not just serve-0 (:4096). The pool
-# membership is discovered at runtime from the target's `Wants=` (generated
-# from serve-pool.nix, the single source of truth) so it can't drift.
-#
-# Mirrors the pure pool_health_urls_from_wants helper and exercises it, then
-# greps default.nix so a source-level regression trips before deploy. Mirror
-# of the convention in pkgs/opencode-launch/test.sh.
+# Tests pure helpers (sentinel formatting/verdict, timestamp comparison,
+# detach decisions) and greps default.nix so source-level regressions trip
+# before deploy.
 #
 # Run: bash test.sh
 set -o errexit -o nounset -o pipefail
-
-# ---- helper under test (mirror of default.nix) ------------------------------
-# pool_health_urls_from_wants <wants-string> <fallback-url>: parse a systemd
-# `Wants=` value (space-separated unit names) and print one
-# http://127.0.0.1:<port> per opencode-serve@<port>.service instance, in order.
-# Falls back to <fallback-url> when no instances are found (e.g. the query
-# failed or the pool isn't templated), preserving the pre-pool single-serve
-# behavior. Pure (no systemd): the caller runs `systemctl show` and hands the
-# value in.
-pool_health_urls_from_wants() {
-  local wants="$1" fallback="$2" unit port
-  local urls=()
-  for unit in $wants; do
-    case "$unit" in
-      opencode-serve@*.service)
-        port="${unit#opencode-serve@}"
-        port="${port%.service}"
-        [ -n "$port" ] && urls+=("http://127.0.0.1:$port")
-        ;;
-    esac
-  done
-  if [ "${#urls[@]}" -eq 0 ]; then
-    printf '%s\n' "$fallback"
-  else
-    printf '%s\n' "${urls[@]}"
-  fi
-}
 
 fail=0
 check() { # check <desc> <expected> <actual>
@@ -47,55 +15,7 @@ check() { # check <desc> <expected> <actual>
     echo "FAIL: $1"; echo "  expected: [$2]"; echo "  actual:   [$3]"; fail=1; fi
 }
 
-fb="http://127.0.0.1:4096"
-
-# K=2 (devbox/darwin): two instances -> two URLs, in port order.
-check "K=2 pool -> both serve URLs" \
-  "http://127.0.0.1:4096 http://127.0.0.1:4097" \
-  "$(pool_health_urls_from_wants 'opencode-serve@4096.service opencode-serve@4097.service' "$fb" | tr '\n' ' ' | sed 's/ $//')"
-
-# K=4 (cloudbox): order preserved.
-check "K=4 pool -> four serve URLs" \
-  "http://127.0.0.1:4096 http://127.0.0.1:4097 http://127.0.0.1:4098 http://127.0.0.1:4099" \
-  "$(pool_health_urls_from_wants 'opencode-serve@4096.service opencode-serve@4097.service opencode-serve@4098.service opencode-serve@4099.service' "$fb" | tr '\n' ' ' | sed 's/ $//')"
-
-# K=1: single instance.
-check "K=1 pool -> one serve URL" \
-  "http://127.0.0.1:4096" \
-  "$(pool_health_urls_from_wants 'opencode-serve@4096.service' "$fb")"
-
-pool_ports_from_wants() {
-  local wants="$1" unit port
-  for unit in $wants; do
-    case "$unit" in
-      opencode-serve@*.service)
-        port="${unit#opencode-serve@}"
-        port="${port%.service}"
-        [ -n "$port" ] && printf '%s\n' "$port"
-        ;;
-    esac
-  done
-}
-
-# K=2 pool -> two ports
-check "K=2 pool -> both serve ports" \
-  "4096 4097" \
-  "$(pool_ports_from_wants 'opencode-serve@4096.service opencode-serve@4097.service' | tr '\n' ' ' | sed 's/ $//')"
-
-# K=4 pool -> four ports
-check "K=4 pool -> four serve ports" \
-  "4096 4097 4098 4099" \
-  "$(pool_ports_from_wants 'opencode-serve@4096.service opencode-serve@4097.service opencode-serve@4098.service opencode-serve@4099.service' | tr '\n' ' ' | sed 's/ $//')"
-
-# Non-pool units in Wants= are ignored.
-check "ignores unrelated Wants units for ports" \
-  "4096" \
-  "$(pool_ports_from_wants 'foo.service opencode-serve@4096.service bar.target')"
-
-# Empty / failed query -> empty
-check "empty Wants -> empty ports" "" "$(pool_ports_from_wants '')"
-
-# ---- new pure helpers under test ---------------------------------------------
+# ---- pure helpers under test -------------------------------------------------
 should_detach_destructive() {
   local no_detach="$1"
   if [ "$no_detach" = "1" ]; then
@@ -109,32 +29,6 @@ is_timestamp_increased() {
   [[ "$old" =~ ^[0-9]+$ ]] || old=0
   [[ "$new" =~ ^[0-9]+$ ]] || new=0
   [ "$new" -gt "$old" ]
-}
-
-evaluate_restart_outcome() {
-  local has_failed=0 has_unreadable=0 has_restarted=0
-  if [ "$#" -eq 0 ]; then
-    printf 'unverifiable\n'
-    return 0
-  fi
-  while [ "$#" -ge 2 ]; do
-    local old="$1" new="$2"
-    shift 2
-    if [ -z "$old" ] || [ -z "$new" ] || ! [[ "$old" =~ ^[0-9]+$ ]] || ! [[ "$new" =~ ^[0-9]+$ ]]; then
-      has_unreadable=1
-    elif ! is_timestamp_increased "$old" "$new"; then
-      has_failed=1
-    else
-      has_restarted=1
-    fi
-  done
-  if [ "$has_failed" -eq 1 ]; then
-    printf 'verified-failed\n'
-  elif [ "$has_unreadable" -eq 1 ] || [ "$has_restarted" -eq 0 ]; then
-    printf 'unverifiable\n'
-  else
-    printf 'verified-restarted\n'
-  fi
 }
 
 format_sentinel() {
@@ -251,19 +145,6 @@ check "timestamp increased: 100 -> 100 -> false" \
 check "timestamp increased: 0 -> 50 -> true" \
   "0" "$(is_timestamp_increased 0 50 && echo 0 || echo 1)"
 
-check "restart eval: all ports restarted -> verified-restarted" \
-  "verified-restarted" "$(evaluate_restart_outcome 100 200 105 205)"
-check "restart eval: one port failed -> verified-failed" \
-  "verified-failed" "$(evaluate_restart_outcome 100 200 100 100)"
-check "restart eval: one port unreadable before -> unverifiable" \
-  "unverifiable" "$(evaluate_restart_outcome 100 200 "" 200)"
-check "restart eval: one port unreadable after -> unverifiable" \
-  "unverifiable" "$(evaluate_restart_outcome 100 200 100 "")"
-check "restart eval: mixed failed + unreadable -> verified-failed" \
-  "verified-failed" "$(evaluate_restart_outcome 100 100 "" 200)"
-check "restart eval: no ports -> unverifiable" \
-  "unverifiable" "$(evaluate_restart_outcome)"
-
 # Health-poll pause idiom test: prove read -t 0.5 < <(:) does not pause (< 50ms) while sleep 0.1 genuinely pauses (>= 80ms)
 t0=$(date +%s%N)
 read -t 0.5 -r _ < <(:) 2>/dev/null || true
@@ -285,58 +166,8 @@ check "sentinel format: ok" \
   "ok 2026-07-24T12:00:00Z pid=1234" \
   "$(format_sentinel ok 2026-07-24T12:00:00Z 1234)"
 check "sentinel format: failed" \
-  "failed 2026-07-24T12:00:00Z pid=1234 phase=restart-pool" \
-  "$(format_sentinel failed 2026-07-24T12:00:00Z 1234 restart-pool)"
-
-# ---- scope + discovery mirrors (stubbed systemctl) ---------------------------
-# pool_scope / discover_pool_urls mirrors (lockstep with default.nix). A shell
-# function named `systemctl` shadows the real binary for the rest of this
-# script, so these run hermetically on any host. NOTE: the system branch's
-# empty-wants -> sudo-fallback path is NOT exercised here (the absolute
-# /run/wrappers/bin/sudo path is not stub-able, and calling it for real would
-# make the test host-dependent — on cloudbox it would return the REAL pool).
-# Empty-wants -> $OPENCODE_URL fallback is covered by the pure
-# pool_health_urls_from_wants checks above.
-systemctl() { # test stub; cases match the exact "$*" of each source call site
-  case "$*" in
-    "--user is-active --quiet opencode-serve-pool.target") return "${STUB_USER_ACTIVE_RC:-1}" ;;
-    "--user show -p Wants --value opencode-serve-pool.target") printf '%s\n' "${STUB_USER_WANTS:-}" ;;
-    "show -p Wants --value opencode-serve-pool.target") printf '%s\n' "${STUB_SYS_WANTS:-}" ;;
-    *) echo "unexpected systemctl call in test: $*" >&2; return 1 ;;
-  esac
-}
-
-pool_scope() {
-  if systemctl --user is-active --quiet opencode-serve-pool.target 2>/dev/null; then
-    printf 'user\n'
-  else
-    printf 'system\n'
-  fi
-}
-
-discover_pool_urls() {
-  local scope="$1" wants
-  if [ "$scope" = "user" ]; then
-    wants="$(systemctl --user show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-  else
-    wants="$(systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-    if [ -z "$wants" ]; then
-      wants="$(/run/wrappers/bin/sudo -n systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-    fi
-  fi
-  pool_health_urls_from_wants "$wants" "$OPENCODE_URL"
-}
-
-OPENCODE_URL="$fb"  # discover_pool_urls reads this global, same as the source
-
-check "pool_scope: active user target -> user"   "user"   "$(STUB_USER_ACTIVE_RC=0 pool_scope)"
-check "pool_scope: no user target -> system"     "system" "$(STUB_USER_ACTIVE_RC=1 pool_scope)"
-check "discover: user scope K=2 (devbox)" \
-  "http://127.0.0.1:4096 http://127.0.0.1:4097" \
-  "$(STUB_USER_WANTS='opencode-serve@4096.service opencode-serve@4097.service' discover_pool_urls user | tr '\n' ' ' | sed 's/ $//')"
-check "discover: system scope K=4 (cloudbox, unprivileged read)" \
-  "http://127.0.0.1:4096 http://127.0.0.1:4097 http://127.0.0.1:4098 http://127.0.0.1:4099" \
-  "$(STUB_SYS_WANTS='opencode-serve@4096.service opencode-serve@4097.service opencode-serve@4098.service opencode-serve@4099.service' discover_pool_urls system | tr '\n' ' ' | sed 's/ $//')"
+  "failed 2026-07-24T12:00:00Z pid=1234 phase=restart-goose" \
+  "$(format_sentinel failed 2026-07-24T12:00:00Z 1234 restart-goose)"
 
 # ---- source guards (default.nix) --------------------------------------------
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -365,17 +196,18 @@ if [ -f "$default_nix" ]; then
   want_grep "log helper is EIO proof"                     'printf '\''[reset-workspace] %s\n'\'' "$*" >&2 || true'
   want_grep "clears sentinel before setsid re-exec"       'rm -f "$SENTINEL_PATH"'
   want_grep "atomic sentinel write via mktemp and mv"     'mktemp "/tmp/reset-workspace-status.XXXXXX"'
-  want_grep "source defines pool_ports_from_wants"       'pool_ports_from_wants() {'
-  want_grep "source defines get_pool_wants"               'get_pool_wants() {'
-  want_grep "source defines pool_health_urls_from_wants" 'pool_health_urls_from_wants() {'
-  want_grep "source reads the pool target Wants="         'show -p Wants --value opencode-serve-pool.target'
-  want_grep "source defines pool_scope"                    'pool_scope() {'
-  want_grep "source defines discover_pool_urls"            'discover_pool_urls() {'
-  want_grep "pool discovery reads Wants unprivileged first" 'wants="$(systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"'
-  want_grep "pool discovery sudo fallback never prompts"    'sudo -n systemctl show'
-  want_grep "pool_scope checks the user pool target"       'systemctl --user is-active --quiet opencode-serve-pool.target'
-  want_grep "pool discovery user-scope read"               'wants="$(systemctl --user show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"'
-  want_grep "pool discovery parses via the pure helper"    'pool_health_urls_from_wants "$wants" "$OPENCODE_URL"'
+  refuse_grep "source omits pool_ports_from_wants"       'pool_ports_from_wants() {'
+  refuse_grep "source omits get_pool_wants"               'get_pool_wants() {'
+  refuse_grep "source omits pool_health_urls_from_wants" 'pool_health_urls_from_wants() {'
+  refuse_grep "source omits pool target Wants"           'show -p Wants --value opencode-serve-pool.target'
+  refuse_grep "source omits pool_scope"                  'pool_scope() {'
+  refuse_grep "source omits discover_pool_urls"          'discover_pool_urls() {'
+  refuse_grep "source omits discover_pool_ports"         'discover_pool_ports() {'
+  refuse_grep "source omits get_unit_monotonic_ts"       'get_unit_monotonic_ts() {'
+  refuse_grep "source omits restart_pool_target"         'restart_pool_target() {'
+  refuse_grep "source omits opencode-serve-auth-sh"      'opencode-serve-auth-sh'
+  refuse_grep "source omits serve_auth_load"             'serve_auth_load'
+  refuse_grep "source omits OPENCODE_URL"                'OPENCODE_URL'
   refuse_grep "no non-pausing read in health poll"        '< <(:)'
   want_grep "health poll pauses via sleep"               'sleep 0.5'
   # workstation-px2p & workstation-3smg: process detachment & sentinel status
@@ -396,7 +228,8 @@ if [ -f "$default_nix" ]; then
   refuse_grep "PID-based restart comparison not used"     'MainPID'
   want_grep_func_content "cleanup_trap checks OWNS_SENTINEL" "cleanup_trap" "OWNS_SENTINEL"
   want_grep_func_content "update_sentinel checks OWNS_SENTINEL" "update_sentinel" "OWNS_SENTINEL"
-  want_grep "source defines evaluate_restart_outcome"     'evaluate_restart_outcome() {'
+  want_grep "source defines is_timestamp_increased"      'is_timestamp_increased() {'
+  refuse_grep "source omits evaluate_restart_outcome"     'evaluate_restart_outcome() {'
   refuse_grep "does not retry on unverifiable"            'pool restart assertion failed or unverified'
 
   # The sentinel must be written before pkill

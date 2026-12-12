@@ -1,5 +1,4 @@
 { pkgs
-, opencode-serve-auth-sh ? pkgs.callPackage ../opencode-serve-auth-sh { }
 , turn-cut-notice ? pkgs.callPackage ../turn-cut-notice { }
 }:
 
@@ -20,18 +19,12 @@ pkgs.writeShellApplication {
   text = ''
     # reset-workspace [--yes]
     #
-    # Tear down all nvims and opencode sessions, restart the opencode serve pool
-    # (opencode-serve-pool.target) and the goose serve (goose-serve.service,
-    # when the host has one), bring nvims back up as `nvims`. See:
+    # Tear down all nvims, restart goose-serve (goose-serve.service, when the host
+    # has one), bring nvims back up as `nvims`. See:
     # docs/plans/2026-04-24-reset-workspace-design.md
     #
     # --yes  Skip the confirmation prompt (used by the nightly systemd unit).
 
-    # shellcheck disable=SC1091  # sourced from a nix store path shellcheck cannot follow
-    source "${opencode-serve-auth-sh}"
-    serve_auth_load
-
-    OPENCODE_URL="''${OPENCODE_URL:-http://127.0.0.1:4096}"
     # goose-serve's unauthenticated liveness endpoint (/acp needs the secret).
     GOOSE_STATUS_URL="''${GOOSE_STATUS_URL:-http://127.0.0.1:4080/status}"
     GOOSE_UNIT="goose-serve.service"
@@ -50,100 +43,10 @@ pkgs.writeShellApplication {
       exit 1
     }
 
-    # pool_health_urls_from_wants <wants-string> <fallback-url>: parse a systemd
-    # `Wants=` value (space-separated unit names) and print one
-    # http://127.0.0.1:<port> per opencode-serve@<port>.service instance, in
-    # order. Falls back to <fallback-url> when no instances are found (e.g. the
-    # query failed or the pool isn't templated), preserving the pre-pool
-    # single-serve behavior. Pure (no systemd): the caller runs `systemctl show`
-    # and hands the value in (kept in lockstep with pkgs/reset-workspace/test.sh).
-    pool_health_urls_from_wants() {
-      local wants="$1" fallback="$2" unit port
-      local urls=()
-      for unit in $wants; do
-        case "$unit" in
-          opencode-serve@*.service)
-            port="''${unit#opencode-serve@}"
-            port="''${port%.service}"
-            [ -n "$port" ] && urls+=("http://127.0.0.1:$port")
-            ;;
-        esac
-      done
-      if [ "''${#urls[@]}" -eq 0 ]; then
-        printf '%s\n' "$fallback"
-      else
-        printf '%s\n' "''${urls[@]}"
-      fi
-    }
-
-    # pool_ports_from_wants <wants-string>: parse systemd Wants= string and print
-    # port numbers for opencode-serve@<port>.service units in order. Pure helper.
-    pool_ports_from_wants() {
-      local wants="$1" unit port
-      for unit in $wants; do
-        case "$unit" in
-          opencode-serve@*.service)
-            port="''${unit#opencode-serve@}"
-            port="''${port%.service}"
-            [ -n "$port" ] && printf '%s\n' "$port"
-            ;;
-        esac
-      done
-    }
-
-    # pool_scope: echo "user" when the per-user pool target is active on this
-    # host (devbox), else "system" (cloudbox, where the pool is a system
-    # target).
-    # Single source of truth for which systemctl scope owns
-    # opencode-serve-pool.target, so the restart and the readiness poll can
-    # never disagree.
-    # `systemctl --user` needs XDG_RUNTIME_DIR; the detach re-exec above
-    # guarantees it. If the detach fell back to in-place, misdetecting "system"
-    # on devbox dies at restart exactly as the old inline detection did.
-    pool_scope() {
-      if systemctl --user is-active --quiet opencode-serve-pool.target 2>/dev/null; then
-        printf 'user\n'
-      else
-        printf 'system\n'
-      fi
-    }
-
-    # get_pool_wants <scope>: read Wants= for opencode-serve-pool.target via systemctl.
-    get_pool_wants() {
-      local scope="$1" wants=""
-      if [ "$scope" = "user" ]; then
-        wants="$(systemctl --user show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-      else
-        wants="$(systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-        if [ -z "$wants" ]; then
-          wants="$(/run/wrappers/bin/sudo -n systemctl show -p Wants --value opencode-serve-pool.target 2>/dev/null || true)"
-        fi
-      fi
-      printf '%s\n' "$wants"
-    }
-
-    # discover_pool_urls <scope>: print one http://127.0.0.1:<port> health URL
-    # per pool serve, in port order, by reading the target's Wants= via the
-    # given systemctl scope and parsing it with pool_health_urls_from_wants.
-    # Degrades to $OPENCODE_URL when discovery yields nothing (pre-pool behavior).
-    discover_pool_urls() {
-      local scope="$1" wants
-      wants="$(get_pool_wants "$scope")"
-      pool_health_urls_from_wants "$wants" "$OPENCODE_URL"
-    }
-
-    # discover_pool_ports <scope>: print instance port numbers (e.g. 4096 4097)
-    # for opencode-serve@<port>.service units in Wants=.
-    discover_pool_ports() {
-      local scope="$1" wants
-      wants="$(get_pool_wants "$scope")"
-      pool_ports_from_wants "$wants"
-    }
-
     # should_detach_destructive <no_detach_env>: pure predicate deciding whether
     # the destructive phase should re-exec under setsid into a new session.
     # Detaches whenever RESET_WORKSPACE_NO_DETACH!=1. The tty_nr gate was removed
-    # because pipe-stdio (e.g. opencode agent bash tools) has tty_nr=0 and needs
+    # because pipe-stdio (e.g. agent bash tools) has tty_nr=0 and needs
     # stdio redirection protection from setsid logfile re-exec; synchronous UX is
     # preserved by tail --pid follow. Nightly stays inline via RESET_WORKSPACE_NO_DETACH=1.
     should_detach_destructive() {
@@ -233,63 +136,12 @@ pkgs.writeShellApplication {
       [ "$new" -gt "$old" ]
     }
 
-    # evaluate_restart_outcome <old_ts1> <new_ts1> [<old_ts2> <new_ts2> ...]:
-    # pure predicate evaluating pool restart outcome across all port timestamp pairs.
-    # Returns:
-    #   "verified-restarted" when all ports strictly increased
-    #   "verified-failed" when at least one port timestamp did NOT increase
-    #   "unverifiable" when any timestamp read was missing/unreadable (and no port failed)
-    evaluate_restart_outcome() {
-      local has_failed=0 has_unreadable=0 has_restarted=0
-      if [ "$#" -eq 0 ]; then
-        printf 'unverifiable\n'
-        return 0
-      fi
-      while [ "$#" -ge 2 ]; do
-        local old="$1" new="$2"
-        shift 2
-        if [ -z "$old" ] || [ -z "$new" ] || ! [[ "$old" =~ ^[0-9]+$ ]] || ! [[ "$new" =~ ^[0-9]+$ ]]; then
-          has_unreadable=1
-        elif ! is_timestamp_increased "$old" "$new"; then
-          has_failed=1
-        else
-          has_restarted=1
-        fi
-      done
-      if [ "$has_failed" -eq 1 ]; then
-        printf 'verified-failed\n'
-      elif [ "$has_unreadable" -eq 1 ] || [ "$has_restarted" -eq 0 ]; then
-        printf 'unverifiable\n'
-      else
-        printf 'verified-restarted\n'
-      fi
-    }
-
-    # get_unit_monotonic_ts <scope> <port>: read ExecMainStartTimestampMonotonic for
-    # opencode-serve@<port>.service. Returns empty string if read failed.
-    get_unit_monotonic_ts() {
-      local scope="$1" port="$2" ts=""
-      if [ "$scope" = "user" ]; then
-        ts="$(systemctl --user show -p ExecMainStartTimestampMonotonic --value "opencode-serve@$port.service" 2>/dev/null || true)"
-      else
-        ts="$(systemctl show -p ExecMainStartTimestampMonotonic --value "opencode-serve@$port.service" 2>/dev/null || true)"
-        if [ -z "$ts" ]; then
-          ts="$(/run/wrappers/bin/sudo -n systemctl show -p ExecMainStartTimestampMonotonic --value "opencode-serve@$port.service" 2>/dev/null || true)"
-        fi
-      fi
-      if [[ "$ts" =~ ^[1-9][0-9]*$ ]]; then
-        printf '%s\n' "$ts"
-      else
-        printf '\n'
-      fi
-    }
-
     # ---- Turn-cut notices (workstation-dg6) ----
-    # A turn running when Step 5 or Step 6 restarts its serve dies with the
-    # process: the agent loop is in memory, a pending `question` is lost, and
-    # nothing re-prompts the agent, so a worker mid-task just stops. Right before
-    # each restart we record which sessions had a turn in flight; once the serves
-    # are back, each one gets a swarm message (via pigeon) saying its turn was cut
+    # A turn running when Step 6 restarts goose-serve dies with the process:
+    # the agent loop is in memory, a pending `question` is lost, and nothing
+    # re-prompts the agent, so a worker mid-task just stops. Right before
+    # each restart we record which sessions had a turn in flight; once the serve
+    # is back, each one gets a swarm message (via pigeon) saying its turn was cut
     # and what to do. Every step here is NON-FATAL: a failure logs a WARNING and
     # the reset carries on. Design: docs/plans/2026-11-24-reset-turn-cut-notice.md
     TURN_CUT_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/reset-workspace"
@@ -327,38 +179,14 @@ pkgs.writeShellApplication {
       return 0
     }
 
-    # restart_pool_target <scope>: issue systemctl restart on opencode-serve-pool.target
-    # with bounded 3 attempts and 1s backoff (cheap insurance, not the fix).
-    restart_pool_target() {
-      local scope="$1" attempt ok=0
-      for attempt in 1 2 3; do
-        log "  restarting opencode-serve-pool.target (attempt $attempt/3)..."
-        if [ "$scope" = "user" ]; then
-          if systemctl --user restart opencode-serve-pool.target; then
-            ok=1; break
-          fi
-        else
-          if /run/wrappers/bin/sudo systemctl restart opencode-serve-pool.target; then
-            ok=1; break
-          fi
-        fi
-        log "  WARNING: restart attempt $attempt failed; retrying in 1s..."
-        sleep 1
-      done
-      if [ "$ok" -ne 1 ]; then
-        die "failed to restart opencode-serve-pool target after 3 attempts"
-      fi
-    }
-
     # ---- Process detachment: re-exec into a fresh user systemd scope ----
     # This script kills processes that are likely to be ancestors of its own
-    # invoker — specifically nvim (step 3: pkill -9 -u dev -x nvim) and the
-    # opencode serve pool (step 5: systemctl restart opencode-serve-pool.target,
-    # whose PartOf= instances are killed cgroup-wide by default).
+    # invoker — specifically nvim (step 3: pkill -9 -u dev -x nvim) and
+    # goose-serve (step 6: systemctl restart goose-serve.service).
     #
     # `systemd-run --user --scope` wraps us in a transient .scope unit that:
     #   - Lives in /user.slice/.../app.slice/run-pXXX.scope (a fresh cgroup,
-    #     outside every opencode-serve@<port>.service instance's cgroup)
+    #     outside goose-serve.service's cgroup)
     #   - Is reparented under user@1000.service (no nvim ancestor)
     #
     # Note (workstation-px2p): `systemd-run --user --scope` provides CGROUP
@@ -424,8 +252,7 @@ pkgs.writeShellApplication {
           cat <<EOF
 Usage: reset-workspace [--yes]
 
-Tear down all nvims and opencode sessions, restart the opencode serve pool
-(opencode-serve-pool.target) and goose-serve.service (if present), bring
+Tear down all nvims, restart goose-serve.service (if present), bring
 nvims back up as \`nvims\`.
 
   --yes, -y    Skip the confirmation prompt.
@@ -543,9 +370,9 @@ EOF
     # reassuring "max 1".
     #
     # It starts here -- inside the destructive tail, i.e. AFTER the setsid/scope
-    # re-exec -- deliberately. Started any earlier, a manual run launched from a
-    # serve cgroup would lose its watcher to the pool restart mid-reset and
-    # under-report its own concurrency, which is worse than not measuring.
+    # re-exec -- deliberately. Started any earlier, a manual run launched from an
+    # agent cgroup would lose its watcher mid-reset and under-report its own
+    # concurrency, which is worse than not measuring.
     SHADA_WATCH_LOG=""
     SHADA_WATCH_PID=""
     shada_watch_start() {
@@ -869,9 +696,8 @@ EOF5
     fi
 
     # ---- Step 3.4: Tear down the lgtm junk-drawer tmux session ----
-    # lgtm confines its OpenCode launches to a tmux session literally named
-    # `lgtm` (see lgtm src/dispatch.ts LGTM_TMUX_SESSION + workstation
-    # oc-auto-attach --tmux-session). We tear it down for memory hygiene.
+    # lgtm confines its launches to a tmux session literally named
+    # `lgtm` (see lgtm src/dispatch.ts LGTM_TMUX_SESSION). We tear it down for memory hygiene.
     # `=lgtm` is an exact match, so a session named e.g. `lgtm-foo` is untouched.
     #
     # This was Step 1.5, in the interactive head, until workstation-n0yh.1.
@@ -1057,16 +883,16 @@ EOF2
     fi
 
     # ---- Step 4: Prune merged launch worktrees ----
-    # opencode-launch --worktree (Phase 3.5) lands writable sessions in a fresh
-    # `work` worktree and leaves the worktree+branch behind on the happy path.
+    # Agent launch worktrees (Phase 3.5) land writable sessions in a fresh
+    # `work` worktree and leave the worktree+branch behind on the happy path.
     # reset-workspace is the named pruning OWNER for that lifecycle (design M1c):
     # `work --prune-merged` reclaims only worktrees whose branch is fully merged
     # into origin/<trunk> AND whose tree is clean AND that is past a 3-day
-    # grace period AND that no recent opencode session sits in. (Merged+clean
+    # grace period AND that no recent session sits in. (Merged+clean
     # alone was not enough: a fresh branch with no commits reads as merged, and
     # that removed four live sessions' worktrees on 2026-09-29.) v1 scope: the
     # mono primary root, where the read-only-main guard lives and churn matters. Best-effort: a failure here never fails the reset.
-    # Moved before Step 5 so a pool-death restart/health failure cannot skip it.
+    # Moved before goose restart so a restart/health failure cannot skip it.
     # (`work` is found on the inherited PATH, not runtimeInputs.)
     update_sentinel "started" "prune"
     MONO_ROOT="''${HOME}/projects/mono"
@@ -1079,17 +905,15 @@ EOF2
       log "skipping worktree prune (work not on PATH or $MONO_ROOT is not a git repo)"
     fi
 
-    # ---- Step 5: OpenCode serve pool restart removed (workstation-i0hi.6, T5 soak) ----
-    # OpenCode runtime units are stopped for the reversible 1-week soak; helpers
-    # stay intact until Wave 6 (T7b).
+    # Step 5: opencode serve pool restart was removed with opencode's retirement (workstation-i0hi.8).
 
     # ---- Step 6: Restart goose-serve ----
     # goose sessions run on their own serve (goose-serve.service, :4080), which
-    # needs the same nightly bounce as the opencode pool: memory hygiene, and on
-    # cloudbox the unit sets restartIfChanged=false, so a rebuild never restarts
-    # it and a goose/unit change otherwise waits for a manual bounce. 03:00 is
-    # the quiet window that comment asks for. A bounce kills any in-flight goose
-    # turn (goose has no cancel), the same cost the pool restart imposes.
+    # needs a nightly bounce: memory hygiene, and on cloudbox the unit sets
+    # restartIfChanged=false, so a rebuild never restarts it and a goose/unit
+    # change otherwise waits for a manual bounce. 03:00 is the quiet window that
+    # comment asks for. A bounce kills any in-flight goose turn (goose has no
+    # cancel).
     #
     # It is a SYSTEM unit on both NixOS hosts, so it needs sudo. Both hosts have
     # passwordless sudo, so both get bounced (on devbox the nightly unit has
@@ -1108,8 +932,7 @@ EOF2
     # being *alive* says nothing about whether it reconnected (it logs retry
     # failures at debug and retries forever), we wait for the success line.
     #
-    # Runs AFTER the opencode pool so a goose failure cannot cost the pool its
-    # restart. A failure here is recorded and raised at the very end, after the
+    # A failure here is recorded and raised at the very end, after the
     # ShaDa report, so the sentinel still shows phase=restart-goose.
     update_sentinel "started" "restart-goose"
     GOOSE_FAILED=""
@@ -1133,8 +956,7 @@ EOF2
         # restart then "succeeds" with nothing running. Not a failure.
         log "  $GOOSE_UNIT start condition not met on this host; nothing to health-check"
       else
-        # --max-time for the same reason as the pool poll: one hung curl must
-        # not wedge the reset.
+        # --max-time: one hung curl must not wedge the reset.
         GOOSE_DEADLINE=$(($(date +%s) + 30))
         goose_healthy=0
         while [ "$(date +%s)" -lt "$GOOSE_DEADLINE" ]; do

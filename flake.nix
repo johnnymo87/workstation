@@ -179,11 +179,8 @@
       oc-auto-attach = p.callPackage ./pkgs/oc-auto-attach { };
       oc-context = p.callPackage ./pkgs/oc-context { };
       agent-model-signature = p.callPackage ./pkgs/agent-model-signature { };
-      oc-attach-reap = p.callPackage ./pkgs/oc-attach-reap { };
       oc-search = p.callPackage ./pkgs/oc-search { };
       oc-cost = p.callPackage ./pkgs/oc-cost { };
-      oc-mcp-enable = p.callPackage ./pkgs/oc-mcp-enable { };
-      oc-scoped-shell = p.callPackage ./pkgs/oc-scoped-shell { };
       oc-revive = p.callPackage ./pkgs/oc-revive { };
       oc-session-list = p.callPackage ./pkgs/oc-session-list { };
       oc-tags = p.callPackage ./pkgs/oc-tags { };
@@ -192,27 +189,11 @@
       goose-poll-guard = p.callPackage ./pkgs/goose-poll-guard { };
       # The honk rev the probe tests is the honk this flake deploys.
       goose-upgrade-probe = p.callPackage ./pkgs/goose-upgrade-probe { honkRev = honk.rev; };
-      oc-throwaway-serve = p.callPackage ./pkgs/oc-throwaway-serve { };
-      opencode-frontdoor = p.callPackage ./pkgs/opencode-frontdoor { };
       lgtm-mono = p.callPackage ./pkgs/lgtm-mono { };
-      # NOTE: `opencode-frontdoor-route-gate` is deliberately NOT exposed here.
-      # It needs the PINNED opencode, and that pin lives in
-      # `users/dev/home.base.nix` (edited in place by
-      # .github/workflows/update-opencode-patched.yml, so it must not be moved).
-      # Exposing a flake output would require a second copy of the pin here, which
-      # the updater would not bump — the gate would then silently validate a STALE
-      # binary while the pool ran the new one: green and wrong, at exactly the
-      # moment the gate exists for. The gate is instantiated in home.base.nix
-      # against the real pin; `pkgs/opencode-frontdoor/test.sh` runs the same
-      # check on demand.
-      opencode-launch = p.callPackage ./pkgs/opencode-launch { };
-      opencode-serve-auth-sh = p.callPackage ./pkgs/opencode-serve-auth-sh { };
       cdp-focus-proxy = p.callPackage ./pkgs/cdp-focus-proxy { };
       reset-workspace = p.callPackage ./pkgs/reset-workspace { };
       turn-cut-notice = p.callPackage ./pkgs/turn-cut-notice { };
       inherit ro-shell;
-      self-compact-plugin = p.callPackage ./pkgs/self-compact-plugin { };
-      session-state-plugin = p.callPackage ./pkgs/session-state-plugin { };
       slack-mcp-server = p.callPackage ./pkgs/slack-mcp-server { };
       whatsapp-mcp = p.callPackage ./pkgs/whatsapp-mcp { };
       teamclaude = p.callPackage ./pkgs/teamclaude { };
@@ -231,50 +212,6 @@
       allProjects;
     # All systems we target
     systems = [ devboxSystem darwinSystem ];
-
-    pluginSrc = ./assets/opencode/plugins;
-
-    # node_modules INCLUDING devDependencies, for the TypeScript test checks
-    # below. Deliberately a SECOND deps stage rather than a reuse of the one in
-    # pkgs/opencode-plugin-bundle: that one passes `--omit=dev` because a
-    # shipped bundle needs no test tooling, and vitest lives in
-    # devDependencies. Sharing a single stage would mean either shipping test
-    # tooling into every plugin bundle or having no vitest to run here.
-    #
-    # Built with `importNpmLock.buildNodeModules` (not buildNpmPackage +
-    # npmDepsHash) to match the convention pkgs/opencode-plugin-bundle
-    # documents at length: each dep is fetched by the lockfile's own SRI
-    # integrity, so there is NO output hash to maintain and a nixpkgs nodejs
-    # bump can at most trigger a rebuild, never a hash mismatch.
-    pluginTestNodeModules = devboxPkgs.importNpmLock.buildNodeModules {
-      package = devboxPkgs.lib.importJSON (pluginSrc + "/package.json");
-      packageLock = devboxPkgs.lib.importJSON (pluginSrc + "/package-lock.json");
-      nodejs = devboxPkgs.nodejs;
-      derivationArgs = {
-        pname = "opencode-plugin-node-modules-dev";
-        version = "0.1.0";
-      };
-    };
-
-    frontdoorSrc = ./pkgs/opencode-frontdoor;
-
-    # node_modules INCLUDING devDependencies, for the frontdoor vitest check.
-    #
-    # pkgs/opencode-frontdoor/default.nix builds the SHIPPED artifact with
-    # buildNpmPackage + a pinned npmDepsHash; this is a separate deps stage for
-    # the same reason the plugin one above is separate from the bundle's. It
-    # also uses importNpmLock rather than a second npmDepsHash on purpose: a
-    # hash is a thing to maintain and to get wrong, and the lockfile's own SRI
-    # integrity already pins every dep.
-    frontdoorTestNodeModules = devboxPkgs.importNpmLock.buildNodeModules {
-      package = devboxPkgs.lib.importJSON (frontdoorSrc + "/package.json");
-      packageLock = devboxPkgs.lib.importJSON (frontdoorSrc + "/package-lock.json");
-      nodejs = devboxPkgs.nodejs_22;
-      derivationArgs = {
-        pname = "opencode-frontdoor-node-modules-dev";
-        version = "1.0.0";
-      };
-    };
 
     lgtmMonoSrc = ./pkgs/lgtm-mono;
 
@@ -348,92 +285,6 @@
       nixos-devbox = self.nixosConfigurations.devbox.config.system.build.toplevel;
       nixos-cloudbox = self.nixosConfigurations.cloudbox.config.system.build.toplevel;
 
-      # ---- pkgs/opencode-frontdoor vitest suite (bead workstation-5m47) ----
-      #
-      # WHY THIS EXISTS: 25 test files and 496 assertions covering the routing
-      # layer every consumer is required to go through -- the repo's largest
-      # untested surface -- ran NOWHERE. The suite was believed un-runnable as a
-      # nix check because it binds loopback sockets; that belief was wrong, and
-      # the counter-example was already in the tree (pkgs/opencode-frontdoor/
-      # route-gate.nix boots a real opencode serve on 127.0.0.1 inside the
-      # sandbox, and depends on the sandbox's private network namespace to make
-      # a FIXED port safe). Only the `npm ci` half was a real obstacle, and
-      # importNpmLock removes it.
-      #
-      # Two properties worth knowing before editing:
-      #
-      #   - This lives under checks.${devboxSystem}, so it is evaluated for
-      #     aarch64-linux only and darwin never sees it. The loopback tests
-      #     lean on the Linux sandbox's private network namespace; if a darwin
-      #     checks leg is ever added, do not assume this one travels.
-      #   - It copies the whole ${self} (see below), so it REBUILDS on any
-      #     change anywhere in the repo, and 25 socket-driven integration
-      #     files now gate every PR. That is the deliberate trade for
-      #     hermeticity, but it does promote any flakiness in this suite into
-      #     a repo-wide blocker. If one turns out flaky, fix or delete it --
-      #     do not skip it, which the skip census below refuses anyway.
-      frontdoor-vitest = devboxPkgs.runCommand "frontdoor-vitest-tests" {
-        nativeBuildInputs = [ devboxPkgs.nodejs_22 devboxPkgs.diffutils ];
-      } ''
-        # Copies the whole ${self}, not just the frontdoor directory, for the
-        # same reason plugin-vitest does: test/wire-text.test.ts:160 resolves
-        # `../../..` to the repo root to assert the operator runbook it points
-        # at exists. Measured: with only the package directory, that one case
-        # fails ENOENT while the other 495 pass.
-        cp -r --no-preserve=mode,ownership ${self} ./repo
-        cd ./repo/pkgs/opencode-frontdoor
-
-        # A symlink FARM, not a symlink to the store directory. vitest writes a
-        # results cache to node_modules/.vite, and with `ln -s` that resolves
-        # into the read-only store: EACCES, raised as an unhandled error that
-        # fails the run AFTER every test has already passed. `cp -rs` gives real
-        # (writable) directories whose leaves are symlinks into the store, so
-        # the cache write lands in the build dir. Version-independent, unlike
-        # pinning vitest's cacheDir flag.
-        cp -rs ${frontdoorTestNodeModules}/node_modules ./node_modules
-        # cp copies the SOURCE's mode, and store directories are r-x: without
-        # this the farm is as unwritable as the symlink was, and the EACCES
-        # comes back at the same place.
-        chmod -R u+w ./node_modules
-        export HOME="$TMPDIR/home"
-        mkdir -p "$HOME"
-
-        # Typecheck FIRST, and note it is not redundant with the package build.
-        # default.nix compiles tsconfig.build.json, which excludes test/ -- so
-        # the type-correctness of 25 test files was checked by nothing in CI
-        # either. `npm run typecheck` is tsconfig.json, which includes them.
-        node_modules/.bin/tsc --noEmit
-
-        node_modules/.bin/vitest run \
-          --reporter=default \
-          --reporter=json --outputFile.json="$TMPDIR/vitest.json"
-
-        # Same two assertions as plugin-vitest below, for the same reasons: a
-        # green runner is not evidence that anything ran. (1) nothing was
-        # skipped -- vitest exits 0 over a `describe.skip` and leaves the file
-        # in testResults, so a skip is invisible to both the exit code and the
-        # file-set check. (2) the set of files vitest EXECUTED equals the
-        # *.test.ts files on disk -- a set and not a count, because the failure
-        # being defended against is whole-file exclusion by the include
-        # pattern, which a count cannot see and which invites a reviewer to
-        # "fix" it by bumping the number.
-        node -e 'const fs=require("fs"),path=require("path");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!(j.numTotalTests>0)){console.error("GATE FAILURE: vitest reported 0 tests.");process.exit(1)}if(j.numPendingTests>0||j.numTodoTests>0){console.error("GATE FAILURE: "+j.numPendingTests+" skipped and "+j.numTodoTests+" todo test(s). A skipped test is not a passing one; un-skip it or delete it.");process.exit(1)}console.log(j.testResults.map(function(r){return path.relative(process.cwd(),r.name)}).sort().join("\n"))' \
-          "$TMPDIR/vitest.json" > "$TMPDIR/ran.txt"
-
-        find test -name '*.test.ts' -type f | sort > "$TMPDIR/ondisk.txt"
-
-        if ! diff -u --label "on disk" --label "actually ran" "$TMPDIR/ondisk.txt" "$TMPDIR/ran.txt"; then
-          echo "" >&2
-          echo "GATE FAILURE: the *.test.ts files on disk are not the files vitest ran." >&2
-          echo "  A '-' line is a file that EXISTS but was NOT RUN -- silently excluded" >&2
-          echo "    by vitest's include pattern. That is the defect this check ends." >&2
-          echo "  A '+' line is a file vitest ran that this check did not expect --" >&2
-          echo "    most likely the on-disk glob above needs widening." >&2
-          exit 1
-        fi
-        touch $out
-      '';
-
       # ---- pkgs/lgtm-mono vitest suite ----
       lgtm-mono-vitest = devboxPkgs.runCommand "lgtm-mono-vitest-tests" {
         nativeBuildInputs = [
@@ -473,23 +324,6 @@
           echo "    most likely the on-disk glob above needs widening." >&2
           exit 1
         fi
-        touch $out
-      '';
-
-      # Phase 9.2 opacity guard. Bash-only, so it adds seconds to the ARM leg that
-      # already spends ~3 min realising the three configurations above.
-      #
-      # WHY THIS EXISTS: the guard was written in Phase 9.2 and then enforced
-      # NOWHERE -- no flake check, no CI step, no canary. It sat red on main from
-      # #217 (which added a devbox door, and with it two unmarked sites) until
-      # 2026-08-01 and nothing noticed. A guard nothing runs is documentation with
-      # a shebang.
-      frontdoor-opacity = devboxPkgs.runCommand "frontdoor-opacity-guard" {
-        nativeBuildInputs = [ devboxPkgs.bash ];
-      } ''
-        cd ${self}
-        bash users/dev/test-frontdoor-opacity.sh
-        bash users/dev/test-frontdoor-opacity-guard.sh
         touch $out
       '';
 
@@ -588,76 +422,6 @@
         }
         grep -q '^Ran 11 tests' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: expected 11 tests; a suite that stops asserting still prints OK." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # ---- pkgs/oc-attach-reap (bead workstation-o5s1.14) ------------------
-      #
-      # This tool SENDS SIGTERM, so its suite is about the ways it could kill
-      # the wrong processes rather than about the happy path: a stale or
-      # unreadable oracle, a TUI on another door, a TUI a human is typing in,
-      # and a process whose age cannot be established. Each of those makes a
-      # live TUI look orphaned.
-      #
-      # The test COUNT is pinned. Most of these assertions describe REFUSALS,
-      # and a refusal test passes trivially if the tool stops doing anything at
-      # all, so "OK" on its own is close to meaningless here.
-      oc-attach-reap = devboxPkgs.runCommand "oc-attach-reap-tests" {
-        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.bash devboxPkgs.gnugrep ];
-      } ''
-        cd ${self}
-        # Full path on purpose: users/dev/test-unwired-tests.sh looks for the
-        # repo-relative path here, so `cd` into the directory plus a bare
-        # filename reads to it as "nothing executes this file". The suite puts
-        # its own directory on sys.path, so running from the root works.
-        python3 pkgs/oc-attach-reap/test_oc_attach_reap.py 2>&1 | tee "$TMPDIR/reap.txt"
-        grep -q '^OK' "$TMPDIR/reap.txt" || {
-          echo "GATE FAILURE: oc-attach-reap suite did not pass." >&2
-          exit 1
-        }
-        grep -q '^Ran 18 tests' "$TMPDIR/reap.txt" || {
-          echo "GATE FAILURE: expected 18 tests; a suite that stops asserting still prints OK." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # ---- pkgs/opencode-launch (bead workstation-o5s1.14) -----------------
-      #
-      # 111 assertions that ran NOWHERE. The file carried an
-      # unwired-test(workstation-3g4j) marker, but that bead is about
-      # reset-workspace/test.sh, whose two SIGPIPE assertions are genuinely
-      # sandbox-hostile. This suite has no such obstacle and was simply never
-      # wired; removing the marker and adding the check took one attempt.
-      #
-      # It matters now because the --no-attach gate added for
-      # workstation-o5s1.14 is asserted here. The helper assertions exercise a
-      # MIRROR of the production function, so on their own they could pass
-      # while the shipped launcher still attached unconditionally; the
-      # source-grep guards in the same file pin the real call site. Both halves
-      # are worthless unexecuted.
-      opencode-launch-tests = devboxPkgs.runCommand "opencode-launch-tests" {
-        # util-linux: setsid, for the oc-auto-attach spawn test (the production
-        # spawn_auto_attach runs against a fake to prove the env scrub).
-        nativeBuildInputs = with devboxPkgs; [ bash coreutils gnugrep gnused gawk jq util-linux ];
-      } ''
-        cd ${self}
-        bash pkgs/opencode-launch/test.sh 2>&1 | tee "$TMPDIR/ol.txt"
-        grep -q '^all opencode-launch helper tests passed' "$TMPDIR/ol.txt" || {
-          echo "GATE FAILURE: opencode-launch suite did not reach its final line." >&2
-          exit 1
-        }
-        # COUNT IS PINNED, following checks.oc-pool-attach. The banner alone is
-        # a vacuous-green path here: test.sh has two SKIP fall-throughs that
-        # still reach it -- jq absent, and default.nix not found beside the
-        # test. The second skips EVERY source-grep guard, which is precisely
-        # the set that pins the production call site.
-        got=$(grep -c '^PASS' "$TMPDIR/ol.txt")
-        [ "$got" = "160" ] || {
-          echo "GATE FAILURE: expected 160 PASS lines, got $got." >&2
-          echo "If you added assertions, bump this deliberately." >&2
           exit 1
         }
         touch $out
@@ -1506,101 +1270,6 @@
       # wrong.
       # ---------------------------------------------------------------------
 
-      # The worktree-guard pre-commit hook: 7 cases over the only remaining
-      # enforcement of the read-only-trunk rule, including the LOAD-BEARING
-      # bypasses (merge must still work, or `git pull` at a deploy root breaks).
-      #
-      # It could not be a check while it pointed at the raw asset, whose shebang
-      # is #!/bin/bash: a nix sandbox has only /bin/sh (measured). Rather than
-      # patch a copy for the sandbox's benefit, the hook is now a package whose
-      # interpreter is a store path, home-manager deploys THAT, and this check
-      # runs the suite against the same artifact -- so a green check here is a
-      # statement about the deployed hook, not about a sandbox-only variant.
-      #
-      # That package also closed a live hazard: /bin/bash is declared nowhere in
-      # this repo and exists on cloudbox only as an undeclared hand-made symlink,
-      # so a reprovisioned host would have deployed an unexecutable hook.
-      # pool-route-clients: 14 source-guard assertions over PRODUCTION files --
-      # users/dev/home.base.nix and hosts/cloudbox/configuration.nix. It is a
-      # tripwire rather than a unit test, and that is the point: the same class
-      # as checks.frontdoor-opacity.
-      #
-      # Why this file earns a check rather than deletion. Its own HISTORY block
-      # (test-pool-route-clients.sh:42-48) records that it once asserted the
-      # OPPOSITE of the current behaviour -- it required the lgtm-sessions attach
-      # hint to resolve a serve URL via pigeon /route -- and because it pinned
-      # the stale behaviour as correct while running NOWHERE, it protected the
-      # last direct-to-serve data-plane call site from being fixed for two
-      # phases. A guard that runs is what keeps that fix fixed.
-      #
-      # Two vacuous-green paths were fixed in the same commit as this wiring.
-      # The suite printed its gate token ("ALL PASS") and exited 0 when
-      # home.base.nix was not beside it, and silently skipped the four
-      # control-plane exemption assertions when configuration.nix was absent.
-      # Either one would have let this check pass having adjudicated nothing, so
-      # both are now fatal. The count below is the second half of that fix:
-      # pin it, and update it in the same commit that adds an assertion.
-      pool-route-clients-guards = devboxPkgs.runCommand "pool-route-clients-guards" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep devboxPkgs.coreutils ];
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-        bash users/dev/test-pool-route-clients.sh 2>&1 | tee "$TMPDIR/prc.txt"
-        grep -q '^ALL PASS' "$TMPDIR/prc.txt" || {
-          echo "GATE FAILURE: pool-route-clients did not reach ALL PASS." >&2
-          exit 1
-        }
-        [ "$(grep -c '^ok: ' "$TMPDIR/prc.txt")" = 14 ] || {
-          echo "GATE FAILURE: expected 14 'ok: ' lines, got" \
-               "$(grep -c '^ok: ' "$TMPDIR/prc.txt")." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # oc-pool-attach: 87 assertions, and the name says "mirror" on purpose.
-      #
-      # ~70 of those assertions exercise helpers REDEFINED inside test.sh
-      # (classify_oc_invocation, parse_serve_url, resolve_pigeon_auth), so they
-      # cannot fail when pkgs/oc-pool-attach/default.nix drifts -- measured: a
-      # logic mutation in the production classify body survives all of them. The
-      # honest half is the ~17 source-greps over default.nix, which are real
-      # regression tripwires (the IFS tab-split read anti-pattern, the POST
-      # /place fallback, and FRONTDOOR_URL/session vs the stale anchor).
-      #
-      # Wired anyway, following the precedent set by the lgtm-gh mirror suite in
-      # PR #370 (that mirror is gone -- its body was extracted to a real .sh
-      # file the tests executed, and later moved to the private lgtm repo):
-      # leaving the file unwired ran the honest greps NOWHERE AT ALL.
-      # Execution and fidelity are orthogonal problems, and the *-mirror-tests
-      # suffix exists so a green here cannot be misread as "production is
-      # covered". Killing the mirror is tracked in workstation-dimz, which now
-      # owns this file too.
-      #
-      # Three vacuous-green paths were closed in the same commit as the wiring:
-      # a missing default.nix printed SKIP and fell through to the final banner
-      # (so the only non-tautological half was optional), jq absent silently
-      # dropped 9 assertions the same way, and the count below pins both shut.
-      oc-pool-attach-mirror-tests = devboxPkgs.runCommand "oc-pool-attach-mirror-tests" {
-        nativeBuildInputs = [
-          devboxPkgs.bash devboxPkgs.jq devboxPkgs.gnugrep devboxPkgs.coreutils
-        ];
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-        bash pkgs/oc-pool-attach/test.sh 2>&1 | tee "$TMPDIR/opa.txt"
-        grep -q '^all oc-pool-attach tests passed' "$TMPDIR/opa.txt" || {
-          echo "GATE FAILURE: oc-pool-attach suite did not reach its final banner." >&2
-          exit 1
-        }
-        [ "$(grep -c '^PASS' "$TMPDIR/opa.txt")" = 87 ] || {
-          echo "GATE FAILURE: expected 87 'PASS' lines, got" \
-               "$(grep -c '^PASS' "$TMPDIR/opa.txt")." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
       # ---- workstation-oo4q: suites that used to shell out to nix themselves --
       #
       # Each of these three extracted its subject by running `nix eval` or
@@ -1673,33 +1342,6 @@
         [ "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")" = 33 ] || {
           echo "GATE FAILURE: expected 33 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # disk-cleanup's opencode.log rotation (section 6, workstation-o5s1.6).
-      # It truncates a file ~16 live serves hold open; the suite pins the
-      # properties that make that safe (same inode, O_APPEND writer lands at
-      # offset 0, with a control proving the hole check can fail). Mutations
-      # checked 2026-09-29: mv-and-recreate fails 2 assertions, skipping the
-      # tail save fails 2.
-      disk-cleanup-logrotate-tests = devboxPkgs.runCommand "disk-cleanup-logrotate-tests" {
-        nativeBuildInputs = [
-          devboxPkgs.bash devboxPkgs.python3
-          devboxPkgs.coreutils devboxPkgs.gnugrep
-        ];
-        DISK_CLEANUP_SRC = self.homeConfigurations.cloudbox.config.home.file.".local/bin/disk-cleanup".source;
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-        bash users/dev/test-disk-cleanup-logrotate.sh 2>&1 | tee "$TMPDIR/dcl.txt"
-        grep -q '^=== 8 passed, 0 failed ===' "$TMPDIR/dcl.txt" || {
-          echo "GATE FAILURE: logrotate suite did not reach its 8/0 tally." >&2
-          exit 1
-        }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/dcl.txt")" = 8 ] || {
-          echo "GATE FAILURE: expected 8 'PASS' lines." >&2
           exit 1
         }
         touch $out
@@ -2005,29 +1647,6 @@
         touch $out
       '';
 
-      opencode-llm-audit-tests = devboxPkgs.runCommand "opencode-llm-audit-tests" {
-        nativeBuildInputs = [
-          devboxPkgs.bash devboxPkgs.git devboxPkgs.python3
-          devboxPkgs.coreutils devboxPkgs.gnugrep
-        ];
-        OPENCODE_LLM_AUDIT_SRC = self.homeConfigurations.cloudbox.config.home.file.".local/bin/opencode-llm-audit".source;
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-        mkdir -p /tmp/opencode
-        bash users/dev/test-opencode-llm-audit.sh 2>&1 | tee "$TMPDIR/la.txt"
-        grep -q '^ALL PASS' "$TMPDIR/la.txt" || {
-          echo "GATE FAILURE: llm-audit suite did not reach ALL PASS." >&2
-          exit 1
-        }
-        [ "$(grep -c '^ok: ' "$TMPDIR/la.txt")" = 30 ] || {
-          echo "GATE FAILURE: expected 30 'ok:' lines, got" \
-               "$(grep -c '^ok: ' "$TMPDIR/la.txt")." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
       # Guards the sweep in "write string assertions so pipefail cannot invert
       # them": asserts `printf|echo "$VAR" | grep ...` and `grep ... <<<"$VAR"`
       # agree for every (flags, pattern) the three UNWIRED suites use. Those
@@ -2125,71 +1744,6 @@
         }
         [ "$(grep -c '^ok: ' "$TMPDIR/tc.txt")" -ge 10 ] || {
           echo "GATE FAILURE: expected at least 10 'ok:' lines." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # hosts/devbox/test-phantom-busy-sweeper.sh drives the SHIPPED ExecStart
-      # artifact of the devbox sweeper against scratch WAL databases. It used to
-      # build its own subject with `nix eval` + `nix-store -r`, which a build
-      # sandbox cannot do; SWEEPER_OVERRIDE hands it the same store path the
-      # systemd user unit runs, so the check's dependency graph does the building.
-      #
-      # WHY THIS RUNS AT ALL OFF-DEVBOX: the sandbox has no systemctl, so the
-      # suite's discovery block finds no serves and CUTOFF collapses to now. The
-      # file is written for that path (see its header) and every assertion holds
-      # under it. Note this bakes in a property of the DEVBOX discovery block --
-      # that it fails OPEN when systemctl is missing. Its cloudbox sibling fails
-      # CLOSED and would exit 1 here. If the two discovery blocks are ever
-      # converged (workstation-yvxh.10), this check needs a systemctl shim or a
-      # discovery seam, or it will go permanently red for a non-obvious reason.
-      devbox-phantom-busy-sweeper-tests = devboxPkgs.runCommand "devbox-phantom-busy-sweeper-tests" {
-        nativeBuildInputs = [
-          devboxPkgs.bash devboxPkgs.sqlite devboxPkgs.coreutils
-          devboxPkgs.gnugrep devboxPkgs.gawk devboxPkgs.procps
-        ];
-        SWEEPER_OVERRIDE = builtins.head
-          self.homeConfigurations.dev.config.systemd.user.services.opencode-phantom-busy-sweeper.Service.ExecStart;
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-
-        # The devbox and cloudbox sweepers are different derivations with the SAME
-        # derivation name, so a cross-wired path is invisible in a build log.
-        # `systemctl --user` is the devbox discovery block and appears nowhere in
-        # the cloudbox artifact. This gate is fail-fast ergonomics rather than a
-        # safety barrier -- a cross-wired cloudbox artifact would already fail ~40
-        # assertions -- but it turns a confusing red into a named one.
-        grep -q 'systemctl --user' "$SWEEPER_OVERRIDE" || {
-          echo "GATE FAILURE: SWEEPER_OVERRIDE is not the devbox sweeper" >&2
-          echo "  (no 'systemctl --user' discovery block in $SWEEPER_OVERRIDE)" >&2
-          exit 1
-        }
-
-        # The suite's own safety note: SWEEPER_OVERRIDE escapes its HOME-pinning
-        # guarantee, so the artifact MUST honour the OPENCODE_SWEEPER_DB seam.
-        # Unlike the gate above this asserts the safety property itself, and so
-        # also covers a future pre-seam artifact or wrapper.
-        grep -q 'OPENCODE_SWEEPER_DB' "$SWEEPER_OVERRIDE" || {
-          echo "GATE FAILURE: artifact does not honour the OPENCODE_SWEEPER_DB seam" >&2
-          exit 1
-        }
-
-        bash hosts/devbox/test-phantom-busy-sweeper.sh 2>&1 | tee "$TMPDIR/sweeper.txt"
-
-        # Both gates below pin the same number, deliberately: the banner proves the
-        # suite adjudicated and reached its end, the count proves it adjudicated
-        # THIS MANY things. T10 emits one assertion per command in a 7-element
-        # loop, so editing that list moves the count -- which is exactly when a
-        # human should re-read this.
-        grep -q '^==== 47 passed, 0 failed ====$' "$TMPDIR/sweeper.txt" || {
-          echo "GATE FAILURE: sweeper suite did not reach its 47-passed banner." >&2
-          exit 1
-        }
-        [ "$(grep -c '^  PASS: ' "$TMPDIR/sweeper.txt")" = 47 ] || {
-          echo "GATE FAILURE: expected 47 '  PASS: ' lines, got" \
-               "$(grep -c '^  PASS: ' "$TMPDIR/sweeper.txt")." >&2
           exit 1
         }
         touch $out
@@ -2677,23 +2231,6 @@
         touch $out
       '';
 
-      # opencode-serve-auth.sh: the serve pool's password/curl-args resolver.
-      # `source`s the real production file (pkgs/opencode-serve-auth-sh's
-      # default.nix is writeText of that same file), so this is production, not
-      # a mirror. Deliberately bash-builtins-only, hence the bare input list.
-      opencode-serve-auth-sh-tests = devboxPkgs.runCommand "opencode-serve-auth-sh-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnused devboxPkgs.coreutils ];
-      } ''
-        cd ${self}
-        export HOME="$TMPDIR"
-        bash pkgs/opencode-serve-auth-sh/test.sh 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^all opencode-serve-auth-sh tests passed' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: serve-auth suite did not reach its final pass line." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
       # agent-secret-env.sh: goose-serve's tool-credential exporter. Sources the
       # production file and pins its secret table to a snapshot.
       agent-secret-env-sh-tests = devboxPkgs.runCommand "agent-secret-env-sh-tests" {
@@ -2783,26 +2320,6 @@
           echo "GATE FAILURE: the guard's meta-test did not reach its ALL PASS line." >&2
           exit 1
         }
-        touch $out
-      '';
-
-      # Serve registry PID fence wrapper invariant (bead workstation-4b1q).
-      #
-      # The fence is only sound while each serve wrapper `exec`s the serve: exec
-      # makes the serve REPLACE the wrapper shell, so its pid IS the $$ that the
-      # wrapper exported as OPENCODE_SERVE_EXPECTED_PID. Lose the exec and the
-      # serve is a child with a different pid, fails the fence, and crash-loops
-      # the whole pool on exit 21 -- at the next deploy, unattended.
-      #
-      # Checked STATICALLY at build time on purpose. A runtime probe can only
-      # notice after the bad wrapper is already deployed, which is the window this
-      # is meant to close. Step 4 of the roadmap requires the exec property be
-      # ASSERTED rather than left as a comment; this is that assertion.
-      serve-pid-fence = devboxPkgs.runCommand "serve-pid-fence-guard" {
-        nativeBuildInputs = [ devboxPkgs.bash ];
-      } ''
-        cd ${self}
-        bash users/dev/test-serve-pid-fence.sh
         touch $out
       '';
 
@@ -2935,98 +2452,6 @@
         fi
 
         echo "ALL PASS (bazel slice io: read cap set, keep-old switch, no inert IOWeight)"
-        touch $out
-      '';
-
-      # Same guard as bazel-slice-wiring, for the oc-scoped-shell wrapper.
-      #
-      # Worth restating why this needs its own check rather than review: the
-      # wrapper's SLICE_NAME is in the shell script and the slice unit is a Nix
-      # attribute, so nothing in either language can see the other. A rename on
-      # either side leaves every command still scoped, still green, still passing
-      # the wrapper's own unit tests -- and silently unbounded in aggregate,
-      # because systemd-run invents an uncapped transient slice rather than
-      # failing. The symptom would be a host OOM, weeks later.
-      agent-slice-wiring = devboxPkgs.runCommand "agent-slice-wiring-guard" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep devboxPkgs.gnused ];
-        gen = self.homeConfigurations.cloudbox.activationPackage;
-      } ''
-        managed="$gen/home-files/.config/opencode/opencode.managed.json"
-        [ -e "$managed" ] || { echo "FAIL: opencode.managed.json does not ship in the cloudbox generation"; exit 1; }
-
-        shell_bin=$(grep -oP '"shell":\s*"\K[^"]+' "$managed" || true)
-        [ -n "$shell_bin" ] || { echo "FAIL: opencode.managed.json does not set shell for cloudbox"; exit 1; }
-
-        slice=$(grep -oP 'SLICE_NAME="\K[^"]+' "$shell_bin" || grep -oP '--slice=\K[a-zA-Z0-9_-]+' "$shell_bin" | head -n1 || true)
-        [ -n "$slice" ] || { echo "FAIL: could not read SLICE_NAME from $shell_bin"; exit 1; }
-
-        unit="$gen/home-files/.config/systemd/user/$slice.slice"
-        if [ ! -e "$unit" ]; then
-          echo "FAIL: oc-scoped-shell targets --slice=$slice but no $slice.slice unit ships."
-          echo "      systemd-run would create it transiently with NO MemoryMax, so the"
-          echo "      aggregate cap would silently not exist. See workstation-yt0p."
-          exit 1
-        fi
-
-        grep -q '^MemoryMax=' "$unit" || {
-          echo "FAIL: $slice.slice ships without a MemoryMax; the aggregate cap is the"
-          echo "      entire reason the slice exists."
-          exit 1
-        }
-
-        echo "ALL PASS (agent slice wiring: wrapper --slice=$slice matches a capped $slice.slice)"
-        touch $out
-      '';
-
-      # devbox serve OOM shape (2026-11-20 :4096 OOM). devbox has no per-command
-      # scopes (that port is workstation-irga), so every bash-tool command lives in
-      # its serve's cgroup. Two things must hold together or a tool command that
-      # fills the serve's MemoryMax takes the serve, and every turn on it, down:
-      #   1. OOMPolicy=continue on the serve unit. systemd's default `stop` ends
-      #      the whole unit after ANY oom kill in it -- 3 of the 5 serve OOMs
-      #      Nov 3-20 killed only a `nix` tool process and still stopped the serve.
-      #   2. opencode's `shell` raises tool commands' oom_score_adj above the
-      #      serve's own, so the kernel picks the tool, not the serve. Without it
-      #      the victim is whichever process is biggest -- on Nov 20 the serve
-      #      (2.06G) outranked a 1.99G `nix` by 70M.
-      # Each half is a no-op without the other, and nothing else connects a
-      # wrapper's floor (shell script) to a unit's OOMScoreAdjust (Nix attr).
-      devbox-serve-oom-shape = devboxPkgs.runCommand "devbox-serve-oom-shape-guard" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep ];
-        gen = self.homeConfigurations.dev.activationPackage;
-      } ''
-        unit="$gen/home-files/.config/systemd/user/opencode-serve@.service"
-        [ -e "$unit" ] || { echo "FAIL: opencode-serve@.service does not ship in the devbox generation"; exit 1; }
-
-        grep -qx 'OOMPolicy=continue' "$unit" || {
-          echo "FAIL: devbox opencode-serve@ lacks OOMPolicy=continue; an oom kill of any"
-          echo "      tool command in the serve's cgroup would stop the whole serve."
-          exit 1
-        }
-
-        serve_adj=$(grep -oP '^OOMScoreAdjust=\K-?[0-9]+' "$unit" || echo 0)
-
-        managed="$gen/home-files/.config/opencode/opencode.managed.json"
-        [ -e "$managed" ] || { echo "FAIL: opencode.managed.json does not ship in the devbox generation"; exit 1; }
-        shell_bin=$(grep -oP '"shell":\s*"\K[^"]+' "$managed" || true)
-        [ -n "$shell_bin" ] || { echo "FAIL: opencode.managed.json does not set shell for devbox"; exit 1; }
-        [ -x "$shell_bin" ] || { echo "FAIL: devbox shell $shell_bin is not executable"; exit 1; }
-        # opencode keys the bash tool's prompt text, its -l login flag and its
-        # bashrc handling on the shell's BASENAME; anything but `bash` changes all
-        # three (and busts the prompt cache).
-        [ "$(basename "$shell_bin")" = bash ] || {
-          echo "FAIL: devbox shell basename is $(basename "$shell_bin"), not bash"; exit 1;
-        }
-
-        floor=$(grep -hoP 'OOM_SCORE_ADJ_FLOOR="\K[0-9]+' "$(readlink -f "$shell_bin")" || true)
-        [ -n "$floor" ] || { echo "FAIL: could not read OOM_SCORE_ADJ_FLOOR from $shell_bin"; exit 1; }
-        [ "$floor" -gt "$serve_adj" ] || {
-          echo "FAIL: devbox shell floor $floor is not above the serve's OOMScoreAdjust=$serve_adj;"
-          echo "      the raise-only wrapper no-ops and the serve ties with its own tools."
-          exit 1
-        }
-
-        echo "ALL PASS (devbox serve OOM shape: OOMPolicy=continue, tool floor $floor > serve adj $serve_adj)"
         touch $out
       '';
 
@@ -3360,14 +2785,6 @@
           done
           echo "goose-approved-binary: ${toString (builtins.length (builtins.attrNames checks))} eval + 14 script checks passed" > $out
         '';
-
-      oc-scoped-shell = devboxPkgs.runCommand "oc-scoped-shell-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils ];
-        WRAPPER_BIN = "${(localPkgsFor devboxSystem).oc-scoped-shell}/bin/oc-scoped-shell";
-      } ''
-        bash ${self}/pkgs/oc-scoped-shell/test.sh
-        touch $out
-      '';
 
       # Headless-Lua unit tests for assets/nvim/lua/user/session_switcher/.
       #
@@ -3752,164 +3169,6 @@
           echo "darwin-grafana-tunnel: ${toString (builtins.length (builtins.attrNames checks))} passed" > $out
         '';
 
-      # oc-mcp-enable grants a RUNNING session an MCP server (connect + a
-      # session-scoped allow rule). The suite pins the two things a silent
-      # regression would break: the `<server>_*` permission pattern (a wrong
-      # pattern grants nothing, and the session just fails to use the tool with
-      # no error anywhere), and the source guards -- connect-before-PATCH,
-      # front-door-only, and never disconnecting a per-directory-shared client.
-      # The behaviour half runs the BUILT script against a fake front door on
-      # loopback (pkgs/oc-mcp-enable/fake-door.py): 200-but-failed connects must
-      # not be reported as connected or granted, and a door 503 must name its
-      # real cause instead of "pigeon down?" (incident 2026-10-22).
-      oc-mcp-enable-tests = devboxPkgs.runCommand "oc-mcp-enable-test" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.jq devboxPkgs.gnugrep devboxPkgs.coreutils devboxPkgs.python3 ];
-        OC_MCP_ENABLE_BIN = "${(localPkgsFor devboxSystem).oc-mcp-enable}/bin/oc-mcp-enable";
-      } ''
-        cd ${self}
-        bash pkgs/oc-mcp-enable/test.sh > "$TMPDIR/out.txt" || {
-          cat "$TMPDIR/out.txt"; exit 1;
-        }
-        cat "$TMPDIR/out.txt"
-        # Assert the assertions RAN: a suite that exits 0 having executed
-        # nothing (e.g. jq missing, helper renamed) is green and worthless.
-        grep -q '^all oc-mcp-enable helper tests passed$' "$TMPDIR/out.txt"
-        grep -q '^oc-mcp-enable behaviour tests ran$' "$TMPDIR/out.txt"
-        touch $out
-      '';
-
-      # oc-throwaway-serve's suite. The wrapper's job is to make a throwaway
-      # serve provably unable to touch the production database (incident
-      # 2026-08-14, where the hand-rolled XDG_DATA_HOME recipe silently did the
-      # opposite). Its behavioural half runs the real /proc/<pid>/fd measurement
-      # against real processes holding real fds -- including a -wal-only handle,
-      # which a naive check misses -- plus the negative control, so a check that
-      # always fires cannot pass. The source guards pin each env var that must be
-      # set or scrubbed; dropping one is silent, which is exactly how OPENCODE_DB
-      # was missed in the first place.
-      oc-throwaway-serve-tests = devboxPkgs.runCommand "oc-throwaway-serve-test" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep devboxPkgs.coreutils ];
-      } ''
-        cd ${self}
-        bash pkgs/oc-throwaway-serve/test.sh > "$TMPDIR/out.txt" || {
-          cat "$TMPDIR/out.txt"; exit 1;
-        }
-        cat "$TMPDIR/out.txt"
-        # Assert the assertions RAN: a suite that exits 0 having executed nothing
-        # is green and worthless.
-        grep -q '^all oc-throwaway-serve tests passed' "$TMPDIR/out.txt"
-        touch $out
-      '';
-
-      plugin-canary = devboxPkgs.runCommand "opencode-plugin-canary-test" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gawk devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.coreutils ];
-      } ''
-        cd ${self}
-        bash pkgs/opencode-plugin-canary-sh/test.sh
-        touch $out
-      '';
-
-      # Behavioural half of the canary suite: runs the ACTUAL ExecStart script
-      # from the evaluated cloudbox config, via its four test seams, against a
-      # scratch state dir and a dead door.
-      #
-      # The check above asserts the library's logic plus three static greps for
-      # ordering markers in configuration.nix. Those greps are deletion
-      # tripwires and little more -- a refactor hoisting the offset write above
-      # the latch loop keeps the comment and passes all three. The property they
-      # gesture at is the entire design: driftAlert is a throttle, not a
-      # scheduler, so an edge-triggered caller sends one page and goes quiet
-      # forever. This check executes that property instead of describing it: it
-      # runs three passes with no new log content and requires three
-      # re-invocations, and it requires an alert whose delivery failed at
-      # detection time to still be delivered on a later pass.
-      #
-      # Hermetic: the door URL is pointed at a dead port, so leg A takes its SKIP
-      # path and the sandbox needs no network.
-      plugin-canary-behaviour = devboxPkgs.runCommand "opencode-plugin-canary-behaviour" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gawk devboxPkgs.gnugrep devboxPkgs.util-linux ];
-        CANARY_SCRIPT = self.nixosConfigurations.cloudbox.config.systemd.services.opencode-plugin-canary.serviceConfig.ExecStart;
-      } ''
-        cd ${self}
-        bash pkgs/opencode-plugin-canary-sh/test-behaviour.sh
-        touch $out
-      '';
-
-      # The SAME behavioural suite against DEVBOX's real ExecStart.
-      #
-      # This is the load-bearing half of workstation-fg2w. Leg B was extracted
-      # into the shared library so devbox runs the identical code rather than a
-      # fork, but "shares a library" is not the property that matters -- the
-      # property is that devbox's assembled unit actually tails a log, latches,
-      # and re-alerts. Only running devbox's own evaluated script proves that,
-      # and it is what catches a host-shaped omission (a missing variable, a lock
-      # gate left out) that the cloudbox check passes straight over.
-      #
-      # LEGS=B: devbox has no front door, so the leg A assertions are skipped by
-      # declaration rather than by inference. Sniffing "no probe alert appeared"
-      # would report a BROKEN leg A as a passing devbox.
-      plugin-canary-behaviour-devbox = devboxPkgs.runCommand "opencode-plugin-canary-behaviour-devbox" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gawk devboxPkgs.gnugrep devboxPkgs.util-linux ];
-        # home-manager normalises Service.ExecStart to a LIST, while the NixOS
-        # module yields a bare string. Unwrapped explicitly: the naive
-        # cross-module copy fails eval with "cannot coerce a list to a string",
-        # and the tempting `toString` "fix" would silently hand the suite a
-        # space-joined string that is not an executable path.
-        CANARY_SCRIPT =
-          let e = self.homeConfigurations.dev.config.systemd.user.services.opencode-plugin-canary.Service.ExecStart;
-          in if builtins.isList e then builtins.head e else e;
-        CANARY_LEGS = "B";
-      } ''
-        cd ${self}
-        bash pkgs/opencode-plugin-canary-sh/test-behaviour.sh
-        touch $out
-      '';
-
-      store-prefix = devboxPkgs.runCommand "opencode-store-prefix-test" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep ];
-        OPENCODE_TEST_PKG_BIN = "${devboxPkgs.runCommand "opencode-patched-0.0.0-fixture" { } ''
-          mkdir -p $out/bin
-          printf '#!/bin/sh\nexit 0\n' > $out/bin/opencode
-          chmod +x $out/bin/opencode
-        ''}/bin/opencode";
-      } ''
-        cd ${self}
-        bash pkgs/opencode-store-prefix-sh/test.sh > "$TMPDIR/out.txt" || {
-          cat "$TMPDIR/out.txt"; exit 1;
-        }
-        cat "$TMPDIR/out.txt"
-        grep -q '^PASS  reference prefix returned for an executable opencode package path' \
-          "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: the positive reference-resolution assertion did not run." >&2
-          echo "A skipped assertion is not a passing one -- see OPENCODE_TEST_PKG_BIN." >&2
-          exit 1
-        }
-        touch $out
-      '';
-
-      # Loader-replica pin guard. Same rationale as the opacity guard above.
-      #
-      # The assertion also exists as a vitest case, which -- as of the
-      # plugin-vitest check below -- now DOES run in CI. This bash copy stays
-      # anyway, deliberately, for two reasons. It is dependency-free, so it
-      # still fires when the node_modules stage or vitest itself is broken,
-      # which is exactly when the vitest copy goes dark. And it covers ground
-      # vitest cannot reach: the LOADER_SEMANTICS_PIN marker inside
-      # pkgs/opencode-plugin-bundle/default.nix, which is a third copy of loader
-      # semantics living in a derivation, not in a test file.
-      loader-pin = devboxPkgs.runCommand "loader-pin-guard" {
-        # gnupatch/diffutils/coreutils: the guard recomposes the patched loader
-        # fixture from pristine upstream + our own patch and byte-compares it,
-        # and hashes the patch. All offline -- the sandbox has no network, which
-        # is exactly why the cross-repo half of this lives in
-        # .github/workflows/update-opencode-patched.yml instead.
-        nativeBuildInputs = with devboxPkgs; [ bash gnupatch diffutils coreutils ];
-      } ''
-        cd ${self}
-        bash users/dev/test-loader-pin.sh
-        touch $out
-      '';
-
       # reading-jsm-portal-requests helper: GET-only, token on stdin, comments
       # paged oldest-first to the end. Hermetic (fake curl on PATH).
       jsm-request = devboxPkgs.runCommand "jsm-request-guard" {
@@ -3943,105 +3202,6 @@
       # Split into separate checks on purpose: CI runs `nix flake check
       # --keep-going`, so three checks report three independent verdicts in one
       # run, and the check NAME attributes the failure without reading a log.
-
-      # Naming taxonomy + runner-claim guard. Bash-only and dependency-free, so
-      # it still fails when the node_modules stage or a runner is itself broken
-      # -- precisely when the two checks below go dark.
-      plugin-test-coverage = devboxPkgs.runCommand "plugin-test-coverage-guard" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.gnugrep devboxPkgs.findutils ];
-      } ''
-        cd ${self}
-        bash assets/opencode/plugins/test-runner-coverage.sh
-        touch $out
-      '';
-
-      # Typecheck the plugins directory.
-      #
-      # Added because its absence let a defect ship in the very PR that added
-      # this check: four test fixtures used `unread_state: "present"`, a value
-      # that is not in the `"counted" | "absent" | "unavailable"` union. `bun
-      # test` transpiles without typechecking and `bun build` does not check
-      # either, so the suite was green and the literal was meaningless. tsc
-      # reported exactly those four errors and nothing else -- the tree is
-      # otherwise clean, so this gate costs nothing to keep green.
-      #
-      # The frontdoor tsc run above covers a different directory; this one is
-      # the plugins' own tsconfig (strict, noEmit, isolatedModules).
-      plugin-tsc = devboxPkgs.runCommand "plugin-tsc-typecheck" {
-        nativeBuildInputs = [ devboxPkgs.nodejs ];
-      } ''
-        cp -r --no-preserve=mode,ownership ${self} ./repo
-        cd ./repo/assets/opencode/plugins
-        ln -s ${pluginTestNodeModules}/node_modules ./node_modules
-        export HOME="$TMPDIR/home"
-        mkdir -p "$HOME"
-
-        node_modules/.bin/tsc --noEmit 2>&1 | tee "$TMPDIR/tsc.txt"
-        if [ -s "$TMPDIR/tsc.txt" ]; then
-          echo "GATE FAILURE: tsc reported errors in assets/opencode/plugins." >&2
-          exit 1
-        fi
-        touch $out
-      '';
-
-      # The vitest half (test/**/*.test.ts).
-      #
-      # Copies the whole ${self} rather than just the plugins directory because
-      # test/plugin-loader-contract.test.ts resolves ../../../users/dev/*.nix and
-      # needs the real repo layout; with only the plugins dir it fails ENOENT
-      # while the other eight files pass.
-      plugin-vitest = devboxPkgs.runCommand "plugin-vitest-tests" {
-        nativeBuildInputs = [ devboxPkgs.nodejs ];
-      } ''
-        cp -r --no-preserve=mode,ownership ${self} ./repo
-        cd ./repo/assets/opencode/plugins
-        ln -s ${pluginTestNodeModules}/node_modules ./node_modules
-        export HOME="$TMPDIR/home"
-        mkdir -p "$HOME"
-
-        node_modules/.bin/vitest run \
-          --reporter=default \
-          --reporter=json --outputFile.json="$TMPDIR/vitest.json"
-
-        # A green runner is NOT evidence that anything ran. Two assertions.
-        #
-        # (1) Nothing was SKIPPED. vitest exits 0 with `describe.skip`, keeps the
-        # file in testResults, and leaves numTotalTests unchanged -- so a skip is
-        # invisible to both the exit code and the file-set check below (measured:
-        # skipping one describe moved numPendingTests 0 -> 4 and nothing else).
-        # Baseline here is a clean 0 pending / 0 todo, so demanding that costs
-        # nothing and closes the cheapest possible way to silence a failing test
-        # at 2am. Per the store-prefix check above: a skipped assertion is not a
-        # passing one.
-        #
-        # (2) The set of files vitest EXECUTED equals the *.test.ts files on
-        # disk. Deliberately a set and not a count: the failure this bead exists
-        # to fix was whole-file EXCLUSION (a suite silently outside `include`),
-        # which a count cannot see and which a hardcoded count would invite
-        # reviewers to "fix" by bumping the number. The set is self-maintaining --
-        # a new test file appears on both sides at once.
-        #
-        # Paths are compared repo-relative, not by basename: `include` is
-        # `test/**`, so a nested test/unit/foo.test.ts is legitimate, and
-        # basenames would both collide across directories and mis-report a
-        # nested file as missing.
-        node -e 'const fs=require("fs"),path=require("path");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!(j.numTotalTests>0)){console.error("GATE FAILURE: vitest reported 0 tests.");process.exit(1)}if(j.numPendingTests>0||j.numTodoTests>0){console.error("GATE FAILURE: "+j.numPendingTests+" skipped and "+j.numTodoTests+" todo test(s). A skipped test is not a passing one; un-skip it or delete it.");process.exit(1)}console.log(j.testResults.map(function(r){return path.relative(process.cwd(),r.name)}).sort().join("\n"))' \
-          "$TMPDIR/vitest.json" > "$TMPDIR/ran.txt"
-
-        find test -name '*.test.ts' -type f | sort > "$TMPDIR/ondisk.txt"
-
-        if ! diff -u --label "on disk" --label "actually ran" "$TMPDIR/ondisk.txt" "$TMPDIR/ran.txt"; then
-          echo "" >&2
-          echo "GATE FAILURE: the *.test.ts files on disk are not the files vitest ran." >&2
-          echo "  A '-' line is a file that EXISTS but was NOT RUN -- silently excluded" >&2
-          echo "    by the include pattern in assets/opencode/plugins/vitest.config.ts." >&2
-          echo "    That is the whole defect this check was added to end." >&2
-          echo "  A '+' line is a file vitest ran that this check did not expect --" >&2
-          echo "    most likely the on-disk glob above needs widening, not the config." >&2
-          exit 1
-        fi
-        touch $out
-      '';
 
       # The bun half (test/*.spec.ts). Needs no node_modules: that suite's
       # import graph is closed over relative + node: + bun: specifiers only.
