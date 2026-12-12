@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""oc-tags: tag opencode and goose sessions and report list-price consumption per tag.
+"""session-tags: tag sessions and report list-price consumption per tag.
 
-The dollar figure is opencode's own recorded per-message cost. It is LIST
-PRICE CONSUMED, not money billed: two $100/day ceilings in
+Reported dollars represent list price consumed, not money billed: two $100/day ceilings in
 claude-failover-proxy cap real spend near $210/day and everything past them
 runs on a flat-rate Max subscription. See
 docs/plans/2026-09-08-oc-tags-design.md.
@@ -389,7 +388,6 @@ def enumerate_buckets(since_ms: int, until_ms: int, size: str, through_ms: int) 
     return out
 
 
-DEFAULT_OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
 DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
 # lgtm's goose spend ledger (lgtm src/gooseUsageLedger.ts, eng-agent-platform-kz5a.2.11).
 # lgtm's goose review turns and goose gather runs each run in a private
@@ -620,7 +618,7 @@ class Aggregate:
     em_ledger_dir_exists: bool = False
     em_missing_msg: str | None = None
     # tag -> tokens priced at opus-5-5 list (the `--account-weeks` numerator).
-    # Filled for opencode, goose and cfp rows; the lgtm/EM ledgers do not feed it.
+    # Filled for goose and cfp rows; the lgtm/EM ledgers do not feed it.
     acct_usd: dict[str, float] = field(default_factory=dict)
     # Earliest timestamp the source actually has (cfp events retention); None
     # when the source is not retention-limited.
@@ -628,7 +626,7 @@ class Aggregate:
 
 
 def connect_ro(db_path: str) -> sqlite3.Connection:
-    """Read-only connection to opencode.db.
+    """Read-only SQLite connection.
 
     NEVER immutable=1: WAL needs a writable -shm, which exists while any serve
     runs. busy_timeout because ~15 serves write concurrently.
@@ -639,61 +637,23 @@ def connect_ro(db_path: str) -> sqlite3.Connection:
 
 
 def aggregate(
-    db_path: str,
-    since_ms: int,
-    until_ms: int,
-    bucket: str,
-    session_tags: dict[str, str],
+    db_path: str | None = None,
+    since_ms: int = 0,
+    until_ms: int = 0,
+    bucket: str = "day",
+    session_tags: dict[str, str] | None = None,
     now_ms: int | None = None,
     goose_db_path: str | None = None,
     lgtm_ledger_path: str | None = None,
     em_ledger_path: str | None = None,
     providers: frozenset[str] | None = None,
 ) -> Aggregate:
-    """`providers`, when given, keeps only opencode rows whose message
-    `providerID` is in it and goose rows whose session `provider_name` is in
+    """`providers`, when given, keeps only goose rows whose session `provider_name` is in
     it. The lgtm and EM ledgers carry no provider field, so they are left out
     entirely rather than guessed at."""
     agg = Aggregate()
     now_epoch_ms = now_ms if now_ms is not None else int(time.time() * 1000)
-    rows = []
-    parents: dict[str, str | None] = {}
-    dirs: dict[str, str | None] = {}
-    titles: dict[str, str | None] = {}
-
-    if os.path.exists(db_path):
-        conn = connect_ro(db_path)
-        conn.execute("BEGIN")
-        try:
-            s_rows = conn.execute("SELECT id, parent_id, directory, title FROM session").fetchall()
-            parents = {r[0]: r[1] for r in s_rows}
-            dirs = {r[0]: r[2] for r in s_rows}
-            titles = {r[0]: r[3] for r in s_rows}
-
-            rows = conn.execute(
-                """
-                SELECT session_id,
-                       time_created,
-                       json_extract(data, '$.cost'),
-                       json_extract(data, '$.modelID'),
-                       json_extract(data, '$.providerID'),
-                       json_extract(data, '$.tokens.total'),
-                       json_extract(data, '$.tokens.input'),
-                       json_extract(data, '$.tokens.output'),
-                       json_extract(data, '$.tokens.cache.read'),
-                       json_extract(data, '$.tokens.cache.write')
-                  FROM message
-                 WHERE time_created >= ? AND time_created < ?
-                   AND json_extract(data, '$.role') = 'assistant'
-                 ORDER BY time_created ASC
-                """,
-                (since_ms, until_ms),
-            ).fetchall()
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
+    s_tags = session_tags if session_tags is not None else {}
 
     g_s_rows = []
     g_ledger_rows = []
@@ -756,57 +716,6 @@ def aggregate(
     day_accum: dict[str, float] = collections.defaultdict(float)
     newest_row_ms = 0
 
-    for sid, ts, cost, model, provider, total_tok, tin, tout, cread, cwrite in rows:
-        cost = cost or 0.0
-        dt = datetime.datetime.fromtimestamp(ts / 1000, ET)
-        day_str = dt.strftime("%Y-%m-%d")
-        # Claude-only running total: the cap is a cfp BILLING cap, so dollars
-        # it cannot bill must not advance the estimated hit time, and the
-        # coverage/drift oracles need the same denominator-matching subset.
-        if provider in CLAUDE_PROVIDERS:
-            day_accum[day_str] += cost
-            agg.claude_day[day_str] = agg.claude_day.get(day_str, 0.0) + cost
-            if day_accum[day_str] >= 195.0 and day_str not in agg.cap_hits:
-                agg.cap_hits[day_str] = dt.strftime("%H:%M")
-        # After the claude_day/cap block above, on purpose: those are compared
-        # with cfp's all-provider totals (the serve chart's coverage, drift and
-        # cap marker), so a provider filter must not shrink them.
-        if providers is not None and provider not in providers:
-            continue
-        root = root_of(sid, parents)
-        if root not in tag_cache:
-            tag, source = effective_tag(
-                root, dirs.get(root), session_tag_map=session_tags
-            )
-            tag_cache[root] = (tag, source)
-            agg.root_meta[root] = {
-                "title": titles.get(root),
-                "directory": dirs.get(root),
-                "tag": tag,
-                "source": source,
-            }
-        tag, source = tag_cache[root]
-        agg.sources[tag] = source
-
-        key = bucket_key(ts, bucket)
-        newest_row_ms = max(newest_row_ms, ts)
-        per_bucket[tag][key] += cost
-        agg.root_totals[root] = agg.root_totals.get(root, 0.0) + cost
-        agg.acct_usd[tag] = agg.acct_usd.get(tag, 0.0) + opus_list_cost(tin, tout, cread, cwrite)
-
-        if total_tok is not None:
-            toks = int(total_tok)
-        else:
-            toks = int((tin or 0) + (tout or 0) + (cread or 0) + (cwrite or 0))
-
-        # A model with no recorded price must be LOUD. Rendering it as $0
-        # would silently under-report on exactly the day a new model ships.
-        if cost == 0 and toks > 0:
-            model_key = model or "unknown"
-            u = agg.unpriced.setdefault(model_key, {"messages": 0, "tokens": 0})
-            u["messages"] += 1
-            u["tokens"] += toks
-
     if g_ledger_rows:
         g_parents = {r[0]: r[1] for r in g_s_rows}
         g_dirs = {r[0]: r[2] for r in g_s_rows}
@@ -826,8 +735,8 @@ def aggregate(
             root = f"goose:{root_id}"
 
             if root not in tag_cache:
-                if root in session_tags:
-                    tag = session_tags[root]
+                if root in s_tags:
+                    tag = s_tags[root]
                     source = "manual"
                 else:
                     r_title = g_titles.get(root_id)
@@ -882,7 +791,7 @@ def aggregate(
 
     for root, tag, source, title, ts, cost, unpriced_model, toks in (
         () if providers is not None else
-        read_lgtm_ledger(lgtm_ledger_path, since_ms, until_ms, session_tags, agg.warnings)
+        read_lgtm_ledger(lgtm_ledger_path, since_ms, until_ms, s_tags, agg.warnings)
     ):
         if root not in agg.root_meta:
             agg.root_meta[root] = {"title": title, "directory": None, "tag": tag, "source": source}
@@ -907,7 +816,7 @@ def aggregate(
             now_ms=now_epoch_ms,
         )
         for root, tag, source, title, ts, cost, unpriced_model, toks, outcome in read_em_ledger(
-            em_ledger_path, since_ms, until_ms, session_tags, agg.warnings
+            em_ledger_path, since_ms, until_ms, s_tags, agg.warnings
         ):
             if root not in agg.root_meta:
                 agg.root_meta[root] = {"title": title, "directory": None, "tag": tag, "source": source}
@@ -1373,7 +1282,7 @@ def calculate_window(days: int, now_ms: int | None = None) -> Window:
 
 
 def load_aggregate(
-    db_path: str = DEFAULT_OPENCODE_DB,
+    db_path: str | None = None,
     tags_db: str = DEFAULT_TAGS_DB,
     days: int = 14,
     bucket: str | None = None,
@@ -1395,11 +1304,10 @@ def load_aggregate(
             s_tags = session_tags(st)
 
     b = bucket if bucket is not None else choose_bucket(days)
-    has_opencode = os.path.exists(db_path)
     has_goose = bool(goose_db and os.path.exists(goose_db))
     has_ledger = bool(lgtm_ledger and os.path.exists(lgtm_ledger))
     has_em_ledger = bool(em_ledger_dir and os.path.isdir(em_ledger_dir))
-    if not has_opencode and not has_goose and not has_ledger and not has_em_ledger:
+    if not has_goose and not has_ledger and not has_em_ledger:
         agg = Aggregate()
         agg.window = win
         return agg
@@ -1465,13 +1373,13 @@ CFP_GOOSE_UNKNOWN_TAG = "cfp:goose-unknown"
 
 class CfpSessionResolver:
     """Resolves cfp session IDs to (root, tag, source, title, directory) across
-    opencode, goose-serve, and lgtm."""
+    goose-serve and lgtm."""
 
     def __init__(
         self,
         *,
         session_ids: collections.abc.Iterable[str],
-        db_path: str = DEFAULT_OPENCODE_DB,
+        db_path: str | None = None,
         goose_db: str = DEFAULT_GOOSE_DB,
         session_tags: dict[str, str] | None = None,
         lgtm_ledger: str | None = None,
@@ -1489,15 +1397,6 @@ class CfpSessionResolver:
         self._parents: dict[str, str | None] = {}
         self._dirs: dict[str, str | None] = {}
         self._titles: dict[str, str | None] = {}
-        if any(isinstance(x, str) and x.startswith("ses_") for x in sids) and db_path and os.path.exists(db_path):
-            conn = connect_ro(db_path)
-            try:
-                for sid, parent, directory, title in conn.execute(
-                    "SELECT id, parent_id, directory, title FROM session"
-                ):
-                    self._parents[sid], self._dirs[sid], self._titles[sid] = parent, directory, title
-            finally:
-                conn.close()
 
         goose_sids = {x for x in sids if isinstance(x, str) and _GOOSE_SESSION_ID.match(x)}
         self._g_parents: dict[str, str | None] = {}
@@ -1578,9 +1477,9 @@ class CfpSessionResolver:
     def resolve(self, sid: str | None, ts: int) -> tuple[str, str, str, str | None, str | None]:
         """Resolve a cfp session id at ts to (root, tag, source, title, directory)."""
         if sid is not None and sid.startswith("ses_"):
-            root = root_of(sid, self._parents)
-            tag, source = effective_tag(root, self._dirs.get(root), session_tag_map=self._session_tags)
-            return (root, tag, source, self._titles.get(root), self._dirs.get(root))
+            root = sid
+            tag, source = effective_tag(root, None, session_tag_map=self._session_tags)
+            return (root, tag, source, None, None)
         if sid is not None and _GOOSE_SESSION_ID.match(sid):
             claim = self.goose_claim(sid, ts)
             if claim is not None:
@@ -1604,7 +1503,7 @@ class CfpSessionResolver:
 def load_cfp_aggregate(
     backend: str,
     events_path: str | None = None,
-    db_path: str = DEFAULT_OPENCODE_DB,
+    db_path: str | None = None,
     tags_db: str = DEFAULT_TAGS_DB,
     days: int = 14,
     bucket: str | None = None,
@@ -1838,7 +1737,7 @@ def export_hourly(
     host: str,
     since_ms: int,
     until_ms: int,
-    db_path: str = DEFAULT_OPENCODE_DB,
+    db_path: str | None = None,
     tags_db: str = DEFAULT_TAGS_DB,
     goose_db: str = DEFAULT_GOOSE_DB,
     lgtm_ledger: str | None = None,
@@ -1849,13 +1748,13 @@ def export_hourly(
     """Export hourly per-program spend rows in [since_ms, until_ms).
 
     Returns (rows, first_hour_utc).
-    - Standard mode (cfp_events is None, e.g. devbox): reads opencode.db,
-      goose sessions.db, lgtm ledger, and eternal-machinery spend ledger, using
-      the exact same pricing and tag resolution as `load_aggregate` / `report`.
+    - Standard mode (cfp_events is None, e.g. devbox): reads goose sessions.db,
+      lgtm ledger, and eternal-machinery spend ledger, using the exact same
+      pricing and tag resolution as `load_aggregate` / `report`.
     - CFP mode (cfp_events is given, e.g. macOS): reads all non-empty backends
       from cfp events.jsonl (max, vertex, agy, ...) resolved via
-      CfpSessionResolver, plus codex rows from opencode/goose and excess
-      vertex-gemini rows from goose sessions.db.
+      CfpSessionResolver, plus codex rows and excess vertex-gemini rows from
+      goose sessions.db.
     """
     if lgtm_ledger is None:
         lgtm_ledger = DEFAULT_LGTM_LEDGER
@@ -2005,44 +1904,7 @@ def export_hourly(
                 ak["cache_write"] += cwrite
                 ak["cost_usd"] += cost
 
-        # Also pick up codex rows from opencode.db (never seen by cfp).
-        if db_path and os.path.exists(db_path):
-            conn = connect_ro(db_path)
-            conn.execute("BEGIN")
-            try:
-                s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
-                parents = {r[0]: r[1] for r in s_rows}
-                dirs = {r[0]: r[2] for r in s_rows}
-                tag_cache: dict[str, str] = {}
-                for sid, ts, cost, model, provider, tin, tout, cread, cwrite in conn.execute(
-                    """
-                    SELECT session_id, time_created,
-                           json_extract(data, '$.cost'),
-                           json_extract(data, '$.modelID'),
-                           json_extract(data, '$.providerID'),
-                           json_extract(data, '$.tokens.input'),
-                           json_extract(data, '$.tokens.output'),
-                           json_extract(data, '$.tokens.cache.read'),
-                           json_extract(data, '$.tokens.cache.write')
-                      FROM message
-                     WHERE time_created >= ? AND time_created < ?
-                       AND json_extract(data, '$.role') = 'assistant'
-                    """,
-                    (since_ms, until_ms),
-                ).fetchall():
-                    if _classify_backend("opencode", provider, model) != "codex":
-                        continue
-                    root = root_of(sid, parents)
-                    if root not in tag_cache:
-                        tag_cache[root] = effective_tag(root, dirs.get(root), session_tag_map=session_tag_map)[0]
-                    _add(int(ts), tag_cache[root], "codex", model, tin or 0, tout or 0, cread or 0, cwrite or 0, cost or 0.0)
-            finally:
-                try:
-                    conn.rollback()
-                finally:
-                    conn.close()
-
-        # Also pick up codex rows and vertex-gemini excess (over agy) from goose sessions.db.
+        # Pick up codex rows and vertex-gemini excess (over agy) from goose sessions.db.
         if goose_db and os.path.exists(goose_db):
             try:
                 g_conn = connect_ro(goose_db)
@@ -2157,47 +2019,7 @@ def export_hourly(
             except Exception as e:
                 warnings.append(f"goose usage not counted: {e}")
     else:
-        # Standard mode (devbox): opencode + goose + lgtm + EM ledgers.
-        if db_path and os.path.exists(db_path):
-            conn = connect_ro(db_path)
-            conn.execute("BEGIN")
-            try:
-                # Omit json_extract role filter so SQLite uses the index instead
-                # of parsing every message JSON (~60s -> <0.1s on large DBs).
-                min_r = conn.execute("SELECT MIN(time_created) FROM message").fetchone()
-                if min_r and min_r[0] is not None:
-                    _note_source_first(int(min_r[0]))
-                s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
-                parents = {r[0]: r[1] for r in s_rows}
-                dirs = {r[0]: r[2] for r in s_rows}
-                tag_cache = {}
-                for sid, ts, cost, model, provider, tin, tout, cread, cwrite in conn.execute(
-                    """
-                    SELECT session_id, time_created,
-                           json_extract(data, '$.cost'),
-                           json_extract(data, '$.modelID'),
-                           json_extract(data, '$.providerID'),
-                           json_extract(data, '$.tokens.input'),
-                           json_extract(data, '$.tokens.output'),
-                           json_extract(data, '$.tokens.cache.read'),
-                           json_extract(data, '$.tokens.cache.write')
-                      FROM message
-                     WHERE time_created >= ? AND time_created < ?
-                       AND json_extract(data, '$.role') = 'assistant'
-                    """,
-                    (since_ms, until_ms),
-                ).fetchall():
-                    root = root_of(sid, parents)
-                    if root not in tag_cache:
-                        tag_cache[root] = effective_tag(root, dirs.get(root), session_tag_map=session_tag_map)[0]
-                    backend = _classify_backend("opencode", provider, model)
-                    _add(int(ts), tag_cache[root], backend, model, tin or 0, tout or 0, cread or 0, cwrite or 0, cost or 0.0)
-            finally:
-                try:
-                    conn.rollback()
-                finally:
-                    conn.close()
-
+        # Standard mode: goose + lgtm + EM ledgers.
         if goose_db and os.path.exists(goose_db):
             try:
                 g_conn = connect_ro(goose_db)
@@ -2312,6 +2134,15 @@ def export_hourly(
             "cache_write": v["cache_write"],
             "cost_usd": round(v["cost_usd"], 6),
         })
+    # OpenCode was retired on 2026-12-09 (last write across all hosts: macbook
+    # 1796824857219 = 2026-12-09T14:20:57Z). When an export window starts before
+    # retirement, pin source_firsts at 2026-12-10T00:00Z so quota-telemetry-export
+    # preserves already-exported historical opencode rows in programs-*.jsonl
+    # while surviving sources still overwrite their own keys.
+    OPENCODE_RETIRED_AT_MS = 1796860800000  # 2026-12-10T00:00:00Z
+    if since_ms < OPENCODE_RETIRED_AT_MS:
+        _note_source_first(OPENCODE_RETIRED_AT_MS)
+
     # Use the latest per-source start so truncating/recreating one source (e.g.
     # opencode.db) still preserves its earlier exported rows while fresher rows
     # from surviving sources overwrite their own keys during merge.
@@ -2335,7 +2166,7 @@ def _add_db_options(parser: argparse.ArgumentParser) -> None:
     and shells complete it more naturally.
     """
     parser.add_argument(
-        "--db", default=argparse.SUPPRESS, help="path to opencode.db"
+        "--db", default=argparse.SUPPRESS, help="path to opencode.db (deprecated/ignored)"
     )
     parser.add_argument(
         "--tags-db", default=argparse.SUPPRESS, help="path to tags.db"
@@ -2356,10 +2187,9 @@ def _add_db_options(parser: argparse.ArgumentParser) -> None:
 
 
 _PROVIDER_HELP = (
-    "comma-separated provider ids: keep only opencode messages whose providerID "
-    "(and goose sessions whose provider_name) is listed, e.g. 'anthropic' for "
-    "the Claude Max pool on devbox. The lgtm and eternal-machinery ledgers carry "
-    "no provider field and are EXCLUDED whenever this is given"
+    "comma-separated provider ids: keep only goose sessions whose provider_name "
+    "is listed, e.g. 'anthropic' for the Claude Max pool on devbox. The lgtm and "
+    "eternal-machinery ledgers carry no provider field and are EXCLUDED whenever this is given"
 )
 
 
@@ -2369,7 +2199,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog=os.path.basename(sys.argv[0]) or "session-tags", description=desc
     )
     # The parent owns the real defaults; every subparser SUPPRESSes its own.
-    p.add_argument("--db", default=DEFAULT_OPENCODE_DB, help="path to opencode.db")
+    p.add_argument("--db", default=None, help="path to opencode.db (deprecated/ignored)")
     p.add_argument("--tags-db", default=DEFAULT_TAGS_DB, help="path to tags.db")
     p.add_argument("--goose-db", default=DEFAULT_GOOSE_DB, help="path to goose sessions.db")
     p.add_argument(
@@ -2405,7 +2235,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_db_options(set_p)
 
     # ls
-    ls_p = sub.add_parser("ls", help="list tags")
+    ls_p = sub.add_parser("ls", aliases=["tags"], help="list tags")
     ls_p.add_argument("--counts", action="store_true", help="show session counts")
     _add_db_options(ls_p)
 
@@ -2419,7 +2249,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_db_options(which_p)
 
     # rm
-    rm_p = sub.add_parser("rm", help="remove a tag")
+    rm_p = sub.add_parser("rm", aliases=["unset"], help="remove a tag")
     rm_p.add_argument("target", nargs="?", help="session id to remove")
     _add_db_options(rm_p)
 
@@ -2572,17 +2402,6 @@ def cmd_set(args: argparse.Namespace) -> int:
                     g_conn.close()
             except Exception:
                 pass
-    elif os.path.exists(args.db):
-        try:
-            conn = connect_ro(args.db)
-            try:
-                s_rows = conn.execute("SELECT id, parent_id FROM session").fetchall()
-                parents = {r[0]: r[1] for r in s_rows}
-                root_sid = root_of(target_sid, parents)
-            finally:
-                conn.close()
-        except Exception:
-            pass
 
     try:
         with open_store(args.tags_db) as st:
@@ -2743,29 +2562,6 @@ def cmd_which(args: argparse.Namespace) -> int:
         safe_tag = " ".join(tag.split()) or tag
         print(f"{safe_tag}\t{source}\t{root_sid}\t{kind}")
         return 0
-
-    # opencode.db supplies root resolution and the directory. Both are
-    # refinements: without it a session tag still resolves, and the fallback is
-    # the honest auto:no-dir rather than a wrong-but-plausible label. An absent
-    # or unreadable DB is therefore degraded, not fatal — the caller is often a
-    # notification path where one missing line beats an error.
-    if os.path.exists(args.db):
-        try:
-            conn = connect_ro(args.db)
-            try:
-                s_rows = conn.execute("SELECT id, parent_id, directory FROM session").fetchall()
-                parents = {r[0]: r[1] for r in s_rows}
-                dirs = {r[0]: r[2] for r in s_rows}
-                root_sid = root_of(target_sid, parents)
-                directory = dirs.get(root_sid)
-            finally:
-                conn.close()
-        except Exception as e:
-            # stdout stays a parseable answer and the exit code stays 0 — the
-            # caller is a notification footer, and one missing line beats an
-            # error. But an unreadable DB and a genuinely untagged session
-            # otherwise produce byte-identical output, so say so on stderr.
-            sys.stderr.write(f"which: opencode.db unreadable ({e}); tag resolved without it\n")
 
     with open_store(args.tags_db, readonly=True) as st:
         warn_retired_dir_tags(st)
@@ -3031,13 +2827,13 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
 
-    if args.command in ("report", "top", "ls", "which", "sessions", "export-hourly"):
+    if args.command in ("report", "top", "ls", "tags", "which", "sessions", "export-hourly"):
         try:
             if args.command == "report":
                 return cmd_report(args)
             elif args.command == "top":
                 return cmd_top(args)
-            elif args.command == "ls":
+            elif args.command in ("ls", "tags"):
                 return cmd_ls(args)
             elif args.command == "which":
                 return cmd_which(args)
@@ -3058,7 +2854,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "set":
         return cmd_set(args)
-    elif args.command == "rm":
+    elif args.command in ("rm", "unset"):
         return cmd_rm(args)
     return 0
 

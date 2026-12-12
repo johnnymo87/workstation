@@ -101,193 +101,36 @@ class TestResolveWindow(unittest.TestCase):
 
 
 
-def make_test_db(messages: list[dict], sessions: list[dict] | None = None) -> sqlite3.Connection:
-    """Build an in-memory SQLite DB matching opencode.db's schema.
-
-    Each `messages` dict needs keys: id, session_id, time_created (ms),
-    and message-data fields (role, modelID, providerID, tokens). We wrap
-    the message-data fields into a JSON string for the `data` column.
-
-    If `sessions` is provided, also create a `session` table populated
-    with those rows (each must have `id`, `parent_id` keys; parent_id
-    may be None for primary sessions). When `sessions` is None, no
-    session table is created -- callers exercising query_by_kind must
-    pass sessions explicitly.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.execute(
-        """
-        CREATE TABLE message (
-            id text PRIMARY KEY,
-            session_id text NOT NULL,
-            time_created integer NOT NULL,
-            time_updated integer NOT NULL,
-            data text NOT NULL
-        )
-        """
-    )
-    if sessions is not None:
-        conn.execute(
-            """
-            CREATE TABLE session (
-                id text PRIMARY KEY,
-                parent_id text
-            )
-            """
-        )
-        for s in sessions:
-            conn.execute(
-                "INSERT INTO session (id, parent_id) VALUES (?, ?)",
-                (s["id"], s.get("parent_id")),
-            )
-    for m in messages:
-        data = {k: v for k, v in m.items() if k not in ("id", "session_id", "time_created")}
-        conn.execute(
-            "INSERT INTO message (id, session_id, time_created, time_updated, data) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (m["id"], m["session_id"], m["time_created"], m["time_created"], json.dumps(data)),
-        )
-    conn.commit()
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def assistant_msg(
-    msg_id: str,
-    session_id: str,
-    time_ms: int,
-    model: str = "claude-opus-4-6",
-    provider: str = "anthropic",
-    cache_read: int = 0,
-    cache_write: int = 0,
-    inp: int = 0,
-    out: int = 0,
-    reasoning: int = 0,
-    cost: float = 0.0,
-) -> dict:
-    return {
-        "id": msg_id,
-        "session_id": session_id,
-        "time_created": time_ms,
-        "role": "assistant",
-        "modelID": model,
-        "providerID": provider,
-        "cost": cost,
-        "tokens": {
-            "input": inp,
-            "output": out,
-            "reasoning": reasoning,
-            "cache": {"read": cache_read, "write": cache_write},
-        },
-    }
-
-
 DAY_MS = 86_400_000
 
 
-class TestQueryDaily(unittest.TestCase):
-    def test_groups_by_day_and_sums_tokens(self):
-        # Three messages on day 0, one on day 1.
-        d0 = 1800000000000  # arbitrary base
-        msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, cache_read=100, cache_write=10, inp=5, out=20),
-            assistant_msg("m2", "s1", d0 + 2000, cache_read=200, cache_write=20, inp=5, out=40),
-            assistant_msg("m3", "s2", d0 + 3000, cache_read=300, cache_write=30, inp=5, out=60),
-            assistant_msg("m4", "s1", d0 + DAY_MS + 1000, cache_read=50, cache_write=5, inp=1, out=10),
-        ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_daily(conn, d0, d0 + 2 * DAY_MS)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["msgs"], 3)
-        self.assertEqual(rows[0]["cache_read"], 600)
-        self.assertEqual(rows[0]["cache_write"], 60)
-        self.assertEqual(rows[0]["uncached"], 15)
-        self.assertEqual(rows[0]["output"], 120)
-        self.assertEqual(rows[1]["msgs"], 1)
-
-    def test_excludes_messages_without_cache_read(self):
-        d0 = 1800000000000
-        good = assistant_msg("m1", "s1", d0 + 1000, cache_read=100, inp=5, out=20)
-        # User message; should be filtered by role.
-        user = {
-            "id": "u1", "session_id": "s1", "time_created": d0 + 1500,
-            "role": "user", "tokens": {"input": 0, "output": 0, "cache": {"read": 0}},
-        }
-        # Assistant but no cache.read field — non-Anthropic provider.
-        no_cache = {
-            "id": "m2", "session_id": "s1", "time_created": d0 + 2000,
-            "role": "assistant", "modelID": "gpt-5", "providerID": "openai",
-            "tokens": {"input": 100, "output": 50},  # no cache key
-        }
-        conn = make_test_db([good, user, no_cache])
-        rows = oc_cost.query_daily(conn, d0, d0 + DAY_MS)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["msgs"], 1)
-
-    def test_filters_by_window(self):
-        d0 = 1800000000000
-        before = assistant_msg("m0", "s1", d0 - 1000, cache_read=999)
-        inside = assistant_msg("m1", "s1", d0 + 1000, cache_read=100, inp=5)
-        after = assistant_msg("m2", "s1", d0 + DAY_MS + 1, cache_read=999)
-        conn = make_test_db([before, inside, after])
-        rows = oc_cost.query_daily(conn, d0, d0 + DAY_MS)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["cache_read"], 100)
-
-
-class TestQuerySizeBuckets(unittest.TestCase):
-    def test_buckets(self):
-        d0 = 1800000000000
-        # prompt_size = cache_read + cache_write + input
-        msgs = [
-            assistant_msg("a", "s", d0 + 1, cache_read=10_000),    # 0-50k
-            assistant_msg("b", "s", d0 + 2, cache_read=60_000),    # 50-100k
-            assistant_msg("c", "s", d0 + 3, cache_read=120_000),   # 100-150k
-            assistant_msg("d", "s", d0 + 4, cache_read=180_000),   # 150-200k
-            assistant_msg("e", "s", d0 + 5, cache_read=250_000),   # 200-300k
-            assistant_msg("f", "s", d0 + 6, cache_read=400_000),   # 300k+
-        ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_size_buckets(conn, d0, d0 + DAY_MS)
-        buckets = {r["bucket"]: r["msgs"] for r in rows}
-        self.assertEqual(buckets["0-50k"], 1)
-        self.assertEqual(buckets["50-100k"], 1)
-        self.assertEqual(buckets["100-150k"], 1)
-        self.assertEqual(buckets["150-200k"], 1)
-        self.assertEqual(buckets["200-300k"], 1)
-        self.assertEqual(buckets["300k+"], 1)
-
-
 class TestByKind(unittest.TestCase):
-    """Tests for the migrated --by-kind path: session_kind_map +
-    summarize_by_kind run the new tier-aware estimate() per kind."""
-
-    def test_session_kind_map_classifies(self):
-        d0 = 1800000000000
-        sessions = [
-            {"id": "p1", "parent_id": None},
-            {"id": "sub1", "parent_id": "p1"},
-        ]
-        conn = make_test_db([assistant_msg("m1", "p1", d0 + 1, cache_read=1)], sessions=sessions)
-        kmap = oc_cost.session_kind_map(conn)
-        self.assertEqual(kmap["p1"], "primary")
-        self.assertEqual(kmap["sub1"], "subagent")
+    """Tests for the migrated --by-kind path: summarize_by_kind
+    runs the tier-aware estimate() per kind."""
 
     def test_summarize_by_kind_estimates_per_kind(self):
-        d0 = 1800000000000
         # Two primary messages (opus, flat $0.50 each via 1M cache_read) and
         # one subagent message (gpt-5.5, 1M input -> $5.00).
-        rows = oc_cost.query_message_rows(
-            make_test_db([
-                assistant_msg("m1", "p1", d0 + 1, model="claude-opus-4-7@default",
-                              provider="google-vertex-anthropic", cache_read=1_000_000),
-                assistant_msg("m2", "p2", d0 + 2, model="claude-opus-4-7@default",
-                              provider="google-vertex-anthropic", cache_read=1_000_000),
-                assistant_msg("m3", "sub1", d0 + 3, model="gpt-5.5", provider="openai",
-                              inp=1_000_000),
-            ]),
-            d0, d0 + DAY_MS,
-        )
+        rows = [
+            {
+                "session_id": "p1", "provider": "google-vertex-anthropic", "rate_provider": "google-vertex-anthropic",
+                "model": "claude-opus-4-7@default", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 1_000_000, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+            {
+                "session_id": "p2", "provider": "google-vertex-anthropic", "rate_provider": "google-vertex-anthropic",
+                "model": "claude-opus-4-7@default", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 1_000_000, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+            {
+                "session_id": "sub1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 1_000_000, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+        ]
         kmap = {"p1": "primary", "p2": "primary", "sub1": "subagent"}
         summary = oc_cost.summarize_by_kind(rows, kmap)
         by = {s["kind"]: s for s in summary}
@@ -302,12 +145,19 @@ class TestByKind(unittest.TestCase):
         self.assertAlmostEqual(by["subagent"]["cost_usd"], 10.00, places=6)
 
     def test_summarize_by_kind_unknown_session_defaults_primary(self):
-        d0 = 1800000000000
-        rows = oc_cost.query_message_rows(
-            make_test_db([assistant_msg("m1", "orphan", d0 + 1, cache_read=100)]),
-            d0, d0 + DAY_MS,
-        )
+        rows = [
+            {
+                "session_id": "orphan", "provider": "anthropic", "rate_provider": "anthropic",
+                "model": "claude-opus-4-6", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 100, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            }
+        ]
         summary = oc_cost.summarize_by_kind(rows, {})  # empty map
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["kind"], "primary")
+        self.assertEqual(summary[0]["sessions"], 1)
+        self.assertEqual(summary[0]["msgs"], 1)
         self.assertEqual(len(summary), 1)
         self.assertEqual(summary[0]["kind"], "primary")
         self.assertEqual(summary[0]["sessions"], 1)
@@ -391,28 +241,6 @@ class TestRenderJson(unittest.TestCase):
         bad = {"reconciliation": {"rows": [{"delta_pct": float("inf")}]}}
         with self.assertRaises(ValueError):
             oc_cost.render_json(bad)
-
-
-class TestConnect(unittest.TestCase):
-    def test_missing_db_raises_systemexit(self):
-        with self.assertRaises(SystemExit):
-            oc_cost.connect("/nonexistent/path/to/opencode.db")
-
-    def test_wrong_schema_raises_systemexit(self):
-        # Create a real (but empty) sqlite file with no `message` table.
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-            path = f.name
-        try:
-            conn = sqlite3.connect(path)
-            conn.execute("CREATE TABLE other (x int)")
-            conn.commit()
-            conn.close()
-            with self.assertRaises(SystemExit):
-                oc_cost.connect(path)
-        finally:
-            import os
-            os.unlink(path)
 
 
 class TestRateBookAndCostForMessage(unittest.TestCase):
@@ -668,55 +496,78 @@ class TestRateBookAndCostForMessage(unittest.TestCase):
 
 class TestEstimate(unittest.TestCase):
     def test_aggregates_estimated_cost_per_provider_model(self):
-        d0 = 1800000000000
-        msgs = [
-            assistant_msg("m1", "s1", d0+1, model="claude-opus-4-7@default",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),  # $0.50
-            assistant_msg("m2", "s1", d0+2, model="gpt-5.5", provider="openai",
-                          inp=272001, out=0),  # over 272k -> $2.72001
+        rows = [
+            {
+                "session_id": "s1", "provider": "google-vertex-anthropic", "rate_provider": "google-vertex-anthropic",
+                "model": "claude-opus-4-7@default", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 1_000_000, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+            {
+                "session_id": "s1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 272001, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
         ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_message_rows(conn, d0, d0 + DAY_MS)
         est = oc_cost.estimate(rows)
         by = {(r["provider"], r["model"]): r for r in est["by_model"]}
         self.assertAlmostEqual(by[("google-vertex-anthropic", "claude-opus-4-7@default")]["est_cost"], 0.50, places=6)
         self.assertAlmostEqual(by[("openai", "gpt-5.5")]["est_cost"], 272001*10.0/1e6, places=9)
 
     def test_unpriced_excluded_from_total_and_listed(self):
-        d0 = 1800000000000
-        msgs = [assistant_msg("m1","s1",d0+1, model="mystery", provider="weird", cache_read=1_000_000)]
-        conn = make_test_db(msgs)
-        est = oc_cost.estimate(oc_cost.query_message_rows(conn, d0, d0+DAY_MS))
+        rows = [
+            {
+                "session_id": "s1", "provider": "weird", "rate_provider": "weird",
+                "model": "mystery", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 1_000_000, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            }
+        ]
+        est = oc_cost.estimate(rows)
         self.assertEqual(est["total_est"], 0.0)
         self.assertIn(("weird", "mystery"), est["unpriced"])
 
     def test_recorded_cost_summed(self):
-        d0 = 1800000000000
-        msgs = [
-            assistant_msg("m1", "s1", d0+1, model="gpt-5.5", provider="openai",
-                          inp=100, cost=0.15),
-            assistant_msg("m2", "s1", d0+2, model="gpt-5.5", provider="openai",
-                          inp=200, cost=0.25),
+        rows = [
+            {
+                "session_id": "s1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 100, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.15, "backend": "goose",
+            },
+            {
+                "session_id": "s1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 200, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.25, "backend": "goose",
+            },
         ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_message_rows(conn, d0, d0 + DAY_MS)
         est = oc_cost.estimate(rows)
         by = {(r["provider"], r["model"]): r for r in est["by_model"]}
         self.assertAlmostEqual(by[("openai", "gpt-5.5")]["recorded_cost"], 0.40, places=6)
 
     def test_tier_counts(self):
-        d0 = 1800000000000
-        msgs = [
-            # gpt-5.5 base context: threshold is 272000
-            assistant_msg("m1", "s1", d0+1, model="gpt-5.5", provider="openai",
-                          inp=100000),  # base
-            assistant_msg("m2", "s1", d0+2, model="gpt-5.5", provider="openai",
-                          inp=300000),  # long_context
-            # and let's add one unpriced
-            assistant_msg("m3", "s1", d0+3, model="unknown", provider="weird"),  # unpriced
+        rows = [
+            {
+                "session_id": "s1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 100000, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+            {
+                "session_id": "s1", "provider": "openai", "rate_provider": "openai",
+                "model": "gpt-5.5", "day": "2027-01-15",
+                "input": 300000, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
+            {
+                "session_id": "s1", "provider": "weird", "rate_provider": "weird",
+                "model": "unknown", "day": "2027-01-15",
+                "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+                "recorded_cost": 0.0, "backend": "goose",
+            },
         ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_message_rows(conn, d0, d0 + DAY_MS)
         est = oc_cost.estimate(rows)
         by = {(r["provider"], r["model"]): r for r in est["by_model"]}
         gpt_row = by[("openai", "gpt-5.5")]
@@ -728,38 +579,6 @@ class TestEstimate(unittest.TestCase):
         self.assertEqual(weird_row["tiers"]["base"], 0)
         self.assertEqual(weird_row["tiers"]["long_context"], 0)
         self.assertEqual(weird_row["tiers"]["unpriced"], 1)
-
-    def test_query_message_rows_filtering(self):
-        d0 = 1800000000000
-        msgs = [
-            # Inside window, role='assistant', cache_read is present (non-null) -> should be included
-            assistant_msg("m1", "s1", d0 + 1000, cache_read=100),
-            # Outside window -> should be excluded
-            assistant_msg("m2", "s1", d0 - 1000, cache_read=200),
-            # role='user' -> should be excluded
-            {
-                "id": "u1", "session_id": "s1", "time_created": d0 + 1500,
-                "role": "user", "tokens": {"input": 0, "output": 0, "cache": {"read": 0}},
-            },
-            # cache_read is null -> should be excluded
-            {
-                "id": "m3", "session_id": "s1", "time_created": d0 + 2000,
-                "role": "assistant", "modelID": "gpt-5", "providerID": "openai",
-                "tokens": {"input": 100, "output": 50},
-            }
-        ]
-        conn = make_test_db(msgs)
-        rows = oc_cost.query_message_rows(conn, d0, d0 + DAY_MS)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["provider"], "anthropic")
-        self.assertEqual(rows[0]["model"], "claude-opus-4-6")
-        self.assertEqual(rows[0]["day"], "2027-01-15") # d0 is 1800000000000 ms, which is 2027-01-15
-        self.assertEqual(rows[0]["input"], 0)
-        self.assertEqual(rows[0]["output"], 0)
-        self.assertEqual(rows[0]["reasoning"], 0)
-        self.assertEqual(rows[0]["cache_read"], 100)
-        self.assertEqual(rows[0]["cache_write"], 0)
-        self.assertEqual(rows[0]["recorded_cost"], 0.0)
 
 
 class TestReconcile(unittest.TestCase):
@@ -956,7 +775,7 @@ class TestDbCallCountsByVertexModel(unittest.TestCase):
         counts = oc_cost.db_call_counts_by_vertex_model(by_model)
         self.assertEqual(counts, {"gemini-3.5-flash": 3})
 
-    def test_sums_goose_vertex_calls_with_opencode(self):
+    def test_sums_vertex_calls_with_normalized_models(self):
         by_model = [
             {"provider": "google-vertex-anthropic", "rate_provider": "google-vertex-anthropic", "model": "claude-opus-5-5@default", "msgs": 10},
             {"provider": "goose:gcp_vertex_ai", "rate_provider": "google-vertex-anthropic", "model": "claude-opus-5-5", "msgs": 5},
@@ -1240,50 +1059,6 @@ class TestRateForGuard(unittest.TestCase):
         self.assertEqual(tier, "unpriced")
 
 
-def _write_db_file(messages: list[dict], sessions: list[dict] | None = None) -> str:
-    """Write messages to a temp on-disk sqlite DB (connect() needs a file path
-    for its mode=ro URI) and return the path. Caller is responsible for unlink."""
-    import tempfile
-    fd, path = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    conn = sqlite3.connect(path)
-    conn.execute(
-        """
-        CREATE TABLE message (
-            id text PRIMARY KEY,
-            session_id text NOT NULL,
-            time_created integer NOT NULL,
-            time_updated integer NOT NULL,
-            data text NOT NULL
-        )
-        """
-    )
-    if sessions is not None:
-        conn.execute(
-            """
-            CREATE TABLE session (
-                id text PRIMARY KEY,
-                parent_id text
-            )
-            """
-        )
-        for s in sessions:
-            conn.execute(
-                "INSERT INTO session (id, parent_id) VALUES (?, ?)",
-                (s["id"], s.get("parent_id")),
-            )
-    for m in messages:
-        data = {k: v for k, v in m.items() if k not in ("id", "session_id", "time_created")}
-        conn.execute(
-            "INSERT INTO message (id, session_id, time_created, time_updated, data) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (m["id"], m["session_id"], m["time_created"], m["time_created"], json.dumps(data)),
-        )
-    conn.commit()
-    conn.close()
-    return path
-
-
 def make_goose_db(
     ledger_rows: list[dict], sessions: list[dict] | None = None
 ) -> str:
@@ -1395,20 +1170,20 @@ class TestMainIntegration(unittest.TestCase):
     def test_end_to_end_json_reconcile(self):
         import io
         import contextlib
-        d0 = 1800000000000  # 2027-01-15 UTC
-        msgs = [
+        g_rows = [
             # priced: est $0.50, but recorded inflated to $2.93 -> flagged
-            assistant_msg("m1", "s1", d0 + 1, model="claude-opus-4-7@default",
-                          provider="google-vertex-anthropic", cache_read=1_000_000, cost=2.93),
+            goose_ledger_row("s1", 1799980800, model="claude-opus-4-7@default",
+                             cache_read_tokens=1_000_000, cost=2.93),
             # unpriced: recorded $1.00, no rate-book entry
-            assistant_msg("m2", "s1", d0 + 2, model="mystery", provider="weird",
-                          cache_read=1_000_000, cost=1.00),
+            goose_ledger_row("s1", 1799980801, model="mystery",
+                             cache_read_tokens=1_000_000, cost=1.00),
         ]
-        path = _write_db_file(msgs)
+        g_sessions = [{"id": "s1", "provider_name": "gcp_vertex_ai"}]
+        path = make_goose_db(g_rows, g_sessions)
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main(["--db", path, "--json",
+                rc = oc_cost.main(["--goose-db", path, "--json",
                                    "--since", "2027-01-01", "--until", "2027-01-31",
                                    "--reconcile"])
             self.assertEqual(rc, 0)
@@ -1422,7 +1197,7 @@ class TestMainIntegration(unittest.TestCase):
             self.assertTrue(parsed["meta"]["reconcile"])
             # estimate: only the priced opus contributes ($0.50); mystery unpriced.
             self.assertAlmostEqual(parsed["estimate"]["total_est"], 0.50, places=6)
-            self.assertIn(["weird", "mystery"], parsed["estimate"]["unpriced"])
+            self.assertIn(["goose:gcp_vertex_ai", "mystery"], parsed["estimate"]["unpriced"])
             # reconciliation: only priced rows; opus flagged (recorded 2.93 >> est 0.50).
             recrows = parsed["reconciliation"]["rows"]
             self.assertEqual(len(recrows), 1)
@@ -1444,14 +1219,14 @@ class TestMainIntegration(unittest.TestCase):
         import io
         import contextlib
         self._clear_vertex_env()
-        d0 = 1800000000000  # 2027-01-15 UTC
-        msgs = [
-            assistant_msg("m1", "s1", d0 + 1, model="claude-opus-4-7@default",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-            assistant_msg("m2", "s1", d0 + 2, model="gemini-3.5-flash",
-                          provider="google-vertex", inp=1000),
+        g_rows = [
+            goose_ledger_row("s1", 1799980800, model="claude-opus-4-7@default",
+                             cache_read_tokens=1_000_000),
+            goose_ledger_row("s1", 1799980801, model="gemini-3.5-flash",
+                             input_tokens=1000),
         ]
-        path = _write_db_file(msgs)
+        g_sessions = [{"id": "s1", "provider_name": "gcp_vertex_ai"}]
+        path = make_goose_db(g_rows, g_sessions)
 
         def fake_bq(sql, project):
             return [
@@ -1465,7 +1240,7 @@ class TestMainIntegration(unittest.TestCase):
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main(["--db", path, "--json",
+                rc = oc_cost.main(["--goose-db", path, "--json",
                                    "--since", "2027-01-01", "--until", "2027-01-31",
                                    "--vertex-reconcile",
                                    "--vertex-audit-table", "proj:ds.tbl"])
@@ -1490,15 +1265,15 @@ class TestMainIntegration(unittest.TestCase):
         import io
         import contextlib
         self._clear_vertex_env()
-        d0 = 1800000000000
-        msgs = [assistant_msg("m1", "s1", d0 + 1, model="claude-opus-4-7@default",
-                              provider="google-vertex-anthropic", cache_read=1_000_000)]
-        path = _write_db_file(msgs)
+        g_rows = [goose_ledger_row("s1", 1799980800, model="claude-opus-4-7@default",
+                                   cache_read_tokens=1_000_000)]
+        g_sessions = [{"id": "s1", "provider_name": "gcp_vertex_ai"}]
+        path = make_goose_db(g_rows, g_sessions)
         try:
             buf = io.StringIO()
             err = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                rc = oc_cost.main(["--db", path, "--json",
+                rc = oc_cost.main(["--goose-db", path, "--json",
                                    "--since", "2027-01-01", "--until", "2027-01-31",
                                    "--vertex-reconcile"])
             self.assertEqual(rc, 0)  # non-fatal
@@ -1513,10 +1288,10 @@ class TestMainIntegration(unittest.TestCase):
         import io
         import contextlib
         self._clear_vertex_env()
-        d0 = 1800000000000
-        msgs = [assistant_msg("m1", "s1", d0 + 1, model="gemini-3.5-flash",
-                              provider="google-vertex", inp=1000)]
-        path = _write_db_file(msgs)
+        g_rows = [goose_ledger_row("s1", 1799980800, model="gemini-3.5-flash",
+                                   input_tokens=1000)]
+        g_sessions = [{"id": "s1", "provider_name": "gcp_vertex_ai"}]
+        path = make_goose_db(g_rows, g_sessions)
 
         def fake_bq(sql, project):
             return [{"model": "gemini-3.5-flash", "vertex_calls": "50"},
@@ -1527,7 +1302,7 @@ class TestMainIntegration(unittest.TestCase):
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main(["--db", path,
+                rc = oc_cost.main(["--goose-db", path,
                                    "--since", "2027-01-01", "--until", "2027-01-31",
                                    "--vertex-reconcile",
                                    "--vertex-audit-table", "proj:ds.tbl"])
@@ -1544,16 +1319,16 @@ class TestMainIntegration(unittest.TestCase):
         import io
         import contextlib
         import os as _os
-        d0 = 1800000000000
-        msgs = [
-            assistant_msg("m1", "s1", d0 + 1, model="gpt-5.5", provider="openai",
-                          inp=1000, out=500, cost=0.02),
+        g_rows = [
+            goose_ledger_row("s1", 1799980800, model="gpt-5.5",
+                             input_tokens=1000, output_tokens=500, cost=0.02),
         ]
-        path = _write_db_file(msgs)
+        g_sessions = [{"id": "s1", "provider_name": "openai"}]
+        path = make_goose_db(g_rows, g_sessions)
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main(["--db", path, "--since", "2027-01-01", "--until", "2027-01-31"])
+                rc = oc_cost.main(["--goose-db", path, "--since", "2027-01-01", "--until", "2027-01-31"])
             self.assertEqual(rc, 0)
             out = buf.getvalue()
             self.assertIn("Per-Model Estimated Cost", out)
@@ -1759,7 +1534,7 @@ class TestEstimateGoose(unittest.TestCase):
         m = est["by_model"][0]
         self.assertEqual(m["unrecorded_msgs"], 1)
 
-    def test_opencode_rows_backend_and_unrecorded_msgs(self):
+    def test_default_backend_and_unrecorded_msgs(self):
         row = {
             "session_id": "s1",
             "provider": "anthropic",
@@ -1774,7 +1549,7 @@ class TestEstimateGoose(unittest.TestCase):
         }
         est = oc_cost.estimate([row])
         m = est["by_model"][0]
-        self.assertEqual(m["backend"], "opencode")
+        self.assertEqual(m["backend"], "goose")
         self.assertEqual(m["rate_provider"], "anthropic")
         self.assertEqual(m["unrecorded_msgs"], 0)
         self.assertEqual(m["est_cost_recorded"], m["est_cost"])
@@ -1842,47 +1617,41 @@ class TestEstimateGoose(unittest.TestCase):
         self.assertEqual(m["unrecorded_msgs"], 1)
 
 
-class TestMerges(unittest.TestCase):
-    def test_merge_daily(self):
-        opencode_daily = [
-            {"day": "2026-04-01", "msgs": 2, "cache_read": 100, "cache_write": 10, "uncached": 50, "output": 20},
-        ]
+class TestComputeDailyAndSizeBuckets(unittest.TestCase):
+    def test_compute_daily(self):
         goose_rows = [
-            {"day": "2026-04-01", "input": 20, "output": 10, "cache_read": 40, "cache_write": 5},
+            {"day": "2026-04-01", "input": 70, "output": 30, "cache_read": 140, "cache_write": 15},
             {"day": "2026-04-02", "input": 30, "output": 15, "cache_read": 60, "cache_write": 0},
         ]
-        merged = oc_cost.merge_daily(opencode_daily, goose_rows)
-        self.assertEqual(len(merged), 2)
-        d1 = merged[0]
+        daily = oc_cost.compute_daily(goose_rows)
+        self.assertEqual(len(daily), 2)
+        d1 = daily[0]
         self.assertEqual(d1["day"], "2026-04-01")
-        self.assertEqual(d1["msgs"], 3)
+        self.assertEqual(d1["msgs"], 1)
         self.assertEqual(d1["cache_read"], 140)
         self.assertEqual(d1["cache_write"], 15)
         self.assertEqual(d1["uncached"], 70)
         self.assertEqual(d1["output"], 30)
 
-        d2 = merged[1]
+        d2 = daily[1]
         self.assertEqual(d2["day"], "2026-04-02")
         self.assertEqual(d2["msgs"], 1)
         self.assertEqual(d2["uncached"], 30)
 
-    def test_merge_size_buckets(self):
-        opencode_buckets = [
-            {"bucket": "0-50k", "msgs": 1, "min_size": 1000, "max_size": 2000},
-        ]
+    def test_compute_size_buckets(self):
         goose_rows = [
             {"input": 100, "cache_read": 100, "cache_write": 100},
             {"input": 350000, "cache_read": 0, "cache_write": 0},
         ]
-        merged = oc_cost.merge_size_buckets(opencode_buckets, goose_rows)
-        self.assertEqual(len(merged), 2)
-        b0 = merged[0]
+        buckets = oc_cost.compute_size_buckets(goose_rows)
+        self.assertEqual(len(buckets), 2)
+        b0 = buckets[0]
         self.assertEqual(b0["bucket"], "0-50k")
-        self.assertEqual(b0["msgs"], 2)
+        self.assertEqual(b0["msgs"], 1)
         self.assertEqual(b0["min_size"], 300)
-        self.assertEqual(b0["max_size"], 2000)
+        self.assertEqual(b0["max_size"], 300)
 
-        b1 = merged[1]
+        b1 = buckets[1]
         self.assertEqual(b1["bucket"], "300k+")
         self.assertEqual(b1["msgs"], 1)
         self.assertEqual(b1["min_size"], 350000)
@@ -1899,157 +1668,86 @@ class TestMainGooseIntegration(unittest.TestCase):
         elif hasattr(oc_cost, "_DEFAULT_GOOSE_DB"):
             delattr(oc_cost, "_DEFAULT_GOOSE_DB")
 
-    def test_json_end_to_end_both_dbs(self):
-        import io
-        import contextlib
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        g_rows = [
-            goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
-                             cache_read_tokens=1_000_000, cost=0.20),
-        ]
-        g_sessions = [{"id": "g1", "provider_name": "gcp_vertex_ai"}]
-        oc_path = _write_db_file(oc_msgs)
-        g_path = make_goose_db(g_rows, g_sessions)
-        try:
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path, "--json",
-                    "--since", "2027-01-01", "--until", "2027-01-31",
-                ])
-            self.assertEqual(rc, 0)
-            data = json.loads(buf.getvalue())
-            self.assertEqual(data["meta"]["db_path"], oc_path)
-            self.assertEqual(data["meta"]["goose_db_path"], g_path)
-            self.assertAlmostEqual(data["estimate"]["total_est"], 0.40, places=6)
-            backends = {r["backend"] for r in data["estimate"]["by_model"]}
-            self.assertEqual(backends, {"opencode", "goose"})
-        finally:
-            os.unlink(oc_path)
-            os.unlink(g_path)
-
     def test_no_goose_flag(self):
         import io
         import contextlib
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=0.20),
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, [{"id": "g1", "provider_name": "gcp_vertex_ai"}])
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path, "--no-goose", "--json",
+                    "--goose-db", g_path, "--no-goose", "--json",
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
             data = json.loads(buf.getvalue())
             self.assertIsNone(data["meta"]["goose_db_path"])
-            self.assertAlmostEqual(data["estimate"]["total_est"], 0.20, places=6)
-            self.assertEqual(len(data["estimate"]["by_model"]), 1)
-            self.assertEqual(data["estimate"]["by_model"][0]["backend"], "opencode")
+            self.assertAlmostEqual(data["estimate"]["total_est"], 0.0, places=6)
+            self.assertEqual(len(data["estimate"]["by_model"]), 0)
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
     def test_explicit_missing_goose_db_warns(self):
         import io
         import contextlib
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_path = _write_db_file(oc_msgs)
-        try:
-            buf = io.StringIO()
-            err = io.StringIO()
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", "/nonexistent/goose.db", "--json",
-                    "--since", "2027-01-01", "--until", "2027-01-31",
-                ])
-            self.assertEqual(rc, 0)
-            self.assertIn("Warning: goose DB not found: /nonexistent/goose.db", err.getvalue())
-            data = json.loads(buf.getvalue())
-            self.assertIsNone(data["meta"]["goose_db_path"])
-        finally:
-            os.unlink(oc_path)
+        buf = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            rc = oc_cost.main([
+                "--goose-db", "/nonexistent/goose.db", "--json",
+                "--since", "2027-01-01", "--until", "2027-01-31",
+            ])
+        self.assertEqual(rc, 0)
+        self.assertIn("Warning: goose DB not found: /nonexistent/goose.db", err.getvalue())
+        data = json.loads(buf.getvalue())
+        self.assertIsNone(data["meta"]["goose_db_path"])
 
     def test_default_missing_goose_db_silent(self):
         import io
         import contextlib
         import warnings
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_path = _write_db_file(oc_msgs)
-        orig_default_db = oc_cost._DEFAULT_DB
-        oc_cost._DEFAULT_DB = oc_path
-        try:
-            buf = io.StringIO()
-            err = io.StringIO()
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ResourceWarning)
-                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                    rc = oc_cost.main([
-                        "--json",
-                        "--since", "2027-01-01", "--until", "2027-01-31",
-                    ])
-            self.assertEqual(rc, 0)
-            self.assertEqual(err.getvalue(), "")
-            data = json.loads(buf.getvalue())
-            self.assertIsNone(data["meta"]["goose_db_path"])
-        finally:
-            oc_cost._DEFAULT_DB = orig_default_db
-            os.unlink(oc_path)
+        buf = io.StringIO()
+        err = io.StringIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = oc_cost.main([
+                    "--json",
+                    "--since", "2027-01-01", "--until", "2027-01-31",
+                ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(err.getvalue(), "")
+        data = json.loads(buf.getvalue())
+        self.assertIsNone(data["meta"]["goose_db_path"])
 
-    def test_db_without_goose_db_skips_goose(self):
+    def test_db_flag_is_ignored_noop(self):
         import io
         import contextlib
-        import warnings
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=0.20),
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, [{"id": "g1", "provider_name": "gcp_vertex_ai"}])
-        oc_cost._DEFAULT_GOOSE_DB = g_path
         try:
             buf = io.StringIO()
-            err = io.StringIO()
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ResourceWarning)
-                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                    rc = oc_cost.main([
-                        "--db", oc_path, "--json",
-                        "--since", "2027-01-01", "--until", "2027-01-31",
-                    ])
+            with contextlib.redirect_stdout(buf):
+                rc = oc_cost.main([
+                    "--db", "/nonexistent/retired/opencode.db",
+                    "--goose-db", g_path,
+                    "--json",
+                    "--since", "2027-01-01", "--until", "2027-01-31",
+                ])
             self.assertEqual(rc, 0)
-            self.assertEqual(err.getvalue(), "")
             data = json.loads(buf.getvalue())
-            self.assertIsNone(data["meta"]["goose_db_path"])
+            self.assertEqual(data["meta"]["goose_db_path"], g_path)
             self.assertAlmostEqual(data["estimate"]["total_est"], 0.20, places=6)
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
     def test_neither_db_nor_goose_db_uses_default_goose(self):
@@ -2057,18 +1755,11 @@ class TestMainGooseIntegration(unittest.TestCase):
         import contextlib
         import warnings
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=0.20),
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, [{"id": "g1", "provider_name": "gcp_vertex_ai"}])
-        orig_default_db = oc_cost._DEFAULT_DB
-        oc_cost._DEFAULT_DB = oc_path
         oc_cost._DEFAULT_GOOSE_DB = g_path
         try:
             buf = io.StringIO()
@@ -2084,49 +1775,32 @@ class TestMainGooseIntegration(unittest.TestCase):
             self.assertEqual(err.getvalue(), "")
             data = json.loads(buf.getvalue())
             self.assertEqual(data["meta"]["goose_db_path"], g_path)
-            self.assertAlmostEqual(data["estimate"]["total_est"], 0.40, places=6)
+            self.assertAlmostEqual(data["estimate"]["total_est"], 0.20, places=6)
         finally:
-            oc_cost._DEFAULT_DB = orig_default_db
-            os.unlink(oc_path)
             os.unlink(g_path)
 
     def test_no_goose_wins_over_missing_goose_db(self):
         import io
         import contextlib
         import warnings
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_path = _write_db_file(oc_msgs)
-        try:
-            buf = io.StringIO()
-            err = io.StringIO()
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ResourceWarning)
-                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                    rc = oc_cost.main([
-                        "--db", oc_path, "--goose-db", "/nonexistent/goose.db", "--no-goose", "--json",
-                        "--since", "2027-01-01", "--until", "2027-01-31",
-                    ])
+        buf = io.StringIO()
+        err = io.StringIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = oc_cost.main([
+                    "--goose-db", "/nonexistent/goose.db", "--no-goose", "--json",
+                    "--since", "2027-01-01", "--until", "2027-01-31",
+                ])
             self.assertEqual(rc, 0)
             self.assertEqual(err.getvalue(), "")
             data = json.loads(buf.getvalue())
             self.assertIsNone(data["meta"]["goose_db_path"])
-        finally:
-            os.unlink(oc_path)
 
     def test_corrupt_goose_db_warns_and_exits_zero(self):
         import io
         import contextlib
         import tempfile
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_path = _write_db_file(oc_msgs)
         fd, bad_path = tempfile.mkstemp(suffix=".db")
         os.write(fd, b"corrupt junk not a database")
         os.close(fd)
@@ -2135,7 +1809,7 @@ class TestMainGooseIntegration(unittest.TestCase):
             err = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", bad_path, "--json",
+                    "--goose-db", bad_path, "--json",
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
@@ -2143,59 +1817,47 @@ class TestMainGooseIntegration(unittest.TestCase):
             data = json.loads(buf.getvalue())
             self.assertIsNone(data["meta"]["goose_db_path"])
         finally:
-            os.unlink(oc_path)
             os.unlink(bad_path)
 
     def test_text_output_with_goose(self):
         import io
         import contextlib
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=0.20),
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, [{"id": "g1", "provider_name": "gcp_vertex_ai"}])
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path,
+                    "--goose-db", g_path,
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
             out = buf.getvalue()
-            self.assertIn("Usage Report (opencode + goose)", out)
+            self.assertIn("Usage Report", out)
             self.assertIn("goose:gcp_vertex_ai/claude-opus-5-5", out)
-            self.assertIn(f"Database: {oc_path}", out)
+            self.assertIn(f"Database: {g_path}", out)
             self.assertIn(f"Goose database: {g_path}", out)
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
     def test_text_output_unrecorded_note(self):
         import io
         import contextlib
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=None),
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, [{"id": "g1", "provider_name": "gcp_vertex_ai"}])
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path,
+                    "--goose-db", g_path,
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
@@ -2206,17 +1868,12 @@ class TestMainGooseIntegration(unittest.TestCase):
             )
             self.assertIn("Δ (recorded−estimated, rows with a recorded cost):", out)
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
     def test_text_output_unrecorded_note_excludes_unpriced_mocks(self):
         import io
         import contextlib
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
         g_rows = [
             goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=None),
@@ -2227,13 +1884,12 @@ class TestMainGooseIntegration(unittest.TestCase):
             {"id": "g1", "provider_name": "gcp_vertex_ai"},
             {"id": "g2", "provider_name": "mock-rolling"},
         ]
-        oc_path = _write_db_file(oc_msgs)
         g_path = make_goose_db(g_rows, g_sessions)
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path,
+                    "--goose-db", g_path,
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
@@ -2244,54 +1900,28 @@ class TestMainGooseIntegration(unittest.TestCase):
                 out,
             )
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
-    def test_text_output_opencode_only(self):
+    def test_by_kind_goose_primary_and_subagent(self):
         import io
         import contextlib
         d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_path = _write_db_file(oc_msgs)
-        try:
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = oc_cost.main([
-                    "--db", oc_path, "--no-goose",
-                    "--since", "2027-01-01", "--until", "2027-01-31",
-                ])
-            self.assertEqual(rc, 0)
-            out = buf.getvalue()
-            self.assertIn("OpenCode Usage Report", out)
-            self.assertNotIn("Usage Report (opencode + goose)", out)
-            self.assertNotIn("Goose database:", out)
-        finally:
-            os.unlink(oc_path)
-
-    def test_by_kind_merges_goose_and_opencode(self):
-        import io
-        import contextlib
-        d0 = 1800000000000
-        oc_msgs = [
-            assistant_msg("m1", "s1", d0 + 1000, model="claude-opus-5-5",
-                          provider="google-vertex-anthropic", cache_read=1_000_000),
-        ]
-        oc_sessions = [{"id": "s1", "parent_id": None}]
         g_rows = [
-            goose_ledger_row("g1", (d0 + 2000) // 1000, model="claude-opus-5-5",
+            goose_ledger_row("g1", (d0 + 1000) // 1000, model="claude-opus-5-5",
+                             cache_read_tokens=1_000_000, cost=0.20),
+            goose_ledger_row("g2", (d0 + 2000) // 1000, model="claude-opus-5-5",
                              cache_read_tokens=1_000_000, cost=0.20),
         ]
-        g_sessions = [{"id": "g1", "parent_session_id": "root", "provider_name": "gcp_vertex_ai"}]
-        oc_path = _write_db_file(oc_msgs, sessions=oc_sessions)
+        g_sessions = [
+            {"id": "g1", "provider_name": "gcp_vertex_ai"},
+            {"id": "g2", "parent_session_id": "g1", "provider_name": "gcp_vertex_ai"},
+        ]
         g_path = make_goose_db(g_rows, g_sessions)
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = oc_cost.main([
-                    "--db", oc_path, "--goose-db", g_path, "--json", "--by-kind",
+                    "--goose-db", g_path, "--json", "--by-kind",
                     "--since", "2027-01-01", "--until", "2027-01-31",
                 ])
             self.assertEqual(rc, 0)
@@ -2303,7 +1933,6 @@ class TestMainGooseIntegration(unittest.TestCase):
             self.assertEqual(by_kind["subagent"]["sessions"], 1)
             self.assertEqual(by_kind["subagent"]["msgs"], 1)
         finally:
-            os.unlink(oc_path)
             os.unlink(g_path)
 
 

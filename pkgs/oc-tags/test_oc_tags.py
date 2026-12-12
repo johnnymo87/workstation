@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Redirect HOME to a throwaway dir BEFORE importing oc_tags, because
-# DEFAULT_TAGS_DB / DEFAULT_OPENCODE_DB are `os.path.expanduser` results
+# DEFAULT_TAGS_DB / DEFAULT_GOOSE_DB are `os.path.expanduser` results
 # computed at import time. Without this, any test that reaches a default path
 # -- by regression, or simply by someone forgetting to pass --tags-db to a new
 # main() test -- writes into the developer's REAL
@@ -80,7 +80,9 @@ class TestGlobalDbFlagsBeforeSubcommand(unittest.TestCase):
     SUBCOMMAND_ARGV = {
         "set": ["mytag", "ses_x"],
         "ls": [],
+        "tags": [],
         "rm": ["ses_x"],
+        "unset": ["ses_x"],
         "which": ["ses_x"],
         "sessions": ["mytag"],
         "report": [],
@@ -123,7 +125,7 @@ class TestGlobalDbFlagsBeforeSubcommand(unittest.TestCase):
             with self.subTest(command=cmd):
                 args = oc_tags.parse_args([cmd, *rest])
                 self.assertEqual(args.tags_db, oc_tags.DEFAULT_TAGS_DB)
-                self.assertEqual(args.db, oc_tags.DEFAULT_OPENCODE_DB)
+                self.assertIsNone(args.db)
 
     def test_writes_land_in_the_named_db_not_the_default(self):
         # The parse-level assertions above are necessary but not sufficient:
@@ -500,187 +502,21 @@ def _fixture_db(path, cap_row: bool = False):
     conn.close()
 
 
-class TestAggregate(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db = str(Path(self.tmp.name) / "opencode.db")
-        _fixture_db(self.db)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def _agg(self, session_tags=None):
-        return oc_tags.aggregate(
-            self.db,
-            since_ms=1788874200000 - 86400 * 1000,
-            until_ms=1788874200000 + 86400 * 1000,
-            bucket="day",
-            session_tags=session_tags or {},
-        )
-
-    def test_child_cost_rolls_up_to_root(self):
-        rows = self._agg()
-        # root_a: 1.50 + 0.50 (child) + 0.0 = 2.00; the $99 user row excluded
-        self.assertAlmostEqual(rows.totals["auto:mono"], 2.00)
-
-    def test_worktree_slug_preserved(self):
-        rows = self._agg()
-        self.assertIn("auto:mono/w3-pr2", rows.totals)
-
-    def test_orphan_attributed_not_dropped(self):
-        rows = self._agg()
-        self.assertAlmostEqual(rows.totals["auto:salmon"], 0.25)
-
-    def test_claude_day_excludes_non_claude_providers(self):
-        """claude_day feeds coverage/drift, whose denominator is Claude-only cfp notional."""
-        rows = self._agg()
-        # Fixture Claude rows on 2026-09-08: 1.50 + 0.50 + 2.00 + 0.25 + 0.10
-        # (+ three $0 rows). The $99 user row and the $250 openai row are out.
-        self.assertAlmostEqual(rows.claude_day["2026-09-08"], 4.35)
-
-    def test_tag_totals_still_include_non_claude_providers(self):
-        """The chart itself is all-provider -- only the cfp comparison is Claude-only."""
-        rows = self._agg()
-        self.assertAlmostEqual(rows.totals["auto:astra"], 250.00)
-
-    def test_cap_hit_not_triggered_by_non_claude_dollars(self):
-        """The $195 cap is a cfp/Claude billing cap; astra list price cannot hit it."""
-        rows = self._agg()
-        self.assertNotIn("2026-09-08", rows.cap_hits)
-
-    def test_cap_hit_recorded_when_claude_dollars_cross_threshold(self):
-        """Paired with the negative above: an accumulator that never fires would pass that one alone."""
-        db = str(Path(self.tmp.name) / "cap.db")
-        _fixture_db(db, cap_row=True)
-        rows = oc_tags.aggregate(
-            db,
-            since_ms=1788874200000 - 86400 * 1000,
-            until_ms=1788874200000 + 86400 * 1000,
-            bucket="day",
-            session_tags={},
-        )
-        # $4.35 of Claude at 09:30 ET, then $300 at 10:30 ET crosses $195.
-        self.assertEqual(rows.cap_hits.get("2026-09-08"), "10:30")
-
-    def test_manual_tag_applied(self):
-        rows = self._agg(session_tags={"root_a": "billing"})
-        self.assertAlmostEqual(rows.totals["billing"], 2.00)
-        self.assertNotIn("auto:mono", rows.totals)
-
-    def test_window_excludes_old_rows(self):
-        rows = self._agg()
-        self.assertNotIn(5.00, rows.totals.values())
-
-    def test_unpriced_models_reported(self):
-        rows = self._agg()
-        self.assertIn("claude-brand-new@default", rows.unpriced)
-        self.assertEqual(rows.unpriced["claude-brand-new@default"]["messages"], 1)
-        self.assertEqual(rows.unpriced["claude-brand-new@default"]["tokens"], 5000)
-        self.assertIn("unknown", rows.unpriced)
-        self.assertEqual(rows.unpriced["unknown"]["messages"], 1)
-        self.assertEqual(rows.unpriced["unknown"]["tokens"], 200)
-
-    def test_root_totals_and_meta(self):
-        rows = self._agg()
-        self.assertAlmostEqual(rows.root_totals["root_a"], 2.00)
-        self.assertEqual(
-            rows.root_meta["root_a"],
-            {
-                "title": "FBM OOS webhook investigation",
-                "directory": "/home/dev/projects/mono",
-                "tag": "auto:mono",
-                "source": "auto",
-            },
-        )
-        self.assertAlmostEqual(rows.root_totals["root_b"], 2.00)
-        self.assertEqual(
-            rows.root_meta["root_b"],
-            {
-                "title": "w3 pr2",
-                "directory": "/home/dev/projects/mono/.worktrees/w3-pr2",
-                "tag": "auto:mono/w3-pr2",
-                "source": "auto",
-            },
-        )
-
-    def test_partial_bucket_in_flight_vs_past(self):
-        t = 1788874200000  # 2026-09-08 09:30 ET
-        # When now_ms is in the current bucket (day: 2026-09-08):
-        agg_now = oc_tags.aggregate(
-            self.db,
-            since_ms=t - 86400 * 1000,
-            until_ms=t + 86400 * 1000,
-            bucket="day",
-            session_tags={},
-            now_ms=t,
-        )
-        self.assertEqual(agg_now.partial_bucket, "2026-09-08")
-
-        # When the window ends in the past relative to now_ms:
-        agg_past = oc_tags.aggregate(
-            self.db,
-            since_ms=t - 86400 * 1000,
-            until_ms=t + 86400 * 1000,
-            bucket="day",
-            session_tags={},
-            now_ms=t + 10 * 86400 * 1000,  # 10 days later
-        )
-        self.assertIsNone(agg_past.partial_bucket)
-
-    def test_totals_ordered_descending_by_dollars(self):
-        rows = self._agg()
-        totals_list = list(rows.totals.values())
-        self.assertEqual(totals_list, sorted(totals_list, reverse=True))
-
-    def test_aggregate_transaction_lifecycle(self):
-        executed = []
-        real_connect = oc_tags.connect_ro
-
-        class ConnectionProxy:
-            def __init__(self, target):
-                self._target = target
-            def execute(self, sql, *args):
-                executed.append(sql.strip().split()[0].upper())
-                return self._target.execute(sql, *args)
-            def rollback(self):
-                executed.append("ROLLBACK")
-                return self._target.rollback()
-            def close(self):
-                return self._target.close()
-            def __getattr__(self, name):
-                return getattr(self._target, name)
-
-        def tracking_connect(path):
-            return ConnectionProxy(real_connect(path))
-
-        try:
-            oc_tags.connect_ro = tracking_connect
-            self._agg()
-            self.assertIn("BEGIN", executed)
-            self.assertIn("ROLLBACK", executed)
-        finally:
-            oc_tags.connect_ro = real_connect
-
-    def test_buckets_are_populated(self):
-        rows = self._agg()
-        self.assertEqual(set(rows.series["auto:mono"]), {"2026-09-08"})
-
-
 class TestCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "opencode.db")
         self.tags_db = str(Path(self.tmp.name) / "tags.db")
-        _fixture_db(self.db)
+        self.goose_db = str(Path(self.tmp.name) / "goose.db")
+        _fixture_goose_db(self.goose_db)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_set_session_with_explicit_id_resolves_to_root(self):
+    def test_set_session_with_explicit_id(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            # kid_a's parent is root_a; must resolve to root_a
-            rc = oc_tags.main(["set", "billing", "kid_a", "--db", self.db, "--tags-db", self.tags_db])
+            rc = oc_tags.main(["set", "billing", "root_a", "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         with oc_tags.open_store(self.tags_db) as st:
             self.assertEqual(oc_tags.session_tags(st), {"root_a": "billing"})
@@ -689,7 +525,7 @@ class TestCli(unittest.TestCase):
         buf = io.StringIO()
         old_env = os.environ.get("OPENCODE_SESSION_ID")
         try:
-            os.environ["OPENCODE_SESSION_ID"] = "kid_a"
+            os.environ["OPENCODE_SESSION_ID"] = "root_a"
             with contextlib.redirect_stdout(buf):
                 rc = oc_tags.main(["set", "billing", "--db", self.db, "--tags-db", self.tags_db])
             self.assertEqual(rc, 0)
@@ -779,15 +615,14 @@ class TestCli(unittest.TestCase):
     def test_report_output_table(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = oc_tags.main(["report", "--days", "7", "--db", self.db, "--tags-db", self.tags_db])
+            rc = oc_tags.main(["report", "--days", "7", "--goose-db", self.goose_db, "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
         self.assertIn("Consumed at list price (USD) -- not billed.", out)
         self.assertIn("tag", out)
         self.assertIn("total", out)
         self.assertIn("share", out)
-        self.assertIn("auto:mono", out)
-        self.assertIn("Unpriced models:", out)
+        self.assertIn("auto:goose/alpha-run", out)
 
     def test_report_empty_window(self):
         # Empty opencode db
@@ -809,43 +644,44 @@ class TestCli(unittest.TestCase):
         self.assertIn("No assistant messages found", out)
 
     def test_top_auto_source_roots_appear_and_manual_do_not(self):
-        # Manually tag root_a
+        # Manually tag goose:root_1
         with oc_tags.open_store(self.tags_db) as st:
-            oc_tags.set_session_tag(st, "root_a", "billing")
+            oc_tags.set_session_tag(st, "goose:root_1", "billing")
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = oc_tags.main(["top", "--days", "7", "--db", self.db, "--tags-db", self.tags_db])
+            rc = oc_tags.main(["top", "--days", "7", "--goose-db", self.goose_db, "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
-        # root_b (auto) should appear
-        self.assertIn("root_b", out)
-        self.assertIn("w3 pr2", out)
-        # root_a (manual) must NOT appear
-        self.assertNotIn("root_a", out)
-        self.assertNotIn("FBM OOS webhook investigation", out)
+        # root_2 (auto) should appear
+        self.assertIn("goose:root_2", out)
+        self.assertIn("Beta Task", out)
+        # root_1 (manual) must NOT appear
+        self.assertNotIn("goose:root_1", out)
+        self.assertNotIn("Alpha Run", out)
 
     def test_top_ordering_and_min_filter(self):
-        # Without --min, orphan ($0.25) appears
+        # root_2 ($1.00) and root_1 ($0.06334)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = oc_tags.main(["top", "--days", "7", "--db", self.db, "--tags-db", self.tags_db])
+            rc = oc_tags.main(["top", "--days", "7", "--goose-db", self.goose_db, "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
-        self.assertIn("orphan", out)
-        # Verify ordering: root_a ($2.00) appears before orphan ($0.25)
-        pos_root = out.find("root_a")
-        pos_orphan = out.find("orphan")
-        self.assertLess(pos_root, pos_orphan)
+        self.assertIn("goose:root_1", out)
+        self.assertIn("goose:root_2", out)
+        # Verify ordering: root_2 ($1.00) appears before root_1 ($0.06)
+        pos_root2 = out.find("goose:root_2")
+        pos_root1 = out.find("goose:root_1")
+        self.assertLess(pos_root2, pos_root1)
 
-        # With --min 1.0, orphan ($0.25) is filtered out
+        # With --min 0.5, root_1 ($0.06) is filtered out
         buf_min = io.StringIO()
         with contextlib.redirect_stdout(buf_min):
-            rc = oc_tags.main(["top", "--days", "7", "--min", "1.0", "--db", self.db, "--tags-db", self.tags_db])
+            rc = oc_tags.main(["top", "--days", "7", "--min", "0.5", "--goose-db", self.goose_db, "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         out_min = buf_min.getvalue()
-        self.assertIn("root_a", out_min)
-        self.assertNotIn("orphan", out_min)
+        self.assertIn("goose:root_2", out_min)
+        self.assertNotIn("goose:root_1", out_min)
 
     # ---- which -------------------------------------------------------
     #
@@ -872,19 +708,6 @@ class TestCli(unittest.TestCase):
         self.assertEqual(len(out.splitlines()), 1)
         self.assertEqual(out.split("\t"), ["bill ing x", "manual", "root_a", "session"])
 
-    def test_which_warns_on_stderr_when_opencode_db_is_unreadable(self):
-        # An unreadable DB and a genuinely untagged session produce the SAME
-        # stdout. stdout stays parseable and the exit code stays 0 — the
-        # difference goes to stderr, where ops can see it.
-        broken = Path(self.tmp.name) / "broken.db"
-        broken.write_text("this is not a sqlite database")
-        buf, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-            rc = oc_tags.main(["which", "root_a", "--db", str(broken), "--tags-db", self.tags_db])
-        self.assertEqual(rc, 0)
-        self.assertEqual(buf.getvalue().strip().split("\t"), ["auto:no-dir", "auto", "root_a", "auto"])
-        self.assertIn("opencode.db", err.getvalue())
-
     def test_which_reports_manual_session_tag(self):
         with oc_tags.open_store(self.tags_db) as st:
             oc_tags.set_session_tag(st, "root_a", "billing")
@@ -894,23 +717,12 @@ class TestCli(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip().split("\t"), ["billing", "manual", "root_a", "session"])
 
-    def test_which_resolves_a_child_to_its_root(self):
-        # Tags live on roots, so a subagent session must answer with its root's
-        # tag rather than falling through to the auto: branch.
-        with oc_tags.open_store(self.tags_db) as st:
-            oc_tags.set_session_tag(st, "root_a", "billing")
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = oc_tags.main(["which", "kid_a", "--db", self.db, "--tags-db", self.tags_db])
-        self.assertEqual(rc, 0)
-        self.assertEqual(buf.getvalue().strip().split("\t"), ["billing", "manual", "root_a", "session"])
-
     def test_which_reports_auto_fallback(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = oc_tags.main(["which", "root_a", "--db", self.db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
-        self.assertEqual(buf.getvalue().strip().split("\t"), ["auto:mono", "auto", "root_a", "auto"])
+        self.assertEqual(buf.getvalue().strip().split("\t"), ["auto:no-dir", "auto", "root_a", "auto"])
 
     def _which_fields(self, *argv):
         buf = io.StringIO()
@@ -927,11 +739,6 @@ class TestCli(unittest.TestCase):
         sess = self._which_fields("root_a")
         self.assertEqual(sess[:3], ["billing", "manual", "root_a"])
         self.assertEqual(sess[3], "session")
-
-    def test_which_kind_session_for_a_child_of_a_tagged_root(self):
-        with oc_tags.open_store(self.tags_db) as st:
-            oc_tags.set_session_tag(st, "root_a", "billing")
-        self.assertEqual(self._which_fields("kid_a"), ["billing", "manual", "root_a", "session"])
 
     def test_which_kind_auto_for_untagged(self):
         self.assertEqual(self._which_fields("root_a")[3], "auto")
@@ -990,7 +797,7 @@ class TestCli(unittest.TestCase):
         buf = io.StringIO()
         old_env = os.environ.get("OPENCODE_SESSION_ID")
         try:
-            os.environ["OPENCODE_SESSION_ID"] = "kid_a"
+            os.environ["OPENCODE_SESSION_ID"] = "root_a"
             with contextlib.redirect_stdout(buf):
                 rc = oc_tags.main(["which", "--db", self.db, "--tags-db", self.tags_db])
             self.assertEqual(rc, 0)
@@ -1002,9 +809,9 @@ class TestCli(unittest.TestCase):
                 os.environ["OPENCODE_SESSION_ID"] = old_env
 
     def test_load_aggregate_helper(self):
-        agg = oc_tags.load_aggregate(db_path=self.db, tags_db=self.tags_db, days=7)
+        agg = oc_tags.load_aggregate(goose_db=self.goose_db, tags_db=self.tags_db, days=7)
         self.assertIsNotNone(agg.window)
-        self.assertIn("root_a", agg.root_totals)
+        self.assertIn("goose:root_1", agg.root_totals)
 
     def test_broken_pipe_suppressed(self):
         class BrokenPipeWriter:
@@ -1141,19 +948,19 @@ class TestWindowDerivedBuckets(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db = str(Path(self.tmp.name) / "opencode.db")
-        conn = sqlite3.connect(self.db)
-        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)")
-        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
-        conn.execute("INSERT INTO session VALUES ('s1', NULL, '/home/dev/projects/repo', 'T', 0, 0)")
+        self.goose_db = str(Path(self.tmp.name) / "goose.db")
+        conn = sqlite3.connect(self.goose_db)
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, working_dir TEXT, name TEXT, session_type TEXT, recipe_json TEXT, provider_name TEXT)")
+        conn.execute("CREATE TABLE usage_ledger (id INTEGER PRIMARY KEY, session_id TEXT, created_timestamp INTEGER, model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost REAL, cost_source TEXT)")
+        conn.execute("INSERT INTO sessions VALUES ('s1', NULL, '/home/dev/projects/repo', 'T', 'user', NULL, 'anthropic')")
         self.now = 1788874200000  # 2026-09-08 09:30 ET
         # Rows at 05, 08 and 09 -- UNEVEN gaps on purpose. With evenly spaced
         # rows the label-spacing test cannot fail: two data points yield one
         # interval, and a set of one element is trivially uniform.
         for i, off in enumerate((-4 * 3600 * 1000, -1 * 3600 * 1000, 0)):
             conn.execute(
-                "INSERT INTO message VALUES (?, 's1', ?, ?)",
-                (f"m{i}", self.now + off, json.dumps({"role": "assistant", "cost": 2.0, "modelID": "m", "tokens": {"input": 1, "output": 1}})),
+                "INSERT INTO usage_ledger (id, session_id, created_timestamp, model, cost) VALUES (?, 's1', ?, 'm', 2.0)",
+                (i + 1, (self.now + off) // 1000),
             )
         conn.commit()
         conn.close()
@@ -1163,11 +970,11 @@ class TestWindowDerivedBuckets(unittest.TestCase):
 
     def _agg(self, since_off_h, until_off_h, bucket="hour", now=None):
         return oc_tags.aggregate(
-            self.db,
             since_ms=self.now + since_off_h * 3600 * 1000,
             until_ms=self.now + until_off_h * 3600 * 1000,
             bucket=bucket,
             session_tags={},
+            goose_db_path=self.goose_db,
             now_ms=self.now if now is None else now,
         )
 
@@ -1191,24 +998,24 @@ class TestWindowDerivedBuckets(unittest.TestCase):
     def test_no_buckets_are_drawn_beyond_now(self):
         # calculate_window ends at tomorrow 00:00, so without a clamp an hourly
         # view would draw a dozen empty FUTURE hours.
-        agg = oc_tags.load_aggregate(db_path=self.db, tags_db="/nonexistent", days=1, now_ms=self.now)
+        agg = oc_tags.load_aggregate(goose_db=self.goose_db, tags_db="/nonexistent", days=1, now_ms=self.now)
         self.assertEqual(agg.buckets[-1], "2026-09-08T09")
 
     def test_clamping_to_now_keeps_the_partial_bucket_detectable(self):
         # The clamp is what makes the newest bucket the CURRENT one, which is
         # what partial-bucket detection depends on. Without it the newest
         # bucket would be 23:00 and an in-flight turn would go unlabelled.
-        agg = oc_tags.load_aggregate(db_path=self.db, tags_db="/nonexistent", days=1, now_ms=self.now)
+        agg = oc_tags.load_aggregate(goose_db=self.goose_db, tags_db="/nonexistent", days=1, now_ms=self.now)
         self.assertEqual(agg.partial_bucket, "2026-09-08T09")
 
     def test_observed_data_is_never_dropped_off_the_axis(self):
         # A row timestamped ahead of now (clock skew between concurrent serves)
         # must still get a slot, or its dollars would count in the legend total
         # while appearing in no bar.
-        conn = sqlite3.connect(self.db)
+        conn = sqlite3.connect(self.goose_db)
         conn.execute(
-            "INSERT INTO message VALUES ('future', 's1', ?, ?)",
-            (self.now + 6 * 3600 * 1000, json.dumps({"role": "assistant", "cost": 3.0, "modelID": "m", "tokens": {"input": 1, "output": 1}})),
+            "INSERT INTO usage_ledger (id, session_id, created_timestamp, model, cost) VALUES (99, 's1', ?, 'm', 3.0)",
+            ((self.now + 6 * 3600 * 1000) // 1000,),
         )
         conn.commit()
         conn.close()
@@ -1227,10 +1034,10 @@ class TestWindowDerivedBuckets(unittest.TestCase):
         # in-flight bucket must still be labelled partial -- otherwise one
         # skewed row silently removes the under-reporting warning from a bar
         # that is genuinely still filling.
-        conn = sqlite3.connect(self.db)
+        conn = sqlite3.connect(self.goose_db)
         conn.execute(
-            "INSERT INTO message VALUES ('future', 's1', ?, ?)",
-            (self.now + 6 * 3600 * 1000, json.dumps({"role": "assistant", "cost": 3.0, "modelID": "m", "tokens": {"input": 1, "output": 1}})),
+            "INSERT INTO usage_ledger (id, session_id, created_timestamp, model, cost) VALUES (99, 's1', ?, 'm', 3.0)",
+            ((self.now + 6 * 3600 * 1000) // 1000,),
         )
         conn.commit()
         conn.close()
@@ -1244,13 +1051,13 @@ class TestWindowDerivedBuckets(unittest.TestCase):
         # appeared only once that bucket had rows, which meant an in-flight
         # turn that had not yet recorded cost went unmarked -- a false
         # negative on exactly the bar most likely to be under-reporting.
-        empty = str(Path(self.tmp.name) / "empty.db")
+        empty = str(Path(self.tmp.name) / "empty_goose.db")
         conn = sqlite3.connect(empty)
-        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)")
-        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, working_dir TEXT, name TEXT, session_type TEXT, recipe_json TEXT, provider_name TEXT)")
+        conn.execute("CREATE TABLE usage_ledger (id INTEGER PRIMARY KEY, session_id TEXT, created_timestamp INTEGER, model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost REAL, cost_source TEXT)")
         conn.commit()
         conn.close()
-        agg = oc_tags.load_aggregate(db_path=empty, tags_db="/nonexistent", days=1, now_ms=self.now)
+        agg = oc_tags.load_aggregate(goose_db=empty, tags_db="/nonexistent", days=1, now_ms=self.now)
         self.assertEqual(agg.partial_bucket, "2026-09-08T09")
 
 class TestRetiredDirTagWarning(unittest.TestCase):
@@ -1291,7 +1098,7 @@ class TestRetiredDirTagWarning(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             buf.getvalue().strip().split("\t"),
-            ["auto:mono", "auto", "root_a", "auto"],
+            ["auto:no-dir", "auto", "root_a", "auto"],
         )
         self.assertIn(
             "Warning: tags.db has 1 retired directory rule(s) in dir_tag; they are ignored. Convert them to session tags (see pkgs/oc-tags/README.md).\n",
@@ -2212,12 +2019,12 @@ class TestLgtmGooseLedger(unittest.TestCase):
                         cacheReadTokens=10, cacheWriteTokens=5, costUsd=0.5),
         )
         agg = self.agg()
-        self.assertAlmostEqual(agg.totals["lgtm-runs"], 2.0 + 1.25 + 0.75 + 0.5)
+        self.assertAlmostEqual(agg.totals["lgtm-runs"], 1.25 + 0.75 + 0.5)
         self.assertEqual(agg.sources["lgtm-runs"], "manual")
         self.assertAlmostEqual(agg.root_totals["lgtm-goose:lgr-food-truck_mono-7-aaaaaa"], 2.0)
         self.assertAlmostEqual(agg.root_totals["lgtm-goose:gather:food-truck/mono#7"], 0.5)
         self.assertEqual(agg.root_meta["lgtm-goose:gather:food-truck/mono#7"]["title"], "food-truck/mono#7 (goose gather)")
-        self.assertEqual(agg.series["lgtm-runs"], {"2026-09-08": 4.5})
+        self.assertEqual(agg.series["lgtm-runs"], {"2026-09-08": 2.5})
 
     def test_dedupes_on_key_first_row_wins(self):
         # The mirror and a racing writer may append the same turn twice.
@@ -2289,7 +2096,7 @@ class TestLgtmGooseLedger(unittest.TestCase):
         # the current behaviour, not a rule.
         self.write(_ledger_row(costUsd=500.0))
         agg = self.agg(session_tags={})
-        self.assertAlmostEqual(agg.claude_day.get("2026-09-08", 0.0), 2.0)
+        self.assertEqual(agg.claude_day, {})
         self.assertEqual(agg.cap_hits, {})
 
     def test_zero_cost_with_tokens_is_repriced_or_loud(self):
@@ -2693,28 +2500,11 @@ class TestProviderFilter(unittest.TestCase):
             session_tags={}, now_ms=FIXTURE_NOW_MS, providers=providers, **kw,
         )
 
-    def test_opencode_rows_filtered_by_provider_id(self):
-        agg = self._agg(frozenset({"anthropic"}))
-        self.assertEqual(agg.totals, {"auto:mono/w3-pr2": 7.0})
-
-    def test_opencode_multiple_providers(self):
-        agg = self._agg(frozenset({"anthropic", "openai"}))
-        self.assertEqual(agg.totals, {"auto:astra": 250.0, "auto:mono/w3-pr2": 7.0})
-
-    def test_opencode_unfiltered_unchanged(self):
-        agg = self._agg(None)
-        self.assertIn("auto:astra", agg.totals)
-        self.assertIn("auto:mono", agg.totals)
-        self.assertAlmostEqual(agg.totals["auto:mono/w3-pr2"], 9.0)
-
     def test_goose_rows_filtered_by_provider_name(self):
         agg = self._agg(frozenset({"anthropic"}), goose_db_path=self.goose_db)
         self.assertEqual(agg.totals["auto:goose/max-work"], 3.0)
         self.assertNotIn("auto:goose/alpha-run", agg.totals)
         self.assertNotIn("auto:goose/beta-task", agg.totals)
-        # ... and the opencode half is filtered in the same call
-        self.assertEqual(agg.totals["auto:mono/w3-pr2"], 7.0)
-        self.assertNotIn("auto:astra", agg.totals)
 
     def test_goose_other_provider_excludes_max_session(self):
         agg = self._agg(frozenset({"gcp_vertex_ai"}), goose_db_path=self.goose_db)
@@ -2739,26 +2529,6 @@ class TestProviderFilter(unittest.TestCase):
         self.assertNotIn("em-agents:warrior_f", filtered.totals)
         self.assertFalse(filtered.em_ledger_dir_exists)
 
-    def test_provider_filter_leaves_cfp_reference_inputs_unfiltered(self):
-        # claude_day / cap_hits compare against cfp's all-provider totals, so a
-        # filter that drops the Claude rows must not shrink them.
-        conn = sqlite3.connect(self.db)
-        conn.execute(
-            "INSERT INTO message VALUES ('mcap', 'root_a', ?, ?)",
-            (FIXTURE_NOW_MS + 3600 * 1000, json.dumps({
-                "role": "assistant", "cost": 300.0, "modelID": "claude-opus-5-5",
-                "providerID": "google-vertex-anthropic",
-                "tokens": {"input": 1, "output": 1, "cache": {"read": 0, "write": 0}}})),
-        )
-        conn.commit()
-        conn.close()
-        full = self._agg(None)
-        filt = self._agg(frozenset({"openai"}))
-        self.assertEqual(filt.claude_day, full.claude_day)
-        self.assertEqual(filt.cap_hits, full.cap_hits)
-        self.assertTrue(filt.cap_hits)
-        self.assertEqual(filt.totals, {"auto:astra": 250.0})
-
     def test_parse_providers(self):
         self.assertIsNone(oc_tags.parse_providers(None))
         self.assertEqual(oc_tags.parse_providers("anthropic"), frozenset({"anthropic"}))
@@ -2777,19 +2547,31 @@ class TestProviderFilter(unittest.TestCase):
         self.assertEqual(rc, 0)
         out = buf.getvalue()
         self.assertIn("Provider filter: anthropic", out)
-        self.assertIn("auto:mono/w3-pr2", out)
         self.assertIn("auto:goose/max-work", out)
-        self.assertNotIn("auto:astra", out)
+        self.assertNotIn("auto:goose/alpha-run", out)
 
     def test_top_cli_provider(self):
+        g = sqlite3.connect(self.goose_db)
+        g.execute(
+            "INSERT INTO sessions (id, name, session_type, working_dir, provider_name) "
+            "VALUES ('oa_1', 'OpenAI Work', 'user', '/home/dev/projects/oa', 'openai')"
+        )
+        g.execute(
+            "INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, cost) "
+            "VALUES ('oa_1', ?, 'gpt-6-astra', 10, 10, 50.0)",
+            (FIXTURE_NOW_MS // 1000,),
+        )
+        g.commit()
+        g.close()
+
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = oc_tags.main(["top", "--days", "7", "--provider", "openai",
                                "--db", self.db, "--goose-db", self.goose_db, "--tags-db", self.tags_db])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
-        self.assertIn("astra subagent", out)
-        self.assertNotIn("w3 pr2", out)
+        self.assertIn("OpenAI Work", out)
+        self.assertNotIn("Max Work", out)
 
     def test_report_cli_empty_provider_is_an_error(self):
         err = io.StringIO()
@@ -2876,7 +2658,7 @@ class TestCfpBackend(unittest.TestCase):
 
     def test_join_opencode_goose_unrouted_and_malformed(self):
         self.write(
-            self.route("r1", "ses_kid"), self.usage("r1", 1.25),          # subagent -> root, auto tag
+            self.route("r1", "ses_root"), self.usage("r1", 1.25),
             self.route("r2", "ses_root"), self.usage("r2", 0.75),
             self.route("r3", "20260908_3"), self.usage("r3", 2.0),         # goose
             self.usage("r4", 0.5),                                         # no route
@@ -2884,47 +2666,42 @@ class TestCfpBackend(unittest.TestCase):
             self.route("r6", "ses_root"),                                  # route without usage
             raw=["{not json", "", '["array"]', '{"type":"usage","ts":"bad"}'],
         )
-        agg = self.load("max")
+        agg = self.load("max", session_tags={"ses_root": "mono"})
         self.assertEqual(
             agg.totals,
-            {"auto:goose/goose-max": 2.0, "auto:mono": 2.0, "cfp:unrouted": 0.5},
+            {"auto:goose/goose-max": 2.0, "mono": 2.0, "cfp:unrouted": 0.5},
         )
         self.assertEqual(agg.root_totals["ses_root"], 2.0)
         self.assertEqual(agg.root_totals["goose:20260908_3"], 2.0)
-        self.assertEqual(agg.series["auto:mono"], {"2026-09-08": 2.0})
-        self.assertEqual(agg.sources["auto:mono"], "auto")
+        self.assertEqual(agg.series["mono"], {"2026-09-08": 2.0})
+        self.assertEqual(agg.sources["mono"], "manual")
         self.assertEqual(agg.sources["cfp:unrouted"], "manual")
 
     def test_vertex_backend_selects_other_events(self):
         self.write(
-            self.route("r1", "ses_root"), self.usage("r1", 1.0, backend="max"),
-            self.route("r2", "ses_root"), self.usage("r2", 4.0, backend="vertex"),
+            self.route("r1", "20260908_3"), self.usage("r1", 1.0, backend="max"),
+            self.route("r2", "20260908_3"), self.usage("r2", 4.0, backend="vertex"),
         )
-        self.assertEqual(self.load("vertex").totals, {"auto:mono": 4.0})
+        self.assertEqual(self.load("vertex").totals, {"auto:goose/goose-max": 4.0})
 
     def test_explicit_tags_apply_to_opencode_root_and_goose_root(self):
         self.write(
-            self.route("r1", "ses_kid"), self.usage("r1", 1.0),
+            self.route("r1", "ses_root"), self.usage("r1", 1.0),
             self.route("r2", "20260908_3"), self.usage("r2", 2.0),
         )
         agg = self.load("max", session_tags={"ses_root": "billing", "goose:20260908_3": "gx-prog"})
         self.assertEqual(agg.totals, {"gx-prog": 2.0, "billing": 1.0})
         self.assertEqual(agg.sources["billing"], "manual")
 
-    def test_opencode_db_rows_are_not_double_counted(self):
-        # The fixture db holds $250 of openai and Claude rows; cfp mode must ignore them.
-        self.write(self.route("r1", "ses_root"), self.usage("r1", 1.0))
-        self.assertEqual(self.load("max").totals, {"auto:mono": 1.0})
-
     def test_window_and_day_bucket_use_et(self):
         late = int(datetime.datetime(2026, 9, 9, 3, 30, tzinfo=datetime.timezone.utc).timestamp() * 1000)  # 23:30 ET on the 8th
         old = self.T - 30 * 86400 * 1000
         self.write(
-            self.route("r1", "ses_root"), self.usage("r1", 1.0, ts=late),
-            self.route("r2", "ses_root"), self.usage("r2", 9.0, ts=old),
+            self.route("r1", "20260908_3"), self.usage("r1", 1.0, ts=late),
+            self.route("r2", "20260908_3"), self.usage("r2", 9.0, ts=old),
         )
         agg = self.load("max")
-        self.assertEqual(agg.series["auto:mono"], {"2026-09-08": 1.0})
+        self.assertEqual(agg.series["auto:goose/goose-max"], {"2026-09-08": 1.0})
 
     def test_goose_shaped_id_not_in_goose_serve_is_goose_unknown(self):
         self.write(self.route("r1", "20260908_9"), self.usage("r1", 1.0))
@@ -2959,13 +2736,13 @@ class TestCfpBackend(unittest.TestCase):
 
     def test_usage_tokens_priced_at_opus_list_for_acct_usd(self):
         self.write(
-            self.route("r1", "ses_root"),
+            self.route("r1", "20260908_3"),
             self.usage("r1", 0.01, usage={"input": 1_000_000, "output": 1_000_000,
                                           "cacheRead": 1_000_000, "cacheWrite": 1_000_000}),
         )
         agg = self.load("max")
-        self.assertEqual(agg.totals, {"auto:mono": 0.01})
-        self.assertAlmostEqual(agg.acct_usd["auto:mono"], 29.2)
+        self.assertEqual(agg.totals, {"auto:goose/goose-max": 0.01})
+        self.assertAlmostEqual(agg.acct_usd["auto:goose/goose-max"], 29.2)
 
     def test_tokens_without_cost_are_unpriced_by_route_model(self):
         self.write(
@@ -3013,11 +2790,11 @@ class TestCfpBackend(unittest.TestCase):
         self.assertTrue(any("events" in w for w in agg.warnings))
 
     def test_usage_before_route_still_joins(self):
-        self.write(self.usage("r1", 1.5), self.route("r1", "ses_root"))
-        self.assertEqual(self.load("max").totals, {"auto:mono": 1.5})
+        self.write(self.usage("r1", 1.5), self.route("r1", "20260908_3"))
+        self.assertEqual(self.load("max").totals, {"auto:goose/goose-max": 1.5})
 
     def test_report_cli_backend(self):
-        self.write(self.route("r1", "ses_root"), self.usage("r1", 3.0), self.usage("r9", 1.0))
+        self.write(self.route("r1", "20260908_3"), self.usage("r1", 3.0), self.usage("r9", 1.0))
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             rc = oc_tags.main(["report", "--days", "7", "--backend", "max", "--cfp-events", self.events,
@@ -3025,7 +2802,7 @@ class TestCfpBackend(unittest.TestCase):
         self.assertEqual(rc, 0)
         out = buf.getvalue()
         self.assertIn("backend=max", out)
-        self.assertIn("auto:mono", out)
+        self.assertIn("auto:goose/goose-max", out)
         self.assertIn("cfp:unrouted", out)
         self.assertNotIn("auto:astra", out)
 
@@ -3112,14 +2889,6 @@ class TestCfpSessionResolver(unittest.TestCase):
         self.assertFalse(res.in_goose_serve("ses_root"))
         self.assertFalse(res.in_goose_serve(None))
 
-    def test_in_opencode(self):
-        res = self._resolver()
-        self.assertTrue(res.in_opencode("ses_root"))
-        self.assertTrue(res.in_opencode("ses_kid"))
-        self.assertFalse(res.in_opencode("ses_unknown"))
-        self.assertFalse(res.in_opencode("20260908_3"))
-        self.assertFalse(res.in_opencode(None))
-
     def test_goose_claim_requires_goose_shaped_id(self):
         at = datetime.datetime.fromtimestamp(self.T / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         self.write_lgtm(_ledger_row(at=at))
@@ -3191,15 +2960,14 @@ class TestCfpSessionResolver(unittest.TestCase):
         # At LGTM_JOIN_MS + 1 ms from lgtm_t: out of window -> None
         self.assertIsNone(res.goose_claim("20260908_9", lgtm_t + oc_tags.LGTM_JOIN_MS + 1))
 
-    def test_resolve_opencode_child_to_root_and_tag(self):
+    def test_resolve_opencode_session_tag(self):
         res = self._resolver()
-        # Child inherits parent root 'ses_root', directory and title
-        resolved = res.resolve("ses_kid", self.T)
-        self.assertEqual(resolved, ("ses_root", "auto:mono", "auto", "root", "/home/dev/projects/mono"))
+        resolved = res.resolve("ses_root", self.T)
+        self.assertEqual(resolved, ("ses_root", "auto:no-dir", "auto", None, None))
 
         # With session tag override on root
         res_tagged = self._resolver(session_tags={"ses_root": "billing"})
-        self.assertEqual(res_tagged.resolve("ses_kid", self.T), ("ses_root", "billing", "manual", "root", "/home/dev/projects/mono"))
+        self.assertEqual(res_tagged.resolve("ses_root", self.T), ("ses_root", "billing", "manual", None, None))
 
     def test_resolve_goose_serve_auto_and_tags_override(self):
         res = self._resolver()
@@ -3279,15 +3047,17 @@ class TestAccountWeeks(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.db = os.path.join(self.td.name, "opencode.db")
         self.tags_db = os.path.join(self.td.name, "tags.db")
-        _fixture_db(self.db)
-        conn = sqlite3.connect(self.db)
+        self.goose_db = os.path.join(self.td.name, "goose.db")
+        _fixture_goose_db(self.goose_db)
+        conn = sqlite3.connect(self.goose_db)
         conn.execute(
-            "INSERT INTO message VALUES ('mx1', 'root_b', ?, ?)",
-            # $ column says 100; the TOKENS price to $760 at opus-5-5 list
-            # (190M uncached input x $4/M), which is what acct-wk must use.
-            (FIXTURE_NOW_MS, json.dumps({"role": "assistant", "cost": 100.0, "modelID": "claude-sonnet-5-5",
-                                         "providerID": "anthropic",
-                                         "tokens": {"input": 190_000_000, "output": 0, "cache": {"read": 0, "write": 0}}})),
+            "INSERT INTO sessions (id, name, session_type, working_dir, provider_name) "
+            "VALUES ('max_b', 'mono-w3', 'user', '/home/dev/projects/mono/.worktrees/w3-pr2', 'anthropic')"
+        )
+        conn.execute(
+            "INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, cost) "
+            "VALUES ('max_b', ?, 'claude-sonnet-5-5', 190000000, 0, 100.0)",
+            (FIXTURE_NOW_MS // 1000,),
         )
         conn.commit()
         conn.close()
@@ -3299,7 +3069,7 @@ class TestAccountWeeks(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = oc_tags.main(["report", "--days", "7", "--provider", "anthropic",
-                               "--db", self.db, "--tags-db", self.tags_db, *extra])
+                               "--goose-db", self.goose_db, "--db", self.db, "--tags-db", self.tags_db, *extra])
         return rc, out.getvalue(), err.getvalue()
 
     def test_constant(self):
@@ -3309,7 +3079,7 @@ class TestAccountWeeks(unittest.TestCase):
         rc, out, err = self.report("--account-weeks")
         self.assertEqual(rc, 0)
         self.assertIn("acct-wk", out)
-        row = next(l for l in out.splitlines() if l.startswith("auto:mono/w3-pr2"))
+        row = next(l for l in out.splitlines() if l.startswith("auto:goose/mono-w3"))
         self.assertIn("100.00", row)   # $ column unchanged
         self.assertIn("0.50", row.split())  # tokens at opus-5-5 list: 760 / 1520
         self.assertIn("1 account-week = $1520", out)
@@ -3320,7 +3090,7 @@ class TestAccountWeeks(unittest.TestCase):
 
     def test_explicit_divisor(self):
         rc, out, _err = self.report("--account-weeks", "380")
-        row = next(l for l in out.splitlines() if l.startswith("auto:mono/w3-pr2"))
+        row = next(l for l in out.splitlines() if l.startswith("auto:goose/mono-w3"))
         self.assertIn("2.00", row.split())  # 760 / 380
         self.assertIn("1 account-week = $380", out)
         self.assertIn("/ $380;", out)
@@ -3342,7 +3112,7 @@ class TestAccountWeeks(unittest.TestCase):
 
     def test_aggregate_acct_usd_opencode_and_goose_tokens(self):
         td = Path(self.td.name)
-        gdb = str(td / "goose.db")
+        gdb = str(td / "goose_extra.db")
         _fixture_goose_db(gdb)
         g = sqlite3.connect(gdb)
         g.execute("INSERT INTO sessions (id, name, session_type, working_dir, provider_name) "
@@ -3354,10 +3124,9 @@ class TestAccountWeeks(unittest.TestCase):
         g.commit()
         g.close()
         agg = oc_tags.aggregate(
-            self.db, since_ms=FIXTURE_NOW_MS - 86400000, until_ms=FIXTURE_NOW_MS + 86400000, bucket="day",
+            since_ms=FIXTURE_NOW_MS - 86400000, until_ms=FIXTURE_NOW_MS + 86400000, bucket="day",
             session_tags={}, now_ms=FIXTURE_NOW_MS, goose_db_path=gdb, providers=frozenset({"anthropic"}),
         )
-        self.assertAlmostEqual(agg.acct_usd["auto:mono/w3-pr2"], 760.0)
         self.assertAlmostEqual(agg.acct_usd["auto:goose/gm"], 4.0 + 20.0 + 0.2 + 5.0)
         self.assertAlmostEqual(agg.totals["auto:goose/gm"], 0.01)
 
@@ -3410,31 +3179,6 @@ class TestExportHourly(unittest.TestCase):
         t1 = t0 + 3600 * 1000
         t2 = t1 + 3600 * 1000
 
-        # opencode.db: one Claude Max session + one codex session
-        conn = sqlite3.connect(self.db)
-        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT)")
-        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
-        conn.execute("INSERT INTO session VALUES ('ses_a', NULL, '/home/dev/projects/workstation', 'sA')")
-        conn.execute("INSERT INTO session VALUES ('ses_b', NULL, '/home/dev/projects/eternal-machinery', 'sB')")
-        conn.execute(
-            "INSERT INTO message VALUES ('m1', 'ses_a', ?, ?)",
-            (t0 + 60000, json.dumps({
-                "role": "assistant", "cost": 1.25, "modelID": "claude-opus-5-5",
-                "providerID": "anthropic",
-                "tokens": {"input": 1000, "output": 500, "cache": {"read": 2000, "write": 300}},
-            })),
-        )
-        conn.execute(
-            "INSERT INTO message VALUES ('m2', 'ses_b', ?, ?)",
-            (t0 + 120000, json.dumps({
-                "role": "assistant", "cost": 0.40, "modelID": "gpt-6-astra",
-                "providerID": "openai",
-                "tokens": {"input": 400, "output": 200, "cache": {"read": 0, "write": 0}},
-            })),
-        )
-        conn.commit()
-        conn.close()
-
         # goose sessions.db
         gconn = sqlite3.connect(self.goose_db)
         gconn.execute(
@@ -3456,9 +3200,8 @@ class TestExportHourly(unittest.TestCase):
         gconn.commit()
         gconn.close()
 
-        # Tag ses_a and goose:20261130_1
+        # Tag goose:20261130_1
         with oc_tags.open_store(self.tags_db) as tconn:
-            oc_tags.set_session_tag(tconn, "ses_a", "workstation")
             oc_tags.set_session_tag(tconn, "goose:20261130_1", "eternal-machinery")
 
         # lgtm ledger
@@ -3499,8 +3242,9 @@ class TestExportHourly(unittest.TestCase):
             lgtm_ledger=self.lgtm_ledger,
             em_ledger_dir=self.em_dir,
         )
-        # max(source_firsts): opencode/lgtm/EM start at 10:00Z, goose starts at 11:00Z
-        self.assertEqual(first_hour, "2026-11-30T11:00Z")
+        # Window starts before opencode retirement (2026-12-10T00:00Z), so
+        # max(source_firsts) is pinned at retirement to preserve exported opencode rows.
+        self.assertEqual(first_hour, "2026-12-10T00:00Z")
 
         # Compare tag totals with aggregate() over the exact same window
         with oc_tags.open_store(self.tags_db, readonly=True) as tconn:
@@ -3523,8 +3267,6 @@ class TestExportHourly(unittest.TestCase):
             self.assertAlmostEqual(by_tag[tag], expected_usd, places=5, msg=f"mismatch for tag {tag}")
 
         # Backend classification checks
-        self.assertIn(("workstation", "max", "claude-opus-5-5"), by_key)
-        self.assertIn(("auto:eternal-machinery", "codex", "gpt-6-astra"), by_key)
         self.assertIn(("eternal-machinery", "max", "claude-opus-5-5"), by_key)
         self.assertIn(("lgtm-runs", "max", "claude-sonnet-5-5"), by_key)
         self.assertIn(("em-agents:warrior_f", "max", "claude-sonnet-5-5"), by_key)
@@ -3534,22 +3276,6 @@ class TestExportHourly(unittest.TestCase):
         t0 = int(datetime.datetime(2026, 11, 30, 10, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
         t1 = t0 + 3600 * 1000
         cfp_path = os.path.join(self.tmp.name, "events.jsonl")
-
-        # opencode.db with a tagged session
-        conn = sqlite3.connect(self.db)
-        conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT)")
-        conn.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
-        conn.execute("INSERT INTO session VALUES ('ses_mac', NULL, '/Users/dev/Code/workstation', 'mac')")
-        conn.execute(
-            "INSERT INTO message VALUES ('m_codex', 'ses_mac', ?, ?)",
-            (t0 + 10000, json.dumps({
-                "role": "assistant", "cost": 0.50, "modelID": "gpt-6-astra",
-                "providerID": "openai",
-                "tokens": {"input": 100, "output": 50, "cache": {"read": 0, "write": 0}},
-            })),
-        )
-        conn.commit()
-        conn.close()
 
         # goose.db with a tagged session having agy + vertex-gemini fallback
         gconn = sqlite3.connect(self.goose_db)
@@ -3566,19 +3292,26 @@ class TestExportHourly(unittest.TestCase):
             "INSERT INTO sessions VALUES ('20261130_2', NULL, '/Users/dev/Code/workstation', 'gm', 'user', NULL, 'gcp_vertex_ai')"
         )
         gconn.execute(
+            "INSERT INTO sessions VALUES ('20261130_3', NULL, '/Users/dev/Code/workstation', 'cdx', 'user', NULL, 'openai')"
+        )
+        gconn.execute(
             "INSERT INTO usage_ledger VALUES (1, '20261130_2', ?, 'gemini-4-neon', 1000, 500, 1500, 0, 0, 1.50, 'provider')",
             ((t0 + 20000) // 1000,),
+        )
+        gconn.execute(
+            "INSERT INTO usage_ledger VALUES (2, '20261130_3', ?, 'gpt-6-astra', 100, 50, 150, 0, 0, 0.50, 'provider')",
+            ((t0 + 10000) // 1000,),
         )
         gconn.commit()
         gconn.close()
 
         with oc_tags.open_store(self.tags_db) as tconn:
-            oc_tags.set_session_tag(tconn, "ses_mac", "workstation")
             oc_tags.set_session_tag(tconn, "goose:20261130_2", "workstation")
+            oc_tags.set_session_tag(tconn, "goose:20261130_3", "workstation")
 
         with open(cfp_path, "w", encoding="utf-8") as fh:
             for ev in [
-                {"type": "route", "ts": t0 + 1000, "requestId": "r1", "sessionId": "ses_mac", "model": "claude-opus-5-5"},
+                {"type": "route", "ts": t0 + 1000, "requestId": "r1", "sessionId": "20261130_2", "model": "claude-opus-5-5"},
                 {"type": "usage", "ts": t0 + 2000, "requestId": "r1", "backend": "vertex", "cost": 2.0,
                  "usage": {"input": 100, "output": 50, "cacheRead": 0, "cacheWrite": 0}},
                 {"type": "route", "ts": t0 + 3000, "requestId": "r2", "sessionId": "20261130_2", "model": "gemini-4-neon"},
@@ -3598,7 +3331,7 @@ class TestExportHourly(unittest.TestCase):
             em_ledger_dir=self.em_dir,
             cfp_events=cfp_path,
         )
-        self.assertEqual(first_hour, "2026-11-30T10:00Z")
+        self.assertEqual(first_hour, "2026-12-10T00:00Z")
         by_backend = {r["backend"]: r for r in rows}
         self.assertAlmostEqual(by_backend["vertex"]["cost_usd"], 2.0)
         self.assertAlmostEqual(by_backend["agy"]["cost_usd"], 1.0)
@@ -3610,10 +3343,10 @@ class TestExportHourly(unittest.TestCase):
 
     def test_cli_export_hourly_writes_jsonl_and_meta(self):
         meta_path = os.path.join(self.tmp.name, "meta.json")
-        with open(os.path.join(self.em_dir, "spend-2026-11.jsonl"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(self.em_dir, "spend-2026-12.jsonl"), "w", encoding="utf-8") as fh:
             fh.write(json.dumps(_em_row(
                 key="cli-1",
-                at="2026-11-30T10:15:00Z",
+                at="2026-12-15T10:15:00Z",
                 spend="agents/healer_m",
                 port=4318,
                 model="claude-sonnet-5-5",
@@ -3625,8 +3358,8 @@ class TestExportHourly(unittest.TestCase):
             rc = oc_tags.main([
                 "export-hourly",
                 "--host", "devbox",
-                "--since", "2026-11-30T10:00:00Z",
-                "--until", "2026-11-30T11:00:00Z",
+                "--since", "2026-12-15T10:00:00Z",
+                "--until", "2026-12-15T11:00:00Z",
                 "--db", self.db,
                 "--tags-db", self.tags_db,
                 "--goose-db", self.goose_db,
@@ -3634,23 +3367,39 @@ class TestExportHourly(unittest.TestCase):
                 "--em-ledger-dir", self.em_dir,
                 "--meta-out", meta_path,
             ])
-        self.assertEqual(rc, 0, err.getvalue())
-        lines = [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+        self.assertEqual(rc, 0)
+        lines = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
         self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["host"], "devbox")
         self.assertEqual(lines[0]["tag"], "em-agents:healer_m")
         self.assertEqual(lines[0]["backend"], "max")
+        self.assertEqual(lines[0]["model"], "claude-sonnet-5-5")
+        self.assertEqual(lines[0]["hour_utc"], "2026-12-15T10:00Z")
+
         with open(meta_path, "r", encoding="utf-8") as mf:
             meta = json.load(mf)
-        self.assertEqual(meta["first_hour_utc"], "2026-11-30T10:00Z")
+        self.assertEqual(meta["first_hour_utc"], "2026-12-15T10:00Z")
 
-    def test_cli_export_hourly_rejects_bad_timestamp(self):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = oc_tags.main([
-                "export-hourly", "--host", "devbox", "--since", "not-a-date", "--until", "2026-11-30T11:00:00Z",
-            ])
-        self.assertEqual(rc, 2)
-
+    def test_export_hourly_preserves_pre_retirement_opencode_rows(self):
+        with open(os.path.join(self.em_dir, "spend-2026-11.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_em_row(
+                key="cli-pre",
+                at="2026-11-30T10:15:00Z",
+                spend="agents/healer_m",
+                port=4318,
+                model="claude-sonnet-5-5",
+                input=100_000, output=10_000, cache_read=0, cache_write=0,
+            )) + "\n")
+        _rows, first_hour = oc_tags.export_hourly(
+            host="devbox",
+            since_ms=oc_tags._iso_to_ms("2026-11-30T00:00:00Z"),
+            until_ms=oc_tags._iso_to_ms("2026-12-12T00:00:00Z"),
+            tags_db=self.tags_db,
+            goose_db=self.goose_db,
+            lgtm_ledger=self.lgtm_ledger,
+            em_ledger_dir=self.em_dir,
+        )
+        self.assertEqual(first_hour, "2026-12-10T00:00Z")
 
 if __name__ == "__main__":
     unittest.main()

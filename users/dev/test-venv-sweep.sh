@@ -447,53 +447,6 @@ assert_log  'would remove .*rehearse/\.devenv/state/venv' "dry run reports the v
 assert_log  'would free [1-9]' "dry run totals what it would free" "$dry_log"
 refute_log  'removed [0-9]+M' "dry run never claims a removal" "$dry_log"
 
-# --- scenario 3: the opencode session table ---------------------------------
-#
-# An opencode session's working directory is a ROW, not a process handle, so
-# /proc cannot see it. Trees identical to every other guard -- old, big, clean,
-# unheld -- separated only by what the database says.
-root3="$tmpdir/proj-sess"
-mkdir -p "$root3"
-mkrepo "$root3/repo" yes
-for n in sess-live sess-sub sess-stale sess-none; do mkwt "$root3/repo" "$n"; done
-session_db="$tmpdir/opencode.db"
-python3 - "$session_db" "$root3/repo/.worktrees" <<'PYEOF'
-import sqlite3, sys, time
-db, base = sys.argv[1], sys.argv[2]
-con = sqlite3.connect(db)
-con.execute("create table session (id text, directory text, time_updated integer)")
-now = int(time.time() * 1000)
-con.executemany("insert into session values (?, ?, ?)", [
-    ("live", base + "/sess-live", now),
-    # A session sitting in a SUBDIRECTORY of the worktree (`cd src`). An
-    # exact-match query misses it and deletes the tree out from under it.
-    ("sub", base + "/sess-sub/src", now),
-    ("stale", base + "/sess-stale", now - 30 * 86400 * 1000),
-])
-con.commit()
-PYEOF
-sweep_roots="$root3"
-sess_log="$tmpdir/sess.log"
-run_sweep "$sess_log" VENV_SWEEP_SESSION_DB="$session_db"
-assert_kept "$root3/repo/.worktrees/sess-live/.devenv/state/venv" "worktree named by a RECENT opencode session keeps its venv"
-assert_kept "$root3/repo/.worktrees/sess-sub/.devenv/state/venv"  "worktree CONTAINING a recent session's directory keeps its venv"
-assert_gone "$root3/repo/.worktrees/sess-stale/.devenv/state/venv" "worktree named only by a long-idle session loses its venv"
-assert_gone "$root3/repo/.worktrees/sess-none/.devenv/state/venv"  "worktree no session names loses its venv (the DB read works)"
-assert_log  'keep .*sess-live.* \(recent agent session' "the session keep says why" "$sess_log"
-
-# An unreadable database is not the same as "no sessions". Fail safe.
-corrupt_db="$tmpdir/corrupt.db"
-echo 'this is not a database' > "$corrupt_db"
-root4="$tmpdir/proj-corrupt"
-mkdir -p "$root4"
-mkrepo "$root4/repo" yes
-mkwt "$root4/repo" db-bad
-sweep_roots="$root4"
-corrupt_log="$tmpdir/corrupt.log"
-run_sweep "$corrupt_log" VENV_SWEEP_SESSION_DB="$corrupt_db"
-assert_kept "$root4/repo/.worktrees/db-bad/.devenv/state/venv" "an unreadable session database keeps the venv"
-assert_log  'keep .*db-bad.* \(session probe failed' "the failed session probe says so" "$corrupt_log"
-
 # --- scenario 3b: the goose session table -----------------------------------
 #
 # A goose worker's directory is a row in a SECOND database
@@ -535,6 +488,8 @@ assert_kept "$root3b/repo/.worktrees/goose-sub/.devenv/state/venv"  "worktree co
 assert_gone "$root3b/repo/.worktrees/goose-stale/.devenv/state/venv" "worktree named only by a long-idle goose session loses its venv"
 assert_log  'keep .*goose-live.* \(recent agent session' "the goose session keep says why" "$goose_log"
 
+corrupt_db="$tmpdir/corrupt.db"
+echo 'this is not a database' > "$corrupt_db"
 mkwt "$root3b/repo" goose-bad
 goose_corrupt_log="$tmpdir/goose-corrupt.log"
 run_sweep "$goose_corrupt_log" VENV_SWEEP_GOOSE_DB="$corrupt_db"
@@ -563,12 +518,10 @@ assert_log  'WARN: cannot read .*keeping every venv' "the unreadable /proc is re
 # must not cost the run its other half.
 assert_gone "$shell_blind/shell-a.sh" "unreadable /proc does not stop the shell-cache prune"
 
-# --- scenario 5: a MISSING session database ---------------------------------
+# --- scenario 5: a MISSING opencode.db does NOT block sweeping --------------
 #
-# venv-sweep runs only on devbox, where opencode is installed. A database that
-# does not exist there means a wrong path or a moved data directory, and the
-# session guard would silently go inert on exactly the sessions it protects.
-# (tmp-scratch-sweep keeps the opposite policy; its own suite pins that.)
+# OpenCode is retired (workstation-i0hi.14). A missing opencode.db must NOT
+# mark sessions as unknown or silently stop venv-sweep on devbox.
 root6="$tmpdir/proj-nodb"
 mkdir -p "$root6"
 mkrepo "$root6/repo" yes
@@ -576,9 +529,7 @@ mkwt "$root6/repo" nodb
 sweep_roots="$root6"
 nodb_log="$tmpdir/nodb.log"
 run_sweep "$nodb_log" VENV_SWEEP_SESSION_DB="$no_db"
-assert_kept "$root6/repo/.worktrees/nodb/.devenv/state/venv" "a missing session database keeps every venv"
-assert_log  'WARN: session db missing at .*no-such-opencode\.db; keeping all venvs' "the missing session database is reported" "$nodb_log"
-assert_log  'keep .*nodb.* \(session db missing' "the missing-database keep says why" "$nodb_log"
+assert_gone "$root6/repo/.worktrees/nodb/.devenv/state/venv" "a missing opencode.db does not block venv sweeping"
 
 # --- scenario 6: the idle clock across nights --------------------------------
 #
@@ -773,12 +724,14 @@ sleeper_in "$pr/live-cwd/src"
 mkproj live-env
 sleeper_env DEVENV_ROOT "$pr/live-env"
 mkproj live-session
-pin_session_db="$tmpdir/pin-sessions.db"
-python3 - "$pin_session_db" "$pr/live-session" <<'PYEOF'
+pin_goose_db="$tmpdir/pin-goose.db"
+python3 - "$pin_goose_db" "$pr/live-session" <<'PYEOF'
 import sqlite3, sys, time
 con = sqlite3.connect(sys.argv[1])
-con.execute("create table session (id text, directory text, time_updated integer)")
-con.execute("insert into session values ('s', ?, ?)", (sys.argv[2], int(time.time() * 1000)))
+con.execute("create table sessions (id text primary key, working_dir text, updated_at timestamp)")
+con.execute("create table messages (id integer primary key, session_id text, created_timestamp integer)")
+now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time()))
+con.execute("insert into sessions values ('s', ?, ?)", (sys.argv[2], now_str))
 con.commit()
 PYEOF
 
@@ -834,7 +787,7 @@ idle_dev_before="$(stat -c %y "$pr/idle-primary/.devenv")"
 idle_gc_before="$(stat -c %y "$pr/idle-primary/.devenv/gc")"
 sweep_roots="$pr"
 pin_log="$tmpdir/pin.log"
-run_sweep "$pin_log" VENV_SWEEP_PIN_ROOTS="$pr" VENV_SWEEP_GCROOTS_DIR="$gcroots" VENV_SWEEP_SESSION_DB="$pin_session_db"
+run_sweep "$pin_log" VENV_SWEEP_PIN_ROOTS="$pr" VENV_SWEEP_GCROOTS_DIR="$gcroots" VENV_SWEEP_GOOSE_DB="$pin_goose_db"
 chmod 755 "$pr/unreadable/locked" "$pr/main-lw-adminlock/.git/worktrees/lw-adminlock/locked"   # so the final rm -rf can clean up
 
 assert_unpinned "$pr/idle-primary" "pins: an idle primary checkout is unpinned (all six devenv links)"

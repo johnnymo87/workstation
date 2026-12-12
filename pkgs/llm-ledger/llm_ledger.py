@@ -690,7 +690,7 @@ def process_batch(
         max_ts_g = max(u["ts"] for u in batch_usages if u["sid"] in goose_sids)
         resolver = oc_tags.CfpSessionResolver(
             session_ids=goose_sids,
-            db_path=opencode_db or oc_tags.DEFAULT_OPENCODE_DB,
+            db_path=opencode_db,
             goose_db=goose_db or oc_tags.DEFAULT_GOOSE_DB,
             session_tags=tag_map,
             lgtm_ledger=lgtm_ledger,
@@ -778,7 +778,7 @@ def process_batch(
                 ]
                 fill_resolver = oc_tags.CfpSessionResolver(
                     session_ids=fill_goose_sids,
-                    db_path=opencode_db or oc_tags.DEFAULT_OPENCODE_DB,
+                    db_path=opencode_db,
                     goose_db=goose_db or oc_tags.DEFAULT_GOOSE_DB,
                     session_tags=tag_map,
                     lgtm_ledger=lgtm_ledger,
@@ -1205,18 +1205,21 @@ def step_goose_recheck(
     min_ts = min(r[1] for r in goose_rows)
     max_ts = max(r[1] for r in goose_rows)
 
-    tag_map, _tags_ok = load_session_tags(conn, tags_db, warnings)
-
-    resolver = oc_tags.CfpSessionResolver(
-        session_ids=goose_sids,
-        db_path=opencode_db or oc_tags.DEFAULT_OPENCODE_DB,
-        goose_db=goose_db or oc_tags.DEFAULT_GOOSE_DB,
-        session_tags=tag_map,
-        lgtm_ledger=lgtm_ledger,
-        since_ms=min_ts,
-        until_ms=max_ts + 1,
-        warnings=warnings,
-    )
+    resolver = None
+    if goose_sids:
+        min_ts = min(r[1] for r in goose_rows)
+        max_ts = max(r[1] for r in goose_rows)
+        tag_map, _tags_ok = load_session_tags(conn, tags_db, warnings)
+        resolver = oc_tags.CfpSessionResolver(
+            session_ids=goose_sids,
+            db_path=opencode_db,
+            goose_db=goose_db or oc_tags.DEFAULT_GOOSE_DB,
+            session_tags=tag_map,
+            lgtm_ledger=lgtm_ledger,
+            since_ms=min_ts,
+            until_ms=max_ts + 1,
+            warnings=warnings,
+        )
 
     to_update: list[tuple[str, str]] = []
     recheck_touched_hours: set[int] = set()
@@ -1537,27 +1540,6 @@ def step_session_program_snapshot(
     for r in conn.execute("SELECT attr_key, tag, source, root, title FROM session_program"):
         existing_sp[r[0]] = (r[1], r[2], r[3], r[4])
 
-    opencode_parents: dict[str, str | None] = {}
-    opencode_dirs: dict[str, str | None] = {}
-    opencode_titles: dict[str, str | None] = {}
-    opencode_loaded = False
-    actual_opencode_db = opencode_db or oc_tags.DEFAULT_OPENCODE_DB
-    if actual_opencode_db and os.path.exists(actual_opencode_db):
-        try:
-            oc_conn = oc_tags.connect_ro(actual_opencode_db)
-            try:
-                for sid, parent_id, directory, title in oc_conn.execute(
-                    "SELECT id, parent_id, directory, title FROM session"
-                ):
-                    opencode_parents[sid] = parent_id
-                    opencode_dirs[sid] = directory
-                    opencode_titles[sid] = title
-                opencode_loaded = True
-            finally:
-                oc_conn.close()
-        except Exception as e:
-            add_warning(warnings, f"failed to read opencode db {actual_opencode_db}: {e}")
-
     goose_parents: dict[str, str | None] = {}
     goose_meta: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
     goose_loaded = False
@@ -1588,25 +1570,17 @@ def step_session_program_snapshot(
     for attr_key in attr_keys:
         resolved: tuple[str, str, str | None, str | None] | None = None
         if attr_key.startswith("ses_"):
-            if not opencode_loaded:
-                continue
-            if attr_key not in opencode_parents:
-                if attr_key in existing_sp:
-                    cur_tag, cur_source, cur_root, cur_title = existing_sp[attr_key]
-                    target_tag = (tag_map.get(cur_root) if cur_root else None) or tag_map.get(attr_key)
-                    if target_tag is not None and target_tag != cur_tag:
-                        resolved = (target_tag, "manual", cur_root, cur_title)
-                    else:
-                        continue
+            if attr_key in existing_sp:
+                cur_tag, cur_source, cur_root, cur_title = existing_sp[attr_key]
+                target_tag = (tag_map.get(cur_root) if cur_root else None) or tag_map.get(attr_key)
+                if target_tag is not None and target_tag != cur_tag:
+                    resolved = (target_tag, "manual", cur_root, cur_title)
                 else:
-                    root = attr_key
-                    tag, source = oc_tags.effective_tag(attr_key, None, tag_map)
-                    title = None
-                    resolved = (tag, source, root, title)
+                    continue
             else:
-                root = oc_tags.root_of(attr_key, opencode_parents)
-                tag, source = oc_tags.effective_tag(root, opencode_dirs.get(root), tag_map)
-                title = opencode_titles.get(root)
+                root = attr_key
+                tag, source = oc_tags.effective_tag(attr_key, None, tag_map)
+                title = None
                 resolved = (tag, source, root, title)
         elif attr_key.startswith("goose:"):
             if not goose_loaded:
@@ -2359,7 +2333,7 @@ def _gateway_ingest(
                 tag_map, _ok = load_session_tags(conn, tags_db, warnings)
             resolver = oc_tags.CfpSessionResolver(
                 session_ids={r["client_session_id"] for r in goose_rows},
-                db_path=opencode_db or oc_tags.DEFAULT_OPENCODE_DB,
+                db_path=opencode_db,
                 goose_db=goose_db or oc_tags.DEFAULT_GOOSE_DB,
                 session_tags=tag_map,
                 lgtm_ledger=lgtm_ledger,
@@ -3816,7 +3790,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--events", default=DEFAULT_EVENTS)
     run_parser.add_argument("--raw-dir", default=None)
     run_parser.add_argument("--host", default=socket.gethostname())
-    run_parser.add_argument("--opencode-db", default=oc_tags.DEFAULT_OPENCODE_DB)
+    run_parser.add_argument("--opencode-db", default=None, help=argparse.SUPPRESS)
     run_parser.add_argument("--goose-db", default=oc_tags.DEFAULT_GOOSE_DB)
     run_parser.add_argument("--tags-db", default=oc_tags.DEFAULT_TAGS_DB)
     run_parser.add_argument("--lgtm-ledger", default=oc_tags.DEFAULT_LGTM_LEDGER)
@@ -3845,7 +3819,7 @@ def main(argv: list[str] | None = None) -> int:
     import_parser.add_argument("files", nargs="+")
     import_parser.add_argument("--db", default=DEFAULT_DB)
     import_parser.add_argument("--host", default=socket.gethostname())
-    import_parser.add_argument("--opencode-db", default=oc_tags.DEFAULT_OPENCODE_DB)
+    import_parser.add_argument("--opencode-db", default=None, help=argparse.SUPPRESS)
     import_parser.add_argument("--goose-db", default=oc_tags.DEFAULT_GOOSE_DB)
     import_parser.add_argument("--tags-db", default=oc_tags.DEFAULT_TAGS_DB)
     import_parser.add_argument("--lgtm-ledger", default=oc_tags.DEFAULT_LGTM_LEDGER)

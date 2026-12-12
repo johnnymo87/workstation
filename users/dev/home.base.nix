@@ -1186,42 +1186,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
     # systemd unit on devbox/cloudbox needs the same var added to its own
     # Environment list -- see hosts/{devbox,cloudbox}/configuration.nix.
     OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX = "65536";
-    # mn9r M2: pin opencode's SQLite DB to ONE absolute file so every writer
-    # (serve, TUIs, pigeon revive, opencode-launch workers, lgtm run) resolves
-    # the same database. opencode's resolver (storage/db.ts getPath) honours an
-    # absolute OPENCODE_DB verbatim, bypassing the channel-suffixed default
-    # (opencode-<channel>.db) that a from-source `bun run` or dev build would
-    # otherwise write to -> latent split-brain (a stale opencode-local.db
-    # already exists on cloudbox from exactly this). OPENCODE_DISABLE_CHANNEL_DB
-    # is belt-and-suspenders for any path that ever leaves OPENCODE_DB unset.
-    # Required by the K-serve pool (mn9r) where multiple serves share one DB.
-    # NOTE: this only covers interactive shells (sourced via ~/.profile); the
-    # systemd/launchd serve + pigeon units each need their own copy -- see
-    # hosts/{devbox,cloudbox}/configuration.nix and home.{devbox,darwin}.nix.
-    # Path matches Global.Path.data = xdgData/opencode (xdg-basedir falls back
-    # to ~/.local/share on every platform incl. macOS absent $XDG_DATA_HOME).
-    #
-    # KNOWN FOOTGUN OF THIS PIN (incident 2026-08-14, and the reason
-    # oc-throwaway-serve exists): because this is a SESSION variable, every
-    # shell and every child process inherits it, and opencode's resolver takes
-    # OPENCODE_DB in preference to XDG_DATA_HOME. So the "validate a build on a
-    # COPY of the DB" recipe --
-    #     XDG_DATA_HOME=$(mktemp -d) opencode serve --port <scratch>
-    # -- redirects logs, config, state and storage to the scratch dir while
-    # reads and WRITES still go to the production database. It fails silently:
-    # the scratch logfile lands exactly where you expect, so it looks isolated.
-    # A throwaway serve mutated live session rows this way on 2026-08-14, and
-    # the verification query, run against the never-opened copy, returned a
-    # clean "0 rows" FALSE GREEN.
-    # Do NOT unpin this to fix that -- the split-brain above is worse. Use
-    # `oc-throwaway-serve` (sets OPENCODE_DB under the scratch XDG *and* proves
-    # it from /proc/<pid>/fd), and note that opencode itself now refuses the
-    # broken configuration (db-isolation-guard.patch in opencode-patched: with
-    # XDG_DATA_HOME set and OPENCODE_DB resolving outside it, it exits 22 before
-    # opening anything). The guard is UNARMED whenever XDG_DATA_HOME is unset,
-    # which is how every pool member and every interactive shell runs -- so this
-    # pin keeps working exactly as before.
-    OPENCODE_DB = "${config.home.homeDirectory}/.local/share/opencode/opencode.db";
     OPENCODE_DISABLE_CHANNEL_DB = "1";
   } // lib.optionalAttrs (isDarwin || isCloudbox) {
     # Cap JetBrains kotlin-lsp JVM heap — each OpenCode session spawns its
@@ -1353,44 +1317,6 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
   # lgtm daemon had been silently SIGTERM-ing at its 30s execFile timeout.
   # See pkgs/oc-search/README.md for the measurements.
   #
-  # Keeping the trigram index caught up. Searches stay CORRECT without this
-  # (anything past the index watermark is resolved by a bounded tail scan);
-  # the timer only keeps that tail short enough that they also stay FAST.
-  #
-  # Each run first reconciles (identity sweep + time_updated recheck) in
-  # seconds. Catching up new rows is uncapped (the timer is no longer capped
-  # at 200k rows per run), so a rebuild (first build, schema change) completes
-  # in one run. An hour of transcript is ~1k parts, so hourly runs are brief.
-  systemd.user.services.oc-search-index = lib.mkIf (!isDarwin) {
-    Unit.Description = "Refresh the oc-search trigram index";
-    Service = {
-      Type = "oneshot";
-      # --if-exists: refresh an index somebody opted into, never create one.
-      # The first build is ~20 GB and ~1.5-2.5h; a timer must not decide that
-      # on a host's behalf. `oc-search --index` by hand is the opt-in.
-      ExecStart = "${localPkgs.oc-search}/bin/oc-search --index --if-exists";
-      # Exit 3 = MORE REMAINS (e.g. a chunk-boundary rowid change or an
-      # explicit --index-batch). It is not a failure and must not mark the
-      # unit failed, which degrades home-manager activation.
-      SuccessExitStatus = 3;
-      # This walks the same disk opencode is actively writing to; never win a
-      # priority contest against the thing whose data we are indexing.
-      Nice = 19;
-      IOSchedulingClass = "idle";
-      Environment = [ "HOME=%h" ];
-    };
-  };
-
-  systemd.user.timers.oc-search-index = lib.mkIf (!isDarwin) {
-    Unit.Description = "Refresh the oc-search trigram index hourly";
-    Timer = {
-      OnCalendar = "hourly";
-      Persistent = true;
-      RandomizedDelaySec = "10min";
-    };
-    Install.WantedBy = [ "timers.target" ];
-  };
-
   # oc-attach-reap: close attach TUIs whose session no longer exists.
   #
   # opencode-launch opens one per session and nothing ever closed them, so they
@@ -1426,7 +1352,7 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
       # 10-minute mark, forever, quietly.
       ExecStart =
         "${localPkgs.oc-attach-reap}/bin/oc-attach-reap"
-        + " --db ${config.home.sessionVariables.OPENCODE_DB}"
+        + " --db ${config.home.homeDirectory}/.local/share/opencode/opencode.db"
         + " --grace-seconds 600";
       # Never win a priority contest against the sessions it is tidying up after.
       Nice = 19;

@@ -77,7 +77,7 @@ import sys
 
 src = pathlib.Path(sys.argv[1]).read_text()
 start_marker = "# --- 4c. Docker reclamation ---\n"
-end_marker = "\n# --- 5. OpenCode WAL checkpoint ---"
+end_marker = "\n# --- 5. OpenCode log rotation"
 start = src.find(start_marker)
 if start == -1:
     raise SystemExit("FAIL: no '--- 4c. Docker reclamation ---' section in disk-cleanup")
@@ -113,7 +113,7 @@ shipped_4c="$(python3 - "$script_src" <<'PY'
 import pathlib, re, sys
 src = pathlib.Path(sys.argv[1]).read_text()
 start = src.index("# --- 4c. Docker reclamation ---\n")
-end = src.index("\n# --- 5. OpenCode WAL checkpoint ---", start)
+end = src.index("\n# --- 5. OpenCode log rotation", start)
 code = [l for l in src[start:end].splitlines() if not re.match(r"\s*#", l)]
 if not any("cleanup_docker() {" in l for l in code):
     raise SystemExit("FAIL: comment-stripped 4c section lost cleanup_docker")

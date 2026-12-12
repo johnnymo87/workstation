@@ -3093,30 +3093,6 @@ do
 
 end
 
--- 86v. Goose revive: sibling_refused detects opencode_sibling.
-do
-  -- sibling_refused predicate tests
-  local sib_plan = vim.json.decode(REALGOOSE_JSON)
-  sib_plan.revivable = false
-  sib_plan.reason = "opencode_sibling: opencode session 'ses_123' also has this directory..."
-  check(revive.sibling_refused(sib_plan, GOOSE_SID, GOOSE_DEAD) == true,
-    "sibling_refused is true for goose id with opencode_sibling reason")
-  check(revive.sibling_refused(sib_plan, "ses_123", GOOSE_DEAD) == false,
-    "sibling_refused is false for opencode sid")
-  check(revive.sibling_refused(sib_plan, "goose:abc", GOOSE_DEAD) == false,
-    "sibling_refused is false for malformed goose sid")
-  check(revive.sibling_refused(sib_plan, GOOSE_SID, "/other/dead") == false,
-    "sibling_refused is false when dead_dir mismatches")
-  local rev_plan = vim.json.decode(REALGOOSE_JSON)
-  rev_plan.reason = "opencode_sibling: ..."
-  check(revive.sibling_refused(rev_plan, GOOSE_SID, GOOSE_DEAD) == false,
-    "sibling_refused is false when revivable is true")
-  local other_reason = vim.deepcopy(sib_plan)
-  other_reason.reason = "session_not_found: ..."
-  check(revive.sibling_refused(other_reason, GOOSE_SID, GOOSE_DEAD) == false,
-    "sibling_refused is false for other reasons")
-end
-
 -- 86w. Goose revive: prompt says 'recreate dir <rel>' (not 'new dir').
 do
   local r = revive.offers(vim.json.decode(REALGOOSE_JSON), GOOSE_SID, GOOSE_DEAD)
@@ -3190,24 +3166,6 @@ do
   check(attach_sys[1].cmd[1] == "oc-auto-attach" and attach_sys[1].cmd[2] == GOOSE_SID, "attach runs oc-auto-attach with goose sid")
   check(attach_sys[1].opts.text == true, "attach opts.text is true for goose")
   check(type(attach_sys[1].on_exit) == "function", "attach on_exit handler provided for goose")
-end
-
--- 86y. Goose revive exec flow: sibling refusal shows WARN line.
-do
-  local R = rig()
-  local goose_desc = { kind = "refuse_dir_missing", sid = GOOSE_SID, directory = GOOSE_DEAD, title = "probe", live_pane = false }
-  check(exec.refuse_dir_missing(goose_desc) == true, "goose refuse returns true")
-  check(#R.notes == 1 and R.notes[1].level == vim.log.levels.WARN, "initial refusal warning")
-  local sib_plan = vim.json.decode(REALGOOSE_JSON)
-  sib_plan.revivable = false
-  sib_plan.reason = "opencode_sibling: opencode session 'ses_123' also has this directory..."
-  R.sys[1].on_exit({ code = 0, stdout = vim.json.encode(sib_plan) })
-  check(#R.sched == 1, "sibling refusal scheduled warning")
-  R.drain()
-  check(#R.notes == 2 and R.notes[2].level == vim.log.levels.WARN
-    and R.notes[2].msg == string.format("revive refused: an opencode session also lives in this directory; run `oc-revive %s` for the options", GOOSE_SID),
-    "sibling refusal surfaces expected warning text")
-  R.restore()
 end
 
 -- Leading newline: headless nvim writes notify messages to stderr WITHOUT a

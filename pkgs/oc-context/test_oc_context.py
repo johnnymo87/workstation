@@ -7,6 +7,8 @@ this file directly.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sqlite3
 import sys
@@ -522,6 +524,19 @@ class TestMainSmoke(DbTestCase):
 
     def test_missing_db_is_an_error(self):
         self.assertEqual(oc_context.main(["--db", "/nonexistent/x.db"]), 1)
+
+    def test_no_db_default_exits_zero_without_reading(self):
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(oc_context.main([]), 0)
+        self.assertIn("OpenCode is retired", err.getvalue())
+
+        out_json = io.StringIO()
+        with contextlib.redirect_stdout(out_json):
+            self.assertEqual(oc_context.main(["--json"]), 0)
+        payload = json.loads(out_json.getvalue())
+        self.assertEqual(payload["sessions"], [])
 
 
 if __name__ == "__main__":

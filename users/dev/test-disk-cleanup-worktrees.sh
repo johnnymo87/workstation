@@ -118,8 +118,6 @@ mkdir -p "$repo/.worktrees"
 clean_wt="$repo/.worktrees/clean-merged"
 fresh_clean_wt="$repo/.worktrees/fresh-clean-merged"
 live_clean_wt="$repo/.worktrees/live-clean-merged"
-session_clean_wt="$repo/.worktrees/session-clean-merged"
-idle_session_wt="$repo/.worktrees/idle-session-merged"
 goose_session_wt="$repo/.worktrees/goose-session-merged"
 goose_idle_wt="$repo/.worktrees/goose-idle-merged"
 goose_sub_wt="$repo/.worktrees/goose-sub-merged"
@@ -133,8 +131,6 @@ aged_abandoned_wt="$repo/.worktrees/aged-abandoned"
 git -C "$repo" worktree add -b clean-merged "$clean_wt" origin/main >/dev/null
 git -C "$repo" worktree add -b fresh-clean-merged "$fresh_clean_wt" origin/main >/dev/null
 git -C "$repo" worktree add -b live-clean-merged "$live_clean_wt" origin/main >/dev/null
-git -C "$repo" worktree add -b session-clean-merged "$session_clean_wt" origin/main >/dev/null
-git -C "$repo" worktree add -b idle-session-merged "$idle_session_wt" origin/main >/dev/null
 git -C "$repo" worktree add -b goose-session-merged "$goose_session_wt" origin/main >/dev/null
 git -C "$repo" worktree add -b goose-idle-merged "$goose_idle_wt" origin/main >/dev/null
 git -C "$repo" worktree add -b goose-sub-merged "$goose_sub_wt" origin/main >/dev/null
@@ -233,42 +229,12 @@ done
 [ "$ready" -eq "${#live_pids[@]}" ] || fail "test occupants never took a cwd" \
   "only $ready of ${#live_pids[@]} processes had a readable /proc cwd"
 
-# An opencode session's directory is a row in opencode.db, NOT any process's
-# cwd -- the serve that owns it runs elsewhere and holds no handle inside the
-# tree. So both of these are clean, merged, aged past the minimum-age floor
-# and have NO live process inside: /proc says nothing about them, and only the
-# session table can tell them apart. That is the exact shape of the worktree
-# this script destroyed on 2026-09-01.
-find "$session_clean_wt" -exec touch -d '20 days ago' {} +
-find "$idle_session_wt" -exec touch -d '20 days ago' {} +
+# A goose session's working_dir is a row in sessions.db, NOT any process's
+# cwd. Age the goose worktrees past the minimum-age floor so only the session
+# table separates them.
 find "$goose_session_wt" -exec touch -d '20 days ago' {} +
 find "$goose_idle_wt" -exec touch -d '20 days ago' {} +
 find "$goose_sub_wt" -exec touch -d '20 days ago' {} +
-
-session_db="$home/.local/share/opencode/opencode.db"
-mkdir -p "$(dirname "$session_db")"
-python3 - "$session_db" "$(cd "$session_clean_wt" && pwd -P)" "$(cd "$idle_session_wt" && pwd -P)" <<'SESSION_DB_PY'
-import sqlite3, sys, time
-
-db, live_dir, idle_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-now_ms = int(time.time() * 1000)
-con = sqlite3.connect(db)
-con.execute(
-    "create table session (id text primary key, directory text not null, "
-    "time_updated integer not null)"
-)
-con.executemany(
-    "insert into session (id, directory, time_updated) values (?, ?, ?)",
-    [
-        # Alive but idle: parked on a scheduled wake, tree untouched for weeks.
-        ("ses_live", live_dir, now_ms - 3 * 86400 * 1000),
-        # Long gone. Must NOT protect: the real host carries 4456 stale rows,
-        # and honouring them all would pin every worktree they ever named.
-        ("ses_idle", idle_dir, now_ms - 30 * 86400 * 1000),
-    ],
-)
-con.commit()
-SESSION_DB_PY
 
 # Goose sessions DB: a live session in goose_session_wt, one live in a
 # directory UNDER goose_sub_wt, and an idle one in goose_idle_wt. Timestamp format is UTC '%Y-%m-%d %H:%M:%S'.
@@ -402,10 +368,6 @@ assert_remove_not_logged "$live_clean_wt" \
   "clean merged worktree with a live process inside is not selected for removal"
 assert_remove_not_logged "$live_abandoned_wt" \
   "abandoned worktree with a live process inside is not selected for removal"
-assert_remove_not_logged "$session_clean_wt" \
-  "aged clean worktree owned by a live opencode session is not selected for removal"
-assert_remove_logged "$idle_session_wt" \
-  "aged clean worktree whose session went idle weeks ago is still selected for removal"
 assert_remove_not_logged "$goose_session_wt" \
   "aged clean worktree owned by a live goose session is not selected for removal"
 assert_remove_logged "$goose_idle_wt" \
@@ -413,20 +375,20 @@ assert_remove_logged "$goose_idle_wt" \
 assert_remove_not_logged "$goose_sub_wt" \
   "aged clean worktree with a live goose session in a SUBDIRECTORY is not selected for removal"
 
-# Regression for GUARD 1c retirement: an idle (30-day) opencode session's
+# Regression for GUARD 1c retirement: an idle (30-day) session's
 # merged, aged, clean tree is reaped even when an attribution cache naming its
 # session with an OPEN PR exists.
 attribution_cache="$home/.local/state/lgtm/shepherd/attribution-cache.json"
 mkdir -p "$(dirname "$attribution_cache")"
 cat > "$attribution_cache" <<'CACHE_JSON'
 {"version": 1, "scannedThrough": 0, "entries": {
-  "example/repo#202": {"repo": "example/repo", "prNumber": 202, "rootSessionId": "ses_idle", "originSessionId": "ses_idle", "parentage": "main", "createdAt": 0}
+  "example/repo#202": {"repo": "example/repo", "prNumber": 202, "rootSessionId": "20261001_9", "originSessionId": "20261001_9", "parentage": "main", "createdAt": 0}
 }}
 CACHE_JSON
 : > "$remove_log"
 HOME="$home" PATH="$fakebin:$PATH" REAL_GIT="$real_git" GIT_REMOVE_LOG="$remove_log" "$harness" \
   > "$tmpdir/harness-regression-1c.out" 2> "$tmpdir/harness-regression-1c.err"
-assert_remove_logged "$idle_session_wt" \
+assert_remove_logged "$goose_idle_wt" \
   "idle session worktree is reaped even when an attribution cache names an open PR"
 rm -f "$attribution_cache"
 
@@ -447,23 +409,6 @@ assert_remove_not_logged "$clean_wt" \
   "an unreadable goose DB keeps every worktree probed (fail-closed)"
 cp "$goose_db.bak" "$goose_db"
 rm -f "$goose_db.bak"
-
-# No opencode DB: a host with goose only (or missing opencode DB) still consults goose.
-# Without this, [ -f "$SESSION_DB" ] || return 1 short-circuits before goose is asked.
-mv "$session_db" "$session_db.bak"
-: > "$remove_log"
-set +e
-HOME="$home" PATH="$fakebin:$PATH" REAL_GIT="$real_git" GIT_REMOVE_LOG="$remove_log" \
-  DISK_CLEANUP_GH_TIMEOUT=1 "$harness" > "$tmpdir/harness-no-opencode.out" 2> "$tmpdir/harness-no-opencode.err"
-harness_no_oc_rc=$?
-set -e
-[ "$harness_no_oc_rc" -eq 0 ] || fail "cleanup_worktrees harness (no opencode db) exited $harness_no_oc_rc" \
-  "stdout: $(tr '\n' ' ' < "$tmpdir/harness-no-opencode.out")"
-assert_remove_not_logged "$goose_session_wt" \
-  "a host without opencode DB still keeps worktrees of live goose sessions"
-assert_remove_logged "$goose_idle_wt" \
-  "a host without opencode DB still selects idle goose worktrees for removal"
-mv "$session_db.bak" "$session_db"
 
 # --- PR worktrees: lgtm-pr-<N> (lgtm) and pr-<N> (maven-renovate lane) ---
 lgtm_home="$tmpdir/lgtm_home"

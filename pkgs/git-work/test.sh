@@ -354,7 +354,7 @@ echo "dirty" > "$fresh_clone/.worktrees/prune-dirty-c/uncommitted.txt"
 # the grace and session guards have their own tests below.
 set +e
 output_stderr="$(mktemp)"
-WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db \
+WORK_PRUNE_GRACE_DAYS=0 \
   "$work_script" --prune-merged >"$output_stderr" 2>&1
 rc=$?
 set -e
@@ -374,7 +374,7 @@ check "--prune-merged kept branch for B" "1" "$(git -C "$fresh_clone" rev-parse 
 # 2026-09-29. Past the grace (0 days) the same tree goes.
 cd "$fresh_clone"
 "$work_script" --no-fetch grace-fresh >/dev/null 2>&1
-prune_out="$(WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db "$work_script" --prune-merged 2>&1)"
+prune_out="$("$work_script" --prune-merged 2>&1)"
 check "grace: default grace KEPT fresh merged+clean worktree" "1" "$([ -d "$fresh_clone/.worktrees/grace-fresh" ] && echo 1 || echo 0)"
 check "grace: kept branch too" "1" "$(git -C "$fresh_clone" rev-parse --verify refs/heads/grace-fresh >/dev/null 2>&1 && echo 1 || echo 0)"
 if [[ "$prune_out" == *"grace-fresh (created 0h ago, within 3d grace period)"* ]]; then
@@ -382,7 +382,7 @@ if [[ "$prune_out" == *"grace-fresh (created 0h ago, within 3d grace period)"* ]
 else
   echo "FAIL: grace: keep reason not logged. Got: [$prune_out]"; fail=1
 fi
-WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db "$work_script" --prune-merged >/dev/null 2>&1
+WORK_PRUNE_GRACE_DAYS=0 "$work_script" --prune-merged >/dev/null 2>&1
 check "grace: past grace, merged+clean worktree REMOVED" "0" "$([ -d "$fresh_clone/.worktrees/grace-fresh" ] && echo 1 || echo 0)"
 
 # Test 9c: age comes from worktree CREATION, not branch commit dates. A fresh
@@ -393,9 +393,9 @@ GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" GIT_AUTHOR_DATE="2001-01-01T00:00:00Z"
   git commit --allow-empty -m "ancient trunk commit" >/dev/null
 git push -q origin main
 "$work_script" --no-fetch grace-oldtrunk >/dev/null 2>&1
-WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db "$work_script" --prune-merged >/dev/null 2>&1
+"$work_script" --prune-merged >/dev/null 2>&1
 check "grace: ancient trunk commit does not age a fresh worktree" "1" "$([ -d "$fresh_clone/.worktrees/grace-oldtrunk" ] && echo 1 || echo 0)"
-WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db "$work_script" --prune-merged >/dev/null 2>&1
+WORK_PRUNE_GRACE_DAYS=0 "$work_script" --prune-merged >/dev/null 2>&1
 
 # Test 9d: invalid grace value fails loudly instead of pruning with a bad cutoff.
 set +e
@@ -403,46 +403,7 @@ bad_out="$(WORK_PRUNE_GRACE_DAYS=three "$work_script" --prune-merged 2>&1)"; rc=
 set -e
 check "grace: non-integer WORK_PRUNE_GRACE_DAYS exits non-zero" "1" "$rc"
 
-# Test 9e: LIVE SESSION guard. A session updated recently whose directory is the
-# worktree (or under it) keeps it even past the grace; a stale one does not; an
-# unreadable DB keeps everything (fail safe).
-cd "$fresh_clone"
-sess_db="$tmpdir/opencode.db"
-now_ms=$(( $(date +%s) * 1000 ))
-old_ms=$(( ($(date +%s) - 30 * 86400) * 1000 ))
-"$work_script" --no-fetch sess_live >/dev/null 2>&1
-"$work_script" --no-fetch sess-sub >/dev/null 2>&1
-"$work_script" --no-fetch sess-stale >/dev/null 2>&1
-"$work_script" --no-fetch wild_card >/dev/null 2>&1
-wt_live="$(realpath "$fresh_clone/.worktrees/sess_live")"
-wt_sub="$(realpath "$fresh_clone/.worktrees/sess-sub")"
-wt_stale="$(realpath "$fresh_clone/.worktrees/sess-stale")"
-sqlite3 "$sess_db" "create table session (id text primary key, directory text not null, time_updated integer not null);
-  insert into session values ('ses_live', '$wt_live', $now_ms);
-  insert into session values ('ses_sub', '$wt_sub/pkgs/foo', $now_ms);
-  insert into session values ('ses_stale', '$wt_stale', $old_ms);
-  insert into session values ('ses_wild', '$fresh_clone/.worktrees/wildXcard/sub', $now_ms);"
-prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB="$sess_db" "$work_script" --prune-merged 2>&1)"
-check "session: recent session's worktree KEPT" "1" "$([ -d "$wt_live" ] && echo 1 || echo 0)"
-check "session: session in a SUBDIR keeps the worktree" "1" "$([ -d "$wt_sub" ] && echo 1 || echo 0)"
-check "session: stale session does not pin the worktree" "0" "$([ -d "$wt_stale" ] && echo 1 || echo 0)"
-# The '_' in wild_card must not act as a LIKE wildcard matching wildXcard/sub.
-check "session: '_' is not a wildcard (wild_card removed)" "0" "$([ -d "$fresh_clone/.worktrees/wild_card" ] && echo 1 || echo 0)"
-if [[ "$prune_out" == *"sess_live (opencode session ses_live lives here)"* ]]; then
-  echo "PASS: session: keep reason names the session"
-else
-  echo "FAIL: session: keep reason missing. Got: [$prune_out]"; fail=1
-fi
-echo "not a database" > "$tmpdir/broken.db"
-prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB="$tmpdir/broken.db" "$work_script" --prune-merged 2>&1)"
-check "session: unreadable DB keeps the worktree (fail safe)" "1" "$([ -d "$wt_live" ] && echo 1 || echo 0)"
-if [[ "$prune_out" == *"session probe failed"* ]]; then
-  echo "PASS: session: probe failure logged"
-else
-  echo "FAIL: session: probe failure not logged. Got: [$prune_out]"; fail=1
-fi
-
-# Test 9f: GOOSE SESSION guard. A goose session updated recently whose working_dir
+# Test 9e: GOOSE SESSION guard. A goose session updated recently whose working_dir
 # is the worktree (or under it) keeps it; a stale one does not; an unreadable DB
 # keeps everything (fail safe).
 cd "$fresh_clone"
@@ -450,6 +411,7 @@ goose_db="$tmpdir/goose.db"
 "$work_script" --no-fetch goose_live >/dev/null 2>&1
 "$work_script" --no-fetch goose-sub >/dev/null 2>&1
 "$work_script" --no-fetch goose-stale >/dev/null 2>&1
+"$work_script" --no-fetch wild_card >/dev/null 2>&1
 wt_goose_live="$(realpath "$fresh_clone/.worktrees/goose_live")"
 wt_goose_sub="$(realpath "$fresh_clone/.worktrees/goose-sub")"
 wt_goose_stale="$(realpath "$fresh_clone/.worktrees/goose-stale")"
@@ -457,11 +419,14 @@ sqlite3 "$goose_db" "create table sessions (id text primary key, working_dir tex
   create table messages (id integer primary key, session_id text, created_timestamp integer);
   insert into sessions values ('20261104_1', '$wt_goose_live', datetime('now'));
   insert into sessions values ('20261104_2', '$wt_goose_sub/crates/x', datetime('now'));
-  insert into sessions values ('20261001_9', '$wt_goose_stale', datetime('now', '-30 days'));"
-prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db WORK_PRUNE_GOOSE_DB="$goose_db" "$work_script" --prune-merged 2>&1)"
+  insert into sessions values ('20261001_9', '$wt_goose_stale', datetime('now', '-30 days'));
+  insert into sessions values ('20261104_wild', '$fresh_clone/.worktrees/wildXcard/sub', datetime('now'));"
+prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_GOOSE_DB="$goose_db" "$work_script" --prune-merged 2>&1)"
 check "goose session: recent session's worktree KEPT" "1" "$([ -d "$wt_goose_live" ] && echo 1 || echo 0)"
 check "goose session: session in a SUBDIR keeps the worktree" "1" "$([ -d "$wt_goose_sub" ] && echo 1 || echo 0)"
 check "goose session: stale session does not pin the worktree" "0" "$([ -d "$wt_goose_stale" ] && echo 1 || echo 0)"
+# The '_' in wild_card must not act as a LIKE wildcard matching wildXcard/sub.
+check "goose session: '_' is not a wildcard (wild_card removed)" "0" "$([ -d "$fresh_clone/.worktrees/wild_card" ] && echo 1 || echo 0)"
 if [[ "$prune_out" == *"goose_live (goose session 20261104_1 lives here)"* ]]; then
   echo "PASS: goose session: keep reason names the session"
 else
@@ -470,7 +435,7 @@ fi
 echo "not a database" > "$tmpdir/goose-broken.db"
 "$work_script" --no-fetch goose-broken >/dev/null 2>&1
 wt_goose_broken="$(realpath "$fresh_clone/.worktrees/goose-broken")"
-prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db WORK_PRUNE_GOOSE_DB="$tmpdir/goose-broken.db" "$work_script" --prune-merged 2>&1)"
+prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_GOOSE_DB="$tmpdir/goose-broken.db" "$work_script" --prune-merged 2>&1)"
 check "goose session: unreadable DB keeps the worktree (fail safe)" "1" "$([ -d "$wt_goose_broken" ] && echo 1 || echo 0)"
 if [[ "$prune_out" == *"session probe failed: goose: "* ]]; then
   echo "PASS: goose session: probe failure logged"
@@ -478,7 +443,7 @@ else
   echo "FAIL: goose session: probe failure not logged. Got: [$prune_out]"; fail=1
 fi
 
-# Test 9g: PATH CLAIM guard (bd workstation-6w7i.19). A live claim naming the
+# Test 9f: PATH CLAIM guard (bd workstation-6w7i.19). A live claim naming the
 # worktree keeps it; an expired one does not. This is how agents whose session
 # table names some other directory (lgtm's goose reviews) protect their tree.
 cd "$fresh_clone"
@@ -492,7 +457,7 @@ printf '{"path": "%s", "expires_at": %s, "owner": "test", "what": "live claim"}\
   "$wt_claim_live" "$(( $(date +%s) + 3600 ))" > "$claims_dir/live.json"
 printf '{"path": "%s", "expires_at": %s, "owner": "test", "what": "old claim"}\n' \
   "$wt_claim_expired" "$(( $(date +%s) - 60 ))" > "$claims_dir/expired.json"
-prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_SESSION_DB=/nonexistent/opencode.db WORK_PRUNE_CLAIMS_DIR="$claims_dir" "$work_script" --prune-merged 2>&1)"
+prune_out="$(WORK_PRUNE_GRACE_DAYS=0 WORK_PRUNE_CLAIMS_DIR="$claims_dir" "$work_script" --prune-merged 2>&1)"
 check "claim: live claim keeps the worktree" "1" "$([ -d "$wt_claim_live" ] && echo 1 || echo 0)"
 check "claim: expired claim does not pin the worktree" "0" "$([ -d "$wt_claim_expired" ] && echo 1 || echo 0)"
 if [[ "$prune_out" == *"claim-live (claim live.json (live claim) lives here)"* ]]; then

@@ -569,44 +569,6 @@ test_used_pct_trailing_percent_stripped() {
     "$(grep -q 'reaped 10000000.*under pressure 90%' <<<"$out" && echo yes || echo no)"
 }
 
-test_session_active_in_workspace_keeps_base_under_pressure() {
-  echo "TEST: active opencode session in workspace keeps base under pressure"
-  local root wt base out db
-  root="$(new_root)"
-  wt="$root/live-worktree"
-  mkdir -p "$wt"
-  base="$(make_base "$root" 10000000000000000000000000000012 "$wt")"
-  echo "log" > "$base/command.log"
-  touch -d "4 hours ago" "$base/command.log"
-
-  db="$tmpdir/opencode-bazel-active.db"
-  python3 -c "import sqlite3, time; con = sqlite3.connect('$db'); con.execute('create table session (id text primary key, directory text, time_updated integer)'); con.execute('insert into session values (?, ?, ?)', ('s1', '$wt', int(time.time() * 1000))); con.commit(); con.close()"
-
-  out="$(run_reaper "$root" BAZEL_REAP_USED_PCT=90 BAZEL_REAP_SESSION_DB="$db")"
-  check "base survived when session active in workspace" "$([ -d "$base" ] && echo yes || echo no)"
-  check "logged session active" \
-    "$(grep -q 'keep 10000000.*agent session active in .* within 3h' <<<"$out" && echo yes || echo no)"
-}
-
-test_session_stale_in_workspace_allows_reap_under_pressure() {
-  echo "TEST: stale opencode session in workspace allows reap under pressure"
-  local root wt base out db
-  root="$(new_root)"
-  wt="$root/live-worktree"
-  mkdir -p "$wt"
-  base="$(make_base "$root" 10000000000000000000000000000013 "$wt")"
-  echo "log" > "$base/command.log"
-  touch -d "4 hours ago" "$base/command.log"
-
-  db="$tmpdir/opencode-bazel-stale.db"
-  python3 -c "import sqlite3, time; con = sqlite3.connect('$db'); con.execute('create table session (id text primary key, directory text, time_updated integer)'); con.execute('insert into session values (?, ?, ?)', ('s1', '$wt', int((time.time() - 5 * 3600) * 1000))); con.commit(); con.close()"
-
-  out="$(run_reaper "$root" BAZEL_REAP_USED_PCT=90 BAZEL_REAP_SESSION_DB="$db")"
-  check "base reaped when session is stale" "$([ ! -d "$base" ] && echo yes || echo no)"
-  check "logged reap under pressure" \
-    "$(grep -q 'reaped 10000000.*under pressure 90%' <<<"$out" && echo yes || echo no)"
-}
-
 test_goose_session_active_in_workspace_keeps_base_under_pressure() {
   echo "TEST: goose subagent with a recent message in workspace keeps base under pressure"
   local root wt base out db
@@ -916,8 +878,6 @@ test_stat_command_log_failure_keeps_base
 test_orphans_prioritized_over_pressure_under_rate_limit
 test_used_pct_trailing_percent_stripped
 test_lgtm_workspace_with_live_claim_kept_under_pressure
-test_session_active_in_workspace_keeps_base_under_pressure
-test_session_stale_in_workspace_allows_reap_under_pressure
 test_goose_session_active_in_workspace_keeps_base_under_pressure
 test_goose_session_stale_in_workspace_allows_reap_under_pressure
 test_goose_db_unreadable_keeps_base_under_pressure
