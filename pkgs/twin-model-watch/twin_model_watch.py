@@ -193,13 +193,27 @@ def _find_twin_block_span(text, twin_name):
     raise ValueError(f"unterminated block for twin {twin_name!r}")
 
 
-def rewrite_nix_file(text, bumps):
+DEFAULT_MODEL_PATTERN = r"[a-z0-9][a-z0-9.-]*"
+SAFE_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+
+
+def validate_new_model(twin_name, new_model, twin_cfg=None):
+    """Ensure new_model is safe to embed in a Nix string and matches the twin's modelPattern."""
+    if not isinstance(new_model, str) or not SAFE_MODEL_RE.fullmatch(new_model):
+        raise ValueError(f"twin {twin_name!r}: unsafe model ID {new_model!r}")
+    pat = (twin_cfg or {}).get("modelPattern") or DEFAULT_MODEL_PATTERN
+    if not re.fullmatch(pat, new_model):
+        raise ValueError(f"twin {twin_name!r}: model ID {new_model!r} does not match modelPattern {pat!r}")
+
+
+def rewrite_nix_file(text, bumps, twins=None):
     """Rewrite `model = "<old>";` to `model = "<new>";` for each twin in bumps.
 
     bumps: dict[str, tuple[str, str]] mapping twin_name -> (old_model, new_model).
     """
     out = text
     for twin_name, (old_model, new_model) in sorted(bumps.items()):
+        validate_new_model(twin_name, new_model, (twins or {}).get(twin_name))
         start, end = _find_twin_block_span(out, twin_name)
         block = out[start:end]
         model_pat = re.compile(
@@ -288,30 +302,61 @@ def make_pr_title(bumps):
     return f"[NO-JIRA] twin-models: bump {summary}"
 
 
-def make_pr_body(bumps, twins):
+def find_other_references(work_dir, old_model):
+    """Return sorted repo-relative paths (outside agent-twin-models.nix, docs, tests) mentioning old_model."""
+    proc = subprocess.run(
+        [
+            "git", "grep", "-l", "-F", "--", old_model,
+            "--", ".",
+            f":!{TWIN_NIX_REL}",
+            ":!docs/**",
+            ":!*test_*",
+            ":!*_test.*",
+        ],
+        cwd=work_dir, capture_output=True, text=True,
+    )
+    if proc.returncode not in (0, 1):
+        return []
+    return sorted(l.strip() for l in proc.stdout.splitlines() if l.strip())
+
+
+def make_pr_body(bumps, twins, other_refs=None):
     lines = ["Automated bump of pinned agent twin model ID(s) in `users/dev/agent-twin-models.nix`:", ""]
-    needs_codex_note = False
     for twin_name, (old_model, new_model) in sorted(bumps.items()):
         source = (twins[twin_name].get("watch") or {}).get("source", "unknown")
         lines.append(f"- `{twin_name}`: `{old_model}` → `{new_model}` (observed via `{source}`)")
-        if source == "codex_lb":
-            needs_codex_note = True
     lines.append("")
     lines.append("Auto-merge is enabled so this merges only after CI (`nix flake check`, including `goose-roles` recipe validation) is green.")
-    if needs_codex_note:
+    if other_refs:
         lines.append("")
-        lines.append("Note: `codex_lb` twin bumped; check whether `users/dev/codex-lb-models.nix` should also add a cost entry for the new model ID.")
+        lines.append("Other non-test files still referencing the previous model ID (follow-up if needed, e.g. pricing tables / probes / catalogs):")
+        for old_model, paths in sorted(other_refs.items()):
+            if paths:
+                lines.append(f"- `{old_model}`: " + ", ".join(f"`{p}`" for p in paths))
     return "\n".join(lines) + "\n"
 
 
 def _run(cmd, cwd=None, check=True):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=check)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        log(f"Command failed ({proc.returncode}): {' '.join(cmd)}")
+        if proc.stdout.strip():
+            log(f"  stdout: {proc.stdout.strip()}")
+        if proc.stderr.strip():
+            log(f"  stderr: {proc.stderr.strip()}")
+        proc.check_returncode()
+    return proc
 
 
 def open_bump_pr(repo, bumps, twins, work_dir):
     branch = make_branch_name(bumps)
     title = make_pr_title(bumps)
-    body = make_pr_body(bumps, twins)
+    other_refs = {
+        old_model: find_other_references(work_dir, old_model)
+        for _, (old_model, _) in sorted(bumps.items())
+    }
+    other_refs = {k: v for k, v in other_refs.items() if v}
+    body = make_pr_body(bumps, twins, other_refs=other_refs)
 
     # Stand aside if any non-auto open PR is editing agent-twin-models.nix.
     pr_list = json.loads(_run([
@@ -325,19 +370,24 @@ def open_bump_pr(repo, bumps, twins, work_dir):
             log(f"Standing aside: open PR #{pr['number']} ({pr['headRefName']}) already edits {TWIN_NIX_REL}.")
             return None
 
-    # Do not re-open if a PR for this exact branch already exists (open, merged, or closed).
+    # Check if a PR for this exact branch already exists (open, merged, or closed).
     existing = json.loads(_run([
         "gh", "pr", "list", "--repo", repo, "--state", "all", "--head", branch,
-        "--json", "number,state",
+        "--json", "number,state,url,autoMergeRequest",
     ]).stdout)
     if existing:
-        log(f"PR for branch {branch} already exists (#{existing[0]['number']}, {existing[0]['state']}); nothing to do.")
+        pr = existing[0]
+        if pr["state"] == "OPEN" and not pr.get("autoMergeRequest"):
+            log(f"Open PR #{pr['number']} for {branch} lacks auto-merge; arming --auto --squash.")
+            _run(["gh", "pr", "merge", str(pr["number"]), "--repo", repo, "--auto", "--squash"])
+            return pr["url"]
+        log(f"PR for branch {branch} already exists (#{pr['number']}, {pr['state']}); nothing to do.")
         return None
 
     nix_path = os.path.join(work_dir, TWIN_NIX_REL)
     with open(nix_path) as fh:
         orig = fh.read()
-    updated = rewrite_nix_file(orig, bumps)
+    updated = rewrite_nix_file(orig, bumps, twins=twins)
     with open(nix_path, "w") as fh:
         fh.write(updated)
 
@@ -355,7 +405,9 @@ def open_bump_pr(repo, bumps, twins, work_dir):
     _run(["git", "add", TWIN_NIX_REL], cwd=work_dir)
     # Bare commit: relies on the host's configured git identity.
     _run(["git", "commit", "-m", title], cwd=work_dir)
-    _run(["git", "push", "-u", "origin", branch], cwd=work_dir)
+    # No PR exists for this branch yet, so --force-with-lease recovers cleanly if a
+    # prior run pushed the branch and then failed before gh pr create succeeded.
+    _run(["git", "push", "--force-with-lease", "-u", "origin", branch], cwd=work_dir)
 
     # Ensure label exists (idempotent).
     _run([

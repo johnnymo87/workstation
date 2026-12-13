@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import sys
 import unittest
@@ -132,6 +133,37 @@ class TwinModelWatchTest(unittest.TestCase):
         bumps = {"fable": ("claude-fable-5-2", "claude-fable-5-3")}
         self.assertEqual(w.make_branch_name(bumps), "auto/model-bump-fable-claude-fable-5-3")
         self.assertEqual(w.make_pr_title(bumps), "[NO-JIRA] twin-models: bump fable -> claude-fable-5-3")
+
+    def test_validate_new_model_rejects_unsafe_ids(self):
+        for bad in ('claude-fable-5-3"; x = "', "claude-${foo}", "claude fable", "UPPER", ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                w.rewrite_nix_file(SAMPLE_NIX, {"fable": ("claude-fable-5-2", bad)})
+        with self.assertRaises(ValueError):
+            w.rewrite_nix_file(
+                SAMPLE_NIX,
+                {"fable": ("claude-fable-5-2", "gpt-9-wrong")},
+                twins={"fable": {"modelPattern": "claude-[a-z0-9.-]+"}},
+            )
+
+    def test_rewrite_real_agent_twin_models_nix(self):
+        nix_path = os.environ.get("TWIN_MODELS_NIX")
+        twins_json = os.environ.get("TWIN_MODELS_JSON")
+        if not nix_path or not twins_json:
+            self.skipTest("set TWIN_MODELS_NIX and TWIN_MODELS_JSON")
+        with open(nix_path) as fh:
+            real_text = fh.read()
+        twins = json.loads(twins_json)
+        for name, cfg in twins.items():
+            watch = cfg.get("watch")
+            if not watch:
+                continue
+            # Current pinned model must match its own watch pattern.
+            self.assertIsNone(w.find_newer_model(cfg["model"], watch["pattern"], [cfg["model"]]))
+            # Simulated bump of this twin rewrites cleanly on the real Nix file.
+            bumped = cfg["model"] + "-99" if "-" in cfg["model"] else cfg["model"] + ".99"
+            rewritten = w.rewrite_nix_file(real_text, {name: (cfg["model"], bumped)}, twins=twins)
+            self.assertIn(f'model = "{bumped}";', rewritten)
+            self.assertNotEqual(rewritten, real_text)
 
 
 if __name__ == "__main__":
