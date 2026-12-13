@@ -155,10 +155,9 @@
       goose-roles = p.callPackage ./pkgs/goose-roles {
         agentsDir = ./assets/agents/roles;
         inherit ro-shell goose;
-        astraProvider = (import ./users/dev/codex-lb-models.nix).provider;
-        astraModel = (import ./users/dev/agent-twin-models.nix).astra;
-        fableModel = (import ./users/dev/agent-twin-models.nix).fable;
+        twins = import ./users/dev/agent-twin-models.nix;
       };
+      twin-model-watch = p.callPackage ./pkgs/twin-model-watch { };
       goose-config-enforce = p.callPackage ./pkgs/goose-config-enforce { };
       goose-tool-shell = p.callPackage ./pkgs/goose-tool-shell { };
       goose-canary = p.callPackage ./pkgs/goose-canary { };
@@ -2208,12 +2207,27 @@
         # The trees home-manager deploys per host (provider differs; users/dev/goose-roles.nix).
         DEPLOYED_ROLES_DEVBOX = self.homeConfigurations.dev.config.home.file.".config/goose/subagent-roles".source;
         DEPLOYED_ROLES_CLOUDBOX = self.homeConfigurations.cloudbox.config.home.file.".config/goose/subagent-roles".source;
+        DEPLOYED_TWINS_JSON = builtins.toJSON (import ./users/dev/agent-twin-models.nix);
       } ''
         cd ${self}
         python3 pkgs/goose-roles/test_gen_goose_roles.py 2>&1 | tee "$TMPDIR/gr.txt"
         grep -q '^OK' "$TMPDIR/gr.txt" || { echo "GATE FAILURE: goose-roles suite did not pass." >&2; exit 1; }
-        grep -q '^Ran 19 tests' "$TMPDIR/gr.txt" || { echo "GATE FAILURE: expected 19 tests." >&2; exit 1; }
+        grep -q '^Ran 21 tests' "$TMPDIR/gr.txt" || { echo "GATE FAILURE: expected 21 tests." >&2; exit 1; }
         grep -q 'skipped' "$TMPDIR/gr.txt" && { echo "GATE FAILURE: a test was skipped." >&2; exit 1; }
+        touch $out
+      '';
+
+      twin-model-watch-tests = devboxPkgs.runCommand "twin-model-watch-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+        WATCH_PKG = (localPkgsFor devboxSystem).twin-model-watch; # forces build
+        TWIN_MODELS_NIX = "${self}/users/dev/agent-twin-models.nix";
+        TWIN_MODELS_JSON = builtins.toJSON (import ./users/dev/agent-twin-models.nix);
+      } ''
+        cd ${self}
+        python3 pkgs/twin-model-watch/test_twin_model_watch.py 2>&1 | tee "$TMPDIR/tmw.txt"
+        grep -q '^OK' "$TMPDIR/tmw.txt" || { echo "GATE FAILURE: twin-model-watch suite did not pass." >&2; exit 1; }
+        grep -q '^Ran 10 tests' "$TMPDIR/tmw.txt" || { echo "GATE FAILURE: expected 10 tests." >&2; exit 1; }
+        grep -q 'skipped' "$TMPDIR/tmw.txt" && { echo "GATE FAILURE: a test was skipped." >&2; exit 1; }
         touch $out
       '';
 

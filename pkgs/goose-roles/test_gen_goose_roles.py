@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,6 +39,20 @@ Review.
 """
 KW = dict(ro_shell_cmd="/nix/store/x-ro-shell/bin/ro-shell", provider="gcp_vertex_ai",
           opus_model="claude-opus-5-5", sonnet_model="claude-opus-5-5")
+
+DEFAULT_TWINS = {
+    "astra": {
+        "provider": "codex_lb",
+        "model": "gpt-6-astra",
+        "modelPattern": "gpt-[a-z0-9.-]+",
+    },
+    "fable": {
+        "provider": None,
+        "model": "claude-fable-5-2",
+        "modelPattern": "claude-[a-z0-9.-]+",
+        "tagStripPrefix": "claude-",
+    },
+}
 
 
 class GenTest(unittest.TestCase):
@@ -101,7 +115,7 @@ class GenTest(unittest.TestCase):
         for provider in ("gcp_vertex_ai", "anthropic"):
             kw = dict(KW, provider=provider)
             # astra twin
-            r_astra = g.build_role("oracle", RO, twin="astra", **kw)
+            r_astra = g.build_role("oracle", RO, twin="astra", twin_cfg=DEFAULT_TWINS["astra"], **kw)
             self.assertEqual(r_astra["title"], "oracle-astra")
             self.assertEqual(r_astra["settings"]["goose_provider"], "codex_lb")
             self.assertEqual(r_astra["settings"]["goose_model"], "gpt-6-astra")
@@ -112,7 +126,7 @@ class GenTest(unittest.TestCase):
             self.assertIn("CAUTION — use this gpt-6-astra variant ONLY when the user explicitly asks for it; otherwise default to oracle", r_astra["description"])
 
             # fable twin
-            r_fable = g.build_role("oracle", RO, twin="fable", **kw)
+            r_fable = g.build_role("oracle", RO, twin="fable", twin_cfg=DEFAULT_TWINS["fable"], **kw)
             self.assertEqual(r_fable["title"], "oracle-fable")
             self.assertEqual(r_fable["settings"]["goose_provider"], provider)
             self.assertEqual(r_fable["settings"]["goose_model"], "claude-fable-5-2")
@@ -122,22 +136,72 @@ class GenTest(unittest.TestCase):
             self.assertEqual(r_fable["extensions"], base_role["extensions"])
             self.assertIn("CAUTION — use this fable-5-2 variant ONLY when the user explicitly asks for it; otherwise default to oracle", r_fable["description"])
 
+    def test_data_driven_new_twin_family_and_provider_gating(self):
+        # Adding a new family (e.g. gemini) is one table entry with no Python edits.
+        # Hosts that do not configure gcp_vertex_ai (devbox) skip it automatically.
+        agents = os.environ.get("GOOSE_ROLES_AGENTS_DIR")
+        if not agents:
+            self.skipTest("set GOOSE_ROLES_AGENTS_DIR")
+        twins = dict(DEFAULT_TWINS, gemini={
+            "provider": "gcp_vertex_ai",
+            "model": "gemini-4-argon",
+        })
+        out_vertex = tempfile.mkdtemp()
+        g.generate(agents, out_vertex, g.ROLES, twins=twins,
+                   available_providers=["gcp_vertex_ai", "codex_lb"], **KW)
+        vertex_files = set(os.listdir(os.path.join(out_vertex, "roles")))
+        self.assertIn("oracle-gemini.yaml", vertex_files)
+        self.assertIn("adversarial-reviewer-gemini.yaml", vertex_files)
+        with open(os.path.join(out_vertex, "roles", "oracle-gemini.yaml")) as fh:
+            rg = yaml.safe_load(fh)
+        self.assertEqual(rg["settings"]["goose_provider"], "gcp_vertex_ai")
+        self.assertEqual(rg["settings"]["goose_model"], "gemini-4-argon")
+        self.assertIn("CAUTION — use this gemini-4-argon variant ONLY when the user explicitly asks for it; otherwise default to oracle", rg["description"])
+
+        out_devbox = tempfile.mkdtemp()
+        g.generate(agents, out_devbox, g.ROLES, twins=twins,
+                   available_providers=["anthropic", "codex_lb"],
+                   **dict(KW, provider="anthropic", sonnet_model="claude-sonnet-5-5"))
+        devbox_files = set(os.listdir(os.path.join(out_devbox, "roles")))
+        self.assertNotIn("oracle-gemini.yaml", devbox_files)
+        self.assertNotIn("adversarial-reviewer-gemini.yaml", devbox_files)
+        self.assertIn("oracle-astra.yaml", devbox_files)
+        self.assertIn("oracle-fable.yaml", devbox_files)
+
+    def test_twin_validation_rejects_bad_configs(self):
+        for bad_twins in (
+            {"bad-name": {"provider": None, "model": "x"}},
+            {"ok": {"provider": None, "model": ""}},
+            {"ok": {"provider": "", "model": "x"}},
+            {"ok": {"provider": None, "model": "x", "modelPattern": "[unclosed"}},
+        ):
+            with self.subTest(bad_twins=bad_twins), self.assertRaises(g.GenError):
+                g.validate_twins(bad_twins)
+        with self.assertRaises(g.GenError):
+            g.build_role("oracle", RO, twin="astra",
+                         twin_cfg={"provider": "codex_lb", "model": "claude-opus-5-5", "modelPattern": "gpt-[a-z0-9.-]+"},
+                         **KW)
+        with self.assertRaises(g.GenError):
+            g.build_role("oracle", RO, twin="gemini",
+                         twin_cfg={"provider": "anthropic", "model": "gemini-4-argon"},
+                         **dict(KW, provider="anthropic"))
+
     def test_twin_source_without_opus_pin_dies(self):
         for bad_src in (RW, RO.replace("anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5"),
                         RO.replace("anthropic/claude-opus-5-5", "openai/gpt-6-astra")):
             with self.subTest(src=bad_src):
                 with self.assertRaises(g.GenError):
-                    g.build_role("oracle", bad_src, twin="astra", **KW)
+                    g.build_role("oracle", bad_src, twin="astra", twin_cfg=DEFAULT_TWINS["astra"], **KW)
                 with self.assertRaises(g.GenError):
-                    g.build_role("oracle", bad_src, twin="fable", **KW)
+                    g.build_role("oracle", bad_src, twin="fable", twin_cfg=DEFAULT_TWINS["fable"], **KW)
 
     def test_base_role_rejects_gpt_model(self):
-        # map_model accepts gpt-* ids ONLY for the astra twin, never for base roles
+        # map_model accepts gpt-* ids ONLY for twins whose modelPattern allows them, never for base roles
         with self.assertRaises(g.GenError):
             g.build_role("oracle", RO, **dict(KW, opus_model="gpt-6-astra"))
 
     def test_gemini_worker_model(self):
-        # cloudbox: sonnet-tier roles run Gemini on gcp_vertex_ai, like opencode's sddModel.
+        # cloudbox: sonnet-tier roles run Gemini on gcp_vertex_ai.
         kw = dict(KW, sonnet_model="gemini-3.8-flash")
         self.assertEqual(g.build_role("implementer", RW, **kw)["settings"]["goose_model"], "gemini-3.8-flash")
         self.assertEqual(g.build_role("oracle", RO, **kw)["settings"]["goose_model"], "claude-opus-5-5")
@@ -156,7 +220,8 @@ class GenTest(unittest.TestCase):
         if not agents:
             self.skipTest("set GOOSE_ROLES_AGENTS_DIR")
         out = tempfile.mkdtemp()
-        g.generate(agents, out, g.ROLES, **KW)
+        g.generate(agents, out, g.ROLES, twins=DEFAULT_TWINS,
+                   available_providers=["gcp_vertex_ai", "codex_lb"], **KW)
         expected_roles = sorted(
             list(g.ROLES)
             + [f"{b}-astra" for b in g.TWIN_BASES]
@@ -177,68 +242,74 @@ class GenTest(unittest.TestCase):
         # The recipe provider outranks every fallback, so a typo must fail the build.
         argv = sys.argv
         sys.argv = ["gen", "--agents-dir", "x", "--out", "y", "--ro-shell-cmd", "z",
-                    "--provider", "gcp_vertex", "--opus-model", "m", "--sonnet-model", "m"]
+                    "--provider", "gcp_vertex", "--opus-model", "m", "--sonnet-model", "m",
+                    "--twins-json", "t.json"]
         try:
             with self.assertRaises(SystemExit):
                 g.main()
         finally:
             sys.argv = argv
 
+    def _load_deployed_twins(self):
+        raw = os.environ.get("DEPLOYED_TWINS_JSON")
+        if not raw:
+            self.skipTest("set DEPLOYED_TWINS_JSON")
+        return json.loads(raw)
+
     def test_deployed_roles_model_per_host(self):
-        # The sonnet-tier roles mirror the model opencode gives the same agents on
-        # that host: cloudbox Gemini via the gateway (sddModel); devbox
-        # claude-sonnet-5-5 (the agents' own pin, not rewritten there; Jonathan
-        # 2026-11-23, workstation-6w7i.29). oracle/adversarial-reviewer: Opus on both.
-        # Twins: *-astra runs gpt-6-astra, *-fable runs claude-fable-5-2 on both hosts.
+        # The sonnet-tier roles mirror the host's worker tier: cloudbox Gemini
+        # via the gateway; devbox claude-sonnet-5-5 (Jonathan 2026-11-23,
+        # workstation-6w7i.29). oracle/adversarial-reviewer: Opus on both.
+        # Twins are derived from DEPLOYED_TWINS_JSON (users/dev/agent-twin-models.nix)
+        # so bumping a twin pin or adding a family needs zero Python edits.
         missing = [k for k in ("DEPLOYED_ROLES_DEVBOX", "DEPLOYED_ROLES_CLOUDBOX") if not os.environ.get(k)]
         if missing:
             self.skipTest(f"set {', '.join(missing)}")
+        twins = self._load_deployed_twins()
         sonnet_tier = {"implementer", "code-reviewer", "spec-reviewer"}
-        tier_model = {"DEPLOYED_ROLES_CLOUDBOX": "gemini-3.8-flash", "DEPLOYED_ROLES_DEVBOX": "claude-sonnet-5-5"}
-        all_roles = (
-            list(g.ROLES)
-            + [f"{b}-astra" for b in g.TWIN_BASES]
-            + [f"{b}-fable" for b in g.TWIN_BASES]
-        )
-        for var in ("DEPLOYED_ROLES_DEVBOX", "DEPLOYED_ROLES_CLOUDBOX"):
-            for role in all_roles:
+        host_cfg = {
+            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-3.8-flash"),
+            "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}, "claude-sonnet-5-5"),
+        }
+        for var, (base_provider, avail, sonnet_model) in host_cfg.items():
+            roles_dir = os.path.join(os.environ[var], "roles")
+            expected = {r: (sonnet_model if r in sonnet_tier else "claude-opus-5-5") for r in g.ROLES}
+            for twin_name, cfg in twins.items():
+                resolved_provider = cfg.get("provider") or base_provider
+                if resolved_provider in avail:
+                    for base in g.TWIN_BASES:
+                        expected[f"{base}-{twin_name}"] = cfg["model"]
+            self.assertEqual(sorted(os.listdir(roles_dir)), sorted(f"{r}.yaml" for r in expected), var)
+            for role, want_model in expected.items():
                 with self.subTest(host=var, role=role):
-                    file_path = os.path.join(os.environ[var], "roles", f"{role}.yaml")
-                    self.assertTrue(os.path.isfile(file_path), f"{file_path} must exist")
-                    with open(file_path) as fh:
-                        model = yaml.safe_load(fh)["settings"]["goose_model"]
-                    if role.endswith("-astra"):
-                        self.assertEqual(model, "gpt-6-astra")
-                    elif role.endswith("-fable"):
-                        self.assertEqual(model, "claude-fable-5-2")
-                    elif role in sonnet_tier:
-                        self.assertEqual(model, tier_model[var])
-                    else:
-                        self.assertEqual(model, "claude-opus-5-5")
+                    with open(os.path.join(roles_dir, f"{role}.yaml")) as fh:
+                        self.assertEqual(yaml.safe_load(fh)["settings"]["goose_model"], want_model)
 
     def test_deployed_roles_provider_per_host(self):
         # What home-manager actually deploys on each host (flake check wiring):
         # devbox has no Vertex, so its roles must not name gcp_vertex_ai.
-        # astra twins run on codex_lb on both hosts; fable twins run on the host provider.
-        want = {"DEPLOYED_ROLES_DEVBOX": "anthropic", "DEPLOYED_ROLES_CLOUDBOX": "gcp_vertex_ai"}
-        missing = [k for k in want if not os.environ.get(k)]
+        # Twin providers are derived from DEPLOYED_TWINS_JSON.
+        host_cfg = {
+            "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}),
+            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}),
+        }
+        missing = [k for k in host_cfg if not os.environ.get(k)]
         if missing:
             self.skipTest(f"set {', '.join(missing)}")
-        all_roles = (
-            list(g.ROLES)
-            + [f"{b}-astra" for b in g.TWIN_BASES]
-            + [f"{b}-fable" for b in g.TWIN_BASES]
-        )
-        for var, provider in want.items():
+        twins = self._load_deployed_twins()
+        for var, (base_provider, avail) in host_cfg.items():
             roles_dir = os.path.join(os.environ[var], "roles")
-            for role in all_roles:
+            expected = {r: base_provider for r in g.ROLES}
+            for twin_name, cfg in twins.items():
+                resolved_provider = cfg.get("provider") or base_provider
+                if resolved_provider in avail:
+                    for base in g.TWIN_BASES:
+                        expected[f"{base}-{twin_name}"] = resolved_provider
+            for role, want_provider in expected.items():
                 with self.subTest(host=var, role=role):
-                    file_path = os.path.join(roles_dir, f"{role}.yaml")
-                    self.assertTrue(os.path.isfile(file_path), f"{file_path} must exist")
-                    with open(file_path) as fh:
+                    with open(os.path.join(roles_dir, f"{role}.yaml")) as fh:
                         r = yaml.safe_load(fh)
-                    expected_provider = "codex_lb" if role.endswith("-astra") else provider
-                    self.assertEqual(r["settings"]["goose_provider"], expected_provider)
+                    self.assertEqual(r["settings"]["goose_provider"], want_provider)
 
 
 if __name__ == "__main__":

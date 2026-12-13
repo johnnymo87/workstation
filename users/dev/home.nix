@@ -30,6 +30,7 @@
     ./agents-instructions.nix
     ./agent-skills.nix
     ./goose-roles.nix
+    ./twin-model-watch.nix
     ./goose-config.nix
     ./goose-providers.nix
     ./goose-agent.nix

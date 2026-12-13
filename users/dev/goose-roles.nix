@@ -27,12 +27,25 @@
 # via its own cfp when the Max pool is seeded, Gemini straight to Vertex
 # (users/dev/home.darwin.nix, workstation-6w7i.17).
 #
-# Twins: oracle and adversarial-reviewer also have -astra and -fable twins.
-# astra twins run on the codex_lb provider (codex-lb on 127.0.0.1:2455) on all
-# hosts; fable twins run on the host's provider (gcp_vertex_ai or anthropic).
+# Twins: data-driven from users/dev/agent-twin-models.nix. Each entry generates
+# oracle-<twin>.yaml and adversarial-reviewer-<twin>.yaml ONLY when its
+# resolved provider is in this host's availableProviders (so a Vertex-only twin
+# such as gemini is emitted on cloudbox/darwin and skipped on devbox).
+# Note: codex_lb's custom_providers/codex_lb.json is deployed on all three hosts
+# by users/dev/goose-providers.nix, so codex_lb twins are emitted statically
+# even if runtime OAuth login in ~/.codex-lb has not been completed on a host.
+let
+  codexLb = import ./codex-lb-models.nix;
+in
 lib.mkIf (isCloudbox || isDevbox || isDarwin) {
   home.file.".config/goose/subagent-roles".source =
     if isDevbox
-    then localPkgs.goose-roles.override { provider = "anthropic"; }
-    else localPkgs.goose-roles;
+    then localPkgs.goose-roles.override {
+      provider = "anthropic";
+      availableProviders = [ "anthropic" codexLb.provider ];
+    }
+    else localPkgs.goose-roles.override {
+      provider = "gcp_vertex_ai";
+      availableProviders = [ "gcp_vertex_ai" codexLb.provider ];
+    };
 }

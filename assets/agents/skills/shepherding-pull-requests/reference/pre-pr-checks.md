@@ -68,8 +68,7 @@ Dispatch `adversarial-reviewer` on the diff before `gh pr create`, by
 default and unasked. "The change looks straightforward" is not a reason to
 skip: that judgement is what the review checks.
 
-**Which reviewer.** The default `adversarial-reviewer` (Opus) role, on every host. `-astra` (gpt-6-astra,
-devbox and cloudbox) and `-fable` (claude-fable-5-2) are opt-in: only when the
+**Which reviewer.** The default `adversarial-reviewer` (Opus) role, on every host. Twin variants declared in `users/dev/agent-twin-models.nix` (currently `-astra` on `codex_lb` and `-fable` on the host provider) are opt-in: only when the
 user asked for that model.
 
 **If it is unavailable, stop and report** that the diff is unreviewed, and let

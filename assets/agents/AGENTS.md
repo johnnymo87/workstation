@@ -62,8 +62,9 @@ The oracle (read-only advisor), the adversarial reviewer and the plan-execution
 roles are goose recipes generated from the agent definitions in
 `assets/agents/roles/*.md` (`pkgs/goose-roles`): `delegate` with `source:` one
 of `oracle`, `adversarial-reviewer`, `code-reviewer`, `spec-reviewer`,
-`implementer` (or twin sources `oracle-astra`, `adversarial-reviewer-astra`,
-`oracle-fable`, `adversarial-reviewer-fable`). The read-only roles get
+`implementer`, plus the data-driven twin sources `<base>-<twin>` declared in
+`users/dev/agent-twin-models.nix` (currently `-astra` and `-fable`, emitted per
+host only when the twin's provider is configured there). The read-only roles get
 `ro-shell` in place of the developer shell.
 
 Wherever a skill says "dispatch `adversarial-reviewer-opus`" (or the oracle),

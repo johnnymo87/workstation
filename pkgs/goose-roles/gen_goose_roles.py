@@ -4,9 +4,12 @@
 Read-only class comes from the source's own `permission: {write: deny, edit: deny}`,
 so a new reviewer is read-only by construction. Every unexpected shape dies
 (house style: the Nix build fails rather than shipping a degraded role).
+Twin families are data-driven from users/dev/agent-twin-models.nix (passed as
+--twins-json): adding a new family is one Nix entry, with no Python edits.
 Design: docs/plans/2026-10-20-goose-subagent-roles-design.md
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -15,6 +18,9 @@ import yaml
 
 ROLES = ["oracle", "adversarial-reviewer", "code-reviewer", "spec-reviewer", "implementer"]
 TWIN_BASES = ["oracle", "adversarial-reviewer"]
+
+DEFAULT_TWIN_MODEL_PATTERN = r"[a-z0-9][a-z0-9.-]*"
+TWIN_NAME_PATTERN = r"[a-z0-9]+"
 
 READ_ONLY_NOTE = """
 
@@ -65,18 +71,44 @@ def split_frontmatter(text):
     return yaml.safe_load(text[4:end]) or {}, text[end + 5:]
 
 
-def map_model(model, opus_model, sonnet_model, provider, *, twin=None, astra_model=None, fable_model=None):
-    if twin == "astra":
+def validate_twins(twins):
+    if not isinstance(twins, dict):
+        raise GenError(f"twins must be a mapping, got {type(twins).__name__}")
+    for name, cfg in twins.items():
+        if not isinstance(name, str) or not re.fullmatch(TWIN_NAME_PATTERN, name):
+            raise GenError(f"invalid twin name {name!r} (must match {TWIN_NAME_PATTERN})")
+        if not isinstance(cfg, dict):
+            raise GenError(f"twin {name!r} config must be a mapping")
+        model = cfg.get("model")
+        if not isinstance(model, str) or not model:
+            raise GenError(f"twin {name!r} requires non-empty string 'model'")
+        prov = cfg.get("provider")
+        if prov is not None and (not isinstance(prov, str) or not prov):
+            raise GenError(f"twin {name!r} 'provider' must be null or a non-empty string")
+        pat = cfg.get("modelPattern")
+        if pat is not None:
+            if not isinstance(pat, str) or not pat:
+                raise GenError(f"twin {name!r} 'modelPattern' must be a non-empty string")
+            try:
+                re.compile(pat)
+            except re.error as e:
+                raise GenError(f"twin {name!r} invalid modelPattern {pat!r}: {e}") from e
+        strip = cfg.get("tagStripPrefix")
+        if strip is not None and not isinstance(strip, str):
+            raise GenError(f"twin {name!r} 'tagStripPrefix' must be a string")
+
+
+def map_model(model, opus_model, sonnet_model, provider, *, twin_name=None, twin_cfg=None):
+    if twin_cfg is not None:
         if not re.fullmatch(r"anthropic/claude-opus-\d+(?:-\d+)*", model or ""):
-            raise GenError(f"astra twin requires source pin anthropic/claude-opus-*, got {model!r}")
-        target = astra_model
-        if not re.fullmatch(r"gpt-[a-z0-9.-]+", target or ""):
-            raise GenError(f"unexpected astra target model {target!r}")
+            raise GenError(f"{twin_name} twin requires source pin anthropic/claude-opus-*, got {model!r}")
+        target = twin_cfg.get("model")
+        pattern = twin_cfg.get("modelPattern") or DEFAULT_TWIN_MODEL_PATTERN
+        if not re.fullmatch(pattern, target or ""):
+            raise GenError(f"unexpected {twin_name} target model {target!r} (must match {pattern!r})")
+        if target.startswith("gemini-") and provider != "gcp_vertex_ai":
+            raise GenError(f"{target} needs provider gcp_vertex_ai, not {provider}")
         return target
-    elif twin == "fable":
-        if not re.fullmatch(r"anthropic/claude-opus-\d+(?:-\d+)*", model or ""):
-            raise GenError(f"fable twin requires source pin anthropic/claude-opus-*, got {model!r}")
-        target = fable_model
     elif re.fullmatch(r"anthropic/claude-opus-\d+(?:-\d+)*", model or ""):
         target = opus_model
     elif re.fullmatch(r"anthropic/claude-sonnet-\d+(?:-\d+)*", model or ""):
@@ -136,16 +168,11 @@ def _assert_extensions(exts):
 
 
 def build_role(role, text, *, ro_shell_cmd, provider, opus_model, sonnet_model,
-               twin=None, astra_provider="codex_lb", astra_model="gpt-6-astra", fable_model="claude-fable-5-2"):
+               twin=None, twin_cfg=None):
     fm, body = split_frontmatter(text)
     for tok in ("{{", "{%", "{#"):
         if tok in body:
             raise GenError(f"{role}: body contains template syntax {tok!r}")
-
-    if twin is None and (role.endswith("-astra") or role.endswith("-fable")):
-        base, twin = role.rsplit("-", 1)
-    else:
-        base = role
 
     ro = is_read_only(fm)
     exts = ro_extensions(ro_shell_cmd) if ro else rw_extensions()
@@ -153,26 +180,20 @@ def build_role(role, text, *, ro_shell_cmd, provider, opus_model, sonnet_model,
 
     clean_desc = clean_description(fm.get("description", ""))
 
-    if twin == "astra":
-        if base not in TWIN_BASES:
-            raise GenError(f"unsupported twin base {base!r}")
-        title = f"{base}-astra"
-        tag = astra_model
-        caution = f"CAUTION — use this {tag} variant ONLY when the user explicitly asks for it; otherwise default to {base}"
-        desc = f"{clean_desc.rstrip('.')}. {caution}"
-        role_provider = astra_provider
+    if twin is not None:
+        if role not in TWIN_BASES:
+            raise GenError(f"unsupported twin base {role!r}")
+        if twin_cfg is None:
+            raise GenError(f"missing twin config for {twin!r}")
+        validate_twins({twin: twin_cfg})
+        title = f"{role}-{twin}"
+        role_provider = twin_cfg.get("provider") or provider
         role_model = map_model(fm.get("model"), opus_model, sonnet_model, role_provider,
-                               twin="astra", astra_model=astra_model, fable_model=fable_model)
-    elif twin == "fable":
-        if base not in TWIN_BASES:
-            raise GenError(f"unsupported twin base {base!r}")
-        title = f"{base}-fable"
-        tag = fable_model.removeprefix("claude-") if fable_model.startswith("claude-") else fable_model
-        caution = f"CAUTION — use this {tag} variant ONLY when the user explicitly asks for it; otherwise default to {base}"
+                               twin_name=twin, twin_cfg=twin_cfg)
+        strip_prefix = twin_cfg.get("tagStripPrefix") or ""
+        tag = role_model.removeprefix(strip_prefix) if strip_prefix else role_model
+        caution = f"CAUTION — use this {tag} variant ONLY when the user explicitly asks for it; otherwise default to {role}"
         desc = f"{clean_desc.rstrip('.')}. {caution}"
-        role_provider = provider
-        role_model = map_model(fm.get("model"), opus_model, sonnet_model, role_provider,
-                               twin="fable", astra_model=astra_model, fable_model=fable_model)
     else:
         title = role
         desc = clean_desc
@@ -209,7 +230,11 @@ def _dump(obj, path):
         yaml.safe_dump(obj, fh, sort_keys=False, allow_unicode=True, width=1000)
 
 
-def generate(agents_dir, out_dir, roles, twin_bases=TWIN_BASES, **kw):
+def generate(agents_dir, out_dir, roles, twin_bases=TWIN_BASES, twins=None,
+             available_providers=None, **kw):
+    twins = twins or {}
+    validate_twins(twins)
+    avail = set(available_providers) if available_providers is not None else None
     os.makedirs(os.path.join(out_dir, "roles"), exist_ok=True)
     for role in roles:
         with open(os.path.join(agents_dir, f"{role}.md")) as fh:
@@ -217,9 +242,12 @@ def generate(agents_dir, out_dir, roles, twin_bases=TWIN_BASES, **kw):
         recipe = build_role(role, text, **kw)
         _dump(recipe, os.path.join(out_dir, "roles", f"{role}.yaml"))
         if role in twin_bases:
-            for twin in ("astra", "fable"):
-                twin_recipe = build_role(role, text, twin=twin, **kw)
-                _dump(twin_recipe, os.path.join(out_dir, "roles", f"{role}-{twin}.yaml"))
+            for twin_name, twin_cfg in twins.items():
+                resolved_provider = twin_cfg.get("provider") or kw["provider"]
+                if avail is not None and resolved_provider not in avail:
+                    continue
+                twin_recipe = build_role(role, text, twin=twin_name, twin_cfg=twin_cfg, **kw)
+                _dump(twin_recipe, os.path.join(out_dir, "roles", f"{role}-{twin_name}.yaml"))
     _dump(build_unscoped(kw["ro_shell_cmd"]), os.path.join(out_dir, "unscoped.yaml"))
 
 
@@ -233,15 +261,24 @@ def main():
     p.add_argument("--provider", default="gcp_vertex_ai", choices=["gcp_vertex_ai", "anthropic"])
     p.add_argument("--opus-model", required=True)
     p.add_argument("--sonnet-model", required=True)
-    p.add_argument("--astra-provider", default="codex_lb")
-    p.add_argument("--astra-model", default="gpt-6-astra")
-    p.add_argument("--fable-model", default="claude-fable-5-2")
+    p.add_argument("--twins-json", required=True,
+                   help="Path to JSON file encoding users/dev/agent-twin-models.nix")
+    p.add_argument("--available-providers", default=None,
+                   help="Comma-separated providers configured on this host; twins whose resolved "
+                        "provider is absent are skipped.")
     a = p.parse_args()
     try:
-        generate(a.agents_dir, a.out, ROLES, ro_shell_cmd=a.ro_shell_cmd, provider=a.provider,
-                 opus_model=a.opus_model, sonnet_model=a.sonnet_model,
-                 astra_provider=a.astra_provider, astra_model=a.astra_model, fable_model=a.fable_model)
-    except GenError as e:
+        with open(a.twins_json) as fh:
+            twins = json.load(fh)
+        avail = (
+            [x.strip() for x in a.available_providers.split(",") if x.strip()]
+            if a.available_providers is not None
+            else None
+        )
+        generate(a.agents_dir, a.out, ROLES, twins=twins, available_providers=avail,
+                 ro_shell_cmd=a.ro_shell_cmd, provider=a.provider,
+                 opus_model=a.opus_model, sonnet_model=a.sonnet_model)
+    except (GenError, OSError, json.JSONDecodeError) as e:
         sys.exit(f"gen_goose_roles: {e}")
 
 
