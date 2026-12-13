@@ -39,6 +39,11 @@
     url = "git@github.com:johnnymo87/reading-archive.git";
     platforms = [ "devbox" ];
   };
+  gift-scout = {
+    url = "git@github.com:johnnymo87/gift-scout.git";
+    # slot timer: users/dev/gift-scout.nix
+    platforms = [ "devbox" ];
+  };
   call-copilot = {
     url = "git@github.com:johnnymo87/call-copilot.git";
     platforms = [ "devbox" ];
