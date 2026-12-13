@@ -13,11 +13,10 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.62.0, on top of tag v1.62.0; all platforms):
+# THE PATCHES (fork branch patched/v1.63.0, on top of tag v1.63.0; all platforms):
 #
-# CARRIED / ADAPTED FOR v1.62.0 (from v1.61.1 stack, no patches dropped; adapted
-# for upstream #13947 Google MAX_TOKENS output-token-limit handling, #13958 CLI
-# resume disabled extensions, and #12105 GCP ADC refresh test):
+# CARRIED / ADAPTED FOR v1.63.0 (from v1.62.0 stack; patch 20 / R20 dropped as
+# absorbed by upstream #14144; all other patches carried cleanly):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
@@ -71,10 +70,6 @@
 #      models only; GCP_VERTEX_SESSION_HEADER takes a comma-separated list;
 #      GCP_VERTEX_PARENT_SESSION_HEADER sends a delegated subagent's parent
 #      session id (commit 908a0a75b).
-#  20. The system prompt stays fixed after session start. Subdirectory AGENTS.md
-#      hints are delivered once in tool responses rather than rewriting the
-#      system prompt, preserving cache; if compaction drops earlier tool results,
-#      a hint returns with the first call into its directory (R20, commit ab13c5fff).
 #  21. session/prompt accepts _meta.goose.messageId and stores the user message
 #      under it; _goose/unstable/session/conversation/truncate_from_message
 #      removes that message and later history (into the trash since patch 27),
@@ -111,8 +106,11 @@
 #      as _meta.goose.conversationTrash = 1. Used by honk /undo and /redo. Trash tables
 #      are created IF NOT EXISTS outside the schema ladder (stays v18); never turn
 #      them into a numbered migration (R27, commit 114fd0750, workstation-6w7i.35).
+#  28. goose serve glibc arena cap + periodic malloc_trim on Linux: caps
+#      MALLOC_ARENA_MAX (when unset) and periodically trims freed heap pages on
+#      Linux to bound goose-serve RSS (johnnymo87/goose#57, patched-1.62.0.2+).
 #
-# DROPPED FROM 1.54 STACK:
+# DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
 #   4. developer/shell process-group kill: dropped in favor of upstream #12958
 #      (developer/shell_process.rs ProcessTree puts shell in own process group
@@ -122,6 +120,9 @@
 #  17. plugin .mcp.json streamable-HTTP entries: dropped, no live consumer found.
 #  18. Provider stream polled during tool execution: dropped as obsolete on
 #      the state machine (inference drains provider stream before tools run).
+#  20. Subdirectory hints in tool responses (R20): absorbed by upstream #14144
+#      (commit f50f81c3b, "fix(hints): deliver subdirectory hints in tool results
+#      to preserve the prompt cache", in v1.63.0+).
 #  24. thinking.display="summarized" backport: absorbed by upstream #13029 (commit
 #      e970eea8a, in v1.57.0+).
 #
@@ -215,23 +216,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.62.0-patched.3";
-  tag = "patched-1.62.0.3";
+  version = "1.63.0-patched.0";
+  tag = "patched-1.63.0.0";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-lLR+6yq/eFbhBO6KnokozoZUlMhcqU1QJmCM23syzo4=";
+      hash = "sha256-vSg1jGZgG76nHnoo0LK6G6i8mph4ZN6Rk4hsjS/G53E=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-q0gqDMRfpdi4xbmm5xCmqYuBfjzcpwc4iVAGhaehi5Y=";
+      hash = "sha256-rwKVcucSYn6aGrcOm7kgua7KkDNn3zYn8D7OPqezPHI=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-1j1RPbDVl4mKNkp/A7Gz91gbkbEjnZBsHNRRuLPE3z4=";
+      hash = "sha256-ZysoGkwm8zLxy3UbGGi8gbs21HgmSzVcexUTKlr9x8g=";
     };
   };
 
