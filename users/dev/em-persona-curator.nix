@@ -8,9 +8,12 @@
 # VOICE line. A text change is benched as arm E against arm M first. At most ONE pull
 # request opens (label `persona-curator`, branch `persona-curator/<profile>-<stamp>`).
 #
-# NO AUTO-MERGE. Jonathan, 2026-12-11: "yes, this too. but no auto-merge, i'll look at
-# the PR every morning." Every PR is ready (not a draft) and nothing here merges it. While
-# one is open the next run still benches (the reports are the point) and opens nothing.
+# AUTO-MERGE BEHIND THE FACT CHECK AND THE BAR. Jonathan, 2026-12-14: "I think we should
+# auto-merge these too" (on 12-11 it was "no auto-merge, i'll look at the PR every
+# morning"). The CLI (eternal-machinery bead uyb6b) opens a PR ready on auto-merge, pinned
+# to the checked commit, when the fact check passed and a text change met its bar. Any
+# hold opens it as a draft that only Jonathan releases. While one is open the next run
+# still benches (the reports are the point) and opens nothing.
 #
 # SPEND. About $4 to $5 on a night with nothing to change (31 conversations and the
 # judge), plus the curator session, plus about $5 on a night it proposes a text change
@@ -309,7 +312,7 @@ lib.mkIf isDevbox {
 
   systemd.user.services.em-persona-curator = {
     Unit = {
-      Description = "Run the eternal-machinery persona bench and its curator (one persona-curator PR, no auto-merge)";
+      Description = "Run the eternal-machinery persona bench and its curator (one persona-curator PR, auto-merge behind its fact check and bar)";
     };
     Service = {
       Type = "oneshot";
