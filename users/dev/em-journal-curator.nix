@@ -41,9 +41,11 @@
 # em-journal-curator-due.timer runs this script every 10 minutes with
 # EM_JOURNAL_CURATOR_MODE=due. It asks `bin/journal-curator due` which characters
 # have new pages naming people (a quiet moment that met someone) before anything
-# else, does nothing when nobody is due or between 02:00Z and 03:40Z, and
+# else, does nothing when nobody is due, between 01:45Z and 03:40Z, or within
+# 90 minutes of the last due run, and
 # otherwise runs `run --due` for those characters under the same lock, hold and
-# guards as the night, with its own status file (status-due.json).
+# guards as the night (never fast-forwarding the root), with its own status file
+# (status-due.json) and its own hold (hold-due, which stops due mode only).
 #
 # RUNNING BY HAND: `systemctl --user start em-journal-curator`.
 #
@@ -85,7 +87,7 @@ lib.mkIf isDevbox {
       # xkmc4.1, Jonathan 2026-12-14 "(a) agreed").
       MODE="''${EM_JOURNAL_CURATOR_MODE:-night}"
       if [ "$MODE" = due ]; then
-        RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-45m}"
+        RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-60m}"
       else
         RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-180m}"
       fi
@@ -95,7 +97,16 @@ lib.mkIf isDevbox {
       else
         STATUS_FILE="$STATE_DIR/status.json"
       fi
-      HOLD_FILE="$STATE_DIR/hold"
+      # The night's hold stops both modes. A due run's failure writes its own
+      # hold, which stops due mode only, so the night still runs.
+      NIGHT_HOLD="$STATE_DIR/hold"
+      if [ "$MODE" = due ]; then
+        HOLD_FILE="$STATE_DIR/hold-due"
+      else
+        HOLD_FILE="$NIGHT_HOLD"
+      fi
+      # When the last due run started (epoch seconds): due runs are 90 minutes apart.
+      LAST_DUE_RUN="$STATE_DIR/last-due-run"
       LOCK_FILE="$STATE_DIR/lock"
       RUN_ROOT="''${XDG_DATA_HOME:-$HOME/.local/share}/eternal-machinery/curator"
       DB_ADDR="''${EM_JOURNAL_CURATOR_DB_ADDR:-127.0.0.1:5434}"
@@ -150,6 +161,11 @@ lib.mkIf isDevbox {
 
       # Circuit breaker: a previous bad run left a hold; do nothing until a
       # human has looked at its folder and removed the file.
+      if [ "$MODE" = due ] && [ -e "$NIGHT_HOLD" ]; then
+        log "HELD: the night's hold $NIGHT_HOLD stops due mode too."
+        write_status 0 "held" "the night's hold; remove $NIGHT_HOLD to resume"
+        exit 0
+      fi
       if [ -e "$HOLD_FILE" ]; then
         held_outcome="$(sed -n 's/^outcome=//p' "$HOLD_FILE" | head -n 1)"
         held_folder="$(sed -n 's/^run_folder=//p' "$HOLD_FILE" | head -n 1)"
@@ -177,18 +193,26 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
-      # Due mode: nothing before the night's own window is touched. Between
-      # 02:00Z and 03:40Z it does nothing, so it never holds the lock or leaves its
-      # pull request open when the night starts (the CLI refuses there too). Then
-      # it asks the CLI which characters are due (read only: the DB and her people
-      # book, no model, no run folder) BEFORE any fetch, fast-forward or probe, so
-      # a tick with nothing due changes nothing. A root without `due` (older than
-      # the night's fast-forward) is a skip.
+      # Due mode: between 01:45Z and 03:40Z it does nothing, so it never holds the
+      # lock when the night starts (the CLI refuses there too). Due runs start at
+      # most once in 90 minutes (spend). Then it asks the CLI which characters are
+      # due (read only: the DB and her people book, no model, no run folder)
+      # BEFORE any fetch or probe, so a tick with nothing due changes nothing. A
+      # root without `due` (older than the night's fast-forward) is a skip. Due
+      # mode never fast-forwards the root (a live window may be running from it):
+      # a stale root skips until the night's fast-forward.
       if [ "$MODE" = due ]; then
         hhmm="$(date -u '+%H%M')"
-        if [ "$hhmm" -ge 0200 ] && [ "$hhmm" -lt 0340 ]; then
-          log "SKIP: the nightly window (02:00Z to 03:40Z)."
+        if [ "$hhmm" -ge 0145 ] && [ "$hhmm" -lt 0340 ]; then
+          log "SKIP: the nightly window (01:45Z to 03:40Z)."
           write_status 0 "window" "the nightly window"
+          exit 0
+        fi
+        now_s="$(date +%s)"
+        last_s="$(cat "$LAST_DUE_RUN" 2>/dev/null || echo 0)"
+        case "$last_s" in ""|*[!0-9]*) last_s=0 ;; esac
+        if [ $((now_s - last_s)) -lt 5400 ]; then
+          write_status 0 "cooldown" "the last due run started under 90 minutes ago"
           exit 0
         fi
         due_out="$(timeout 120 "$CLI" due --profile "$PROFILE" 2>&1 9>&-)" || {
@@ -218,7 +242,9 @@ lib.mkIf isDevbox {
       # the merge would touch, and then the stale check below decides. Nothing
       # is reset, stashed or cleaned. A running BEAM or AgentOS keeps the code
       # it loaded, so no restart follows.
-      if [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
+      if [ "$MODE" = due ]; then
+        :  # never in due mode: see above
+      elif [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
         before="$(git -C "$ROOT" rev-parse --short HEAD)"
         if git -C "$ROOT" -c core.hooksPath=/dev/null merge --ff-only --quiet origin/main >/dev/null 2>&1 9>&-; then
           after="$(git -C "$ROOT" rev-parse --short HEAD)"
@@ -272,7 +298,10 @@ lib.mkIf isDevbox {
       before="$(list_runs)"
 
       RUN_ARGS=(run --profile "$PROFILE")
-      [ "$MODE" = due ] && RUN_ARGS+=(--due)
+      if [ "$MODE" = due ]; then
+        RUN_ARGS+=(--due)
+        date +%s > "$LAST_DUE_RUN"
+      fi
       log "running: bin/journal-curator ''${RUN_ARGS[*]} (timeout $RUN_TIMEOUT)"
       # SIGINT first so the CLI's cleanup (throwaway worktree + branch) runs;
       # SIGKILL only if it does not exit within 60s.
@@ -368,7 +397,8 @@ lib.mkIf isDevbox {
   # Every 10 minutes: the curator for the characters whose new pages name people
   # (a quiet moment that met someone), so the people pages follow within the
   # hour, not the next night. Shares the night's lock, hold and guards; does
-  # nothing between 02:00Z and 03:40Z and nothing at all when nobody is due.
+  # nothing between 01:45Z and 03:40Z, nothing within 90 minutes of the last
+  # due run, and nothing at all when nobody is due.
   systemd.user.services.em-journal-curator-due = {
     Unit = {
       Description = "Run the eternal-machinery journal curator for the characters who are due";
@@ -378,7 +408,7 @@ lib.mkIf isDevbox {
       ExecStart = "%h/.local/bin/em-journal-curator";
       StandardOutput = "journal";
       StandardError = "journal";
-      TimeoutStartSec = "55min";
+      TimeoutStartSec = "70min";
       MemoryMax = "4G";
       MemorySwapMax = "0";
       Nice = 10;
@@ -411,7 +441,9 @@ lib.mkIf isDevbox {
       Description = "eternal-machinery journal curator timer";
     };
     Timer = {
-      OnCalendar = "*-*-* 03:00:00 UTC";
+      # 05:00Z again: a night refused at 03:00Z because a curator pull request
+      # was still open (exit 3) is caught up. With nothing new it spends nothing.
+      OnCalendar = [ "*-*-* 03:00:00 UTC" "*-*-* 05:00:00 UTC" ];
       Persistent = true;
       RandomizedDelaySec = "10min";
     };
