@@ -39,7 +39,8 @@
 #
 # DUE MODE (eternal-machinery bead xkmc4.1, Jonathan 2026-12-14 "(a) agreed"):
 # em-journal-curator-due.timer runs this script every 10 minutes with
-# EM_JOURNAL_CURATOR_MODE=due. It asks `bin/journal-curator due` which characters
+# EM_JOURNAL_CURATOR_MODE=due, and em-journal-curator-due.path starts it at once
+# when AgentOS pokes after a quiet moment keeps a page (bead i4rti). It asks `bin/journal-curator due` which characters
 # have new pages naming people (a quiet moment that met someone) before anything
 # else, does nothing when nobody is due, between 01:45Z and 03:40Z, or within
 # 90 minutes of the last due run, and
@@ -394,11 +395,23 @@ lib.mkIf isDevbox {
     };
   };
 
-  # Every 10 minutes: the curator for the characters whose new pages name people
-  # (a quiet moment that met someone), so the people pages follow within the
-  # hour, not the next night. Shares the night's lock, hold and guards; does
-  # nothing between 01:45Z and 03:40Z, nothing within 90 minutes of the last
-  # due run, and nothing at all when nobody is due.
+  # The characters whose new pages name people (a quiet moment that met someone),
+  # so the people pages follow within the hour, not the next night. Shares the
+  # night's lock, hold and guards; does nothing between 01:45Z and 03:40Z,
+  # nothing within 90 minutes of the last due run, and nothing at all when
+  # nobody is due.
+  #
+  # WHEN IT STARTS. Jonathan, 2026-12-14: "Why wait for 10m after the quiet
+  # moment to run the curator? Why not run it immediately?" AgentOS
+  # (eternal-machinery bead i4rti; AGENTOS_JOURNAL_POKE, set by bin/agentos-server's
+  # live boot) writes the poke file ~/.local/state/em-journal-curator/poke after
+  # a quiet moment keeps a page. The path unit below watches that file and
+  # starts em-journal-curator-due.service at once. The 10-minute timer stays as
+  # the backstop (a lost poke, a boot with the poke already written, a run the
+  # gates deferred). A poke during a due run is not seen (the path unit
+  # does not watch while its service runs), and the timer picks it up. The wrapper's gates (hold, 01:45Z-03:40Z, 90-minute spacing, the
+  # lock, `bin/journal-curator due`) still decide whether anything runs, so a
+  # poke is only a prompt to look, never a licence to spend.
   systemd.user.services.em-journal-curator-due = {
     Unit = {
       Description = "Run the eternal-machinery journal curator for the characters who are due";
@@ -417,6 +430,23 @@ lib.mkIf isDevbox {
         "PATH=${pkgs.git}/bin:/run/current-system/sw/bin"
         "EM_JOURNAL_CURATOR_MODE=due"
       ];
+    };
+  };
+
+  # PathChanged fires when the poke file is written and closed, created, moved
+  # in or deleted. systemd watches the nearest existing parent while the file
+  # is missing, so no tmpfiles rule or activation step is needed for the
+  # directory (the wrapper makes it anyway).
+  systemd.user.paths.em-journal-curator-due = {
+    Unit = {
+      Description = "Start the eternal-machinery journal curator when AgentOS pokes it";
+    };
+    Path = {
+      PathChanged = "%h/.local/state/em-journal-curator/poke";
+      Unit = "em-journal-curator-due.service";
+    };
+    Install = {
+      WantedBy = [ "paths.target" ];
     };
   };
 
