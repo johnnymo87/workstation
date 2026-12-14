@@ -50,6 +50,11 @@
 #
 # RUNNING BY HAND: `systemctl --user start em-journal-curator`.
 #
+# HELD DRAFT ALERT. An open PR that is a draft (a fact-check hold) waits for Jonathan, so
+# every night exits 3 until he releases it. On exit 3 this script runs
+# em-curator-held-alert (em-curator-held-alert.nix), which sends one swarm message to
+# stall-watch's coordinator naming the held draft(s). Never fatal. Night mode only: the 10-minute due runs do not alert.
+#
 # Needs a devbox rebuild (home-manager switch) to take effect.
 { config, pkgs, lib, isDevbox, ... }:
 
@@ -340,6 +345,11 @@ lib.mkIf isDevbox {
         3)
           log "OK: a curator PR for $PROFILE is still open; refused by design (exit 3), nothing to do."
           write_status "$code" "pr-open" "curator PR still open" "$new_run"
+          # A held (draft) PR waits for Jonathan: tell him, at night only (due mode runs every
+          # 10 minutes and would repeat it). Never fatal.
+          if [ "$MODE" = night ]; then
+            "$HOME/.local/bin/em-curator-held-alert" journal-curator curator-journal "$new_run" || true
+          fi
           exit 0
           ;;
         1)

@@ -85,6 +85,11 @@
 # They are harmless; `git -C ~/projects/eternal-machinery worktree prune` and
 # `git branch -D <branch>` clean them.
 #
+# HELD DRAFT ALERT. An open PR that is a draft (a fact-check hold) waits for Jonathan, so
+# every night exits 3 until he releases it. On exit 3 this script runs
+# em-curator-held-alert (em-curator-held-alert.nix), which sends one swarm message to
+# stall-watch's coordinator naming the held draft(s). Never fatal.
+#
 # Needs a devbox rebuild (home-manager switch) to take effect.
 { config, pkgs, lib, isDevbox, ... }:
 
@@ -308,6 +313,8 @@ lib.mkIf isDevbox {
         3)
           log "OK: a curator PR for $PROFILE is still open; refused by design (exit 3), nothing to do."
           write_status "$code" "pr-open" "curator PR still open" "$new_run"
+          # A held (draft) PR waits for Jonathan: tell him, once a night. Never fatal.
+          "$HOME/.local/bin/em-curator-held-alert" skill-curator character-skills "$new_run" || true
           exit 0
           ;;
         1)
