@@ -86,7 +86,7 @@
 # `git branch -D <branch>` clean them.
 #
 # HELD DRAFT ALERT. An open PR that is a draft (a fact-check hold) waits for Jonathan, so
-# every night exits 3 until he releases it. On exit 3 this script runs
+# every night exits 3 until he releases it. On exit 3, and on exit 4 (a draft opened tonight), this script runs
 # em-curator-held-alert (em-curator-held-alert.nix), which sends one swarm message to
 # stall-watch's coordinator naming the held draft(s). Never fatal.
 #
@@ -331,6 +331,7 @@ lib.mkIf isDevbox {
           if [ -n "$new_run" ] && [ -f "$new_run/fact-check.json" ]; then
             log "HELD BY THE FACT CHECK: a draft PR is open for Jonathan; see $new_run/fact-check.json."
             write_status "$code" "fact-check-held" "draft PR held by the fact check" "$new_run"
+            "$HOME/.local/bin/em-curator-held-alert" skill-curator character-skills "$new_run" opened || true
             exit 0
           fi
           log "FAIL: no usable patch from the model (exit 4)."
