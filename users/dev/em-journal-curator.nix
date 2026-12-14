@@ -39,7 +39,8 @@
 #
 # DUE MODE (eternal-machinery bead xkmc4.1, Jonathan 2026-12-14 "(a) agreed"):
 # em-journal-curator-due.timer runs this script every 10 minutes with
-# EM_JOURNAL_CURATOR_MODE=due. It asks `bin/journal-curator due` which characters
+# EM_JOURNAL_CURATOR_MODE=due, and em-journal-curator-due.path starts it at once
+# when AgentOS pokes after a quiet moment keeps a page (bead i4rti). It asks `bin/journal-curator due` which characters
 # have new pages naming people (a quiet moment that met someone) before anything
 # else, does nothing when nobody is due, between 01:45Z and 03:40Z, or within
 # 90 minutes of the last due run, and
@@ -407,8 +408,8 @@ lib.mkIf isDevbox {
   # a quiet moment keeps a page. The path unit below watches that file and
   # starts em-journal-curator-due.service at once. The 10-minute timer stays as
   # the backstop (a lost poke, a boot with the poke already written, a run the
-  # gates deferred). A start while the service is already running is ignored by
-  # systemd. The wrapper's gates (hold, 01:45Z-03:40Z, 90-minute spacing, the
+  # gates deferred). A poke during a due run is not seen (the path unit
+  # does not watch while its service runs), and the timer picks it up. The wrapper's gates (hold, 01:45Z-03:40Z, 90-minute spacing, the
   # lock, `bin/journal-curator due`) still decide whether anything runs, so a
   # poke is only a prompt to look, never a licence to spend.
   systemd.user.services.em-journal-curator-due = {
