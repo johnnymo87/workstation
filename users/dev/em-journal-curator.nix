@@ -37,6 +37,14 @@
 # ~/.local/share/eternal-machinery/curator/journal-*), $STATE_DIR/hold is
 # written and later runs log HELD until someone removes it.
 #
+# DUE MODE (eternal-machinery bead xkmc4.1, Jonathan 2026-12-14 "(a) agreed"):
+# em-journal-curator-due.timer runs this script every 10 minutes with
+# EM_JOURNAL_CURATOR_MODE=due. It asks `bin/journal-curator due` which characters
+# have new pages naming people (a quiet moment that met someone) before anything
+# else, does nothing when nobody is due or between 02:00Z and 03:40Z, and
+# otherwise runs `run --due` for those characters under the same lock, hold and
+# guards as the night, with its own status file (status-due.json).
+#
 # RUNNING BY HAND: `systemctl --user start em-journal-curator`.
 #
 # Needs a devbox rebuild (home-manager switch) to take effect.
@@ -72,9 +80,21 @@ lib.mkIf isDevbox {
       PROFILE="''${EM_JOURNAL_CURATOR_PROFILE:-warrior_f}"
       # The run bounds itself (bin/journal-curator run --budget, 150m by default):
       # a character it does not reach is left for the next night.
-      RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-180m}"
+      # MODE: "night" (the 03:00Z timer) or "due" (every 10 minutes: only the
+      # characters whose new journal rows name people, eternal-machinery bead
+      # xkmc4.1, Jonathan 2026-12-14 "(a) agreed").
+      MODE="''${EM_JOURNAL_CURATOR_MODE:-night}"
+      if [ "$MODE" = due ]; then
+        RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-45m}"
+      else
+        RUN_TIMEOUT="''${EM_JOURNAL_CURATOR_TIMEOUT:-180m}"
+      fi
       STATE_DIR="$HOME/.local/state/em-journal-curator"
-      STATUS_FILE="$STATE_DIR/status.json"
+      if [ "$MODE" = due ]; then
+        STATUS_FILE="$STATE_DIR/status-due.json"
+      else
+        STATUS_FILE="$STATE_DIR/status.json"
+      fi
       HOLD_FILE="$STATE_DIR/hold"
       LOCK_FILE="$STATE_DIR/lock"
       RUN_ROOT="''${XDG_DATA_HOME:-$HOME/.local/share}/eternal-machinery/curator"
@@ -86,7 +106,7 @@ lib.mkIf isDevbox {
       # The curator's own code and rules; the root must match origin/main here.
       WATCHED=(agentos agent_spec bin/journal-curator bin/goose-sandbox scripts/skill_auditor/relay.py scripts/tec/history_shell.py)
 
-      log() { echo "[em-journal-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
+      log() { echo "[em-journal-curator $MODE] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
       mkdir -p "$STATE_DIR"
 
@@ -157,6 +177,33 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
+      # Due mode: nothing before the night's own window is touched. Between
+      # 02:00Z and 03:40Z it does nothing, so it never holds the lock or leaves its
+      # pull request open when the night starts (the CLI refuses there too). Then
+      # it asks the CLI which characters are due (read only: the DB and her people
+      # book, no model, no run folder) BEFORE any fetch, fast-forward or probe, so
+      # a tick with nothing due changes nothing. A root without `due` (older than
+      # the night's fast-forward) is a skip.
+      if [ "$MODE" = due ]; then
+        hhmm="$(date -u '+%H%M')"
+        if [ "$hhmm" -ge 0200 ] && [ "$hhmm" -lt 0340 ]; then
+          log "SKIP: the nightly window (02:00Z to 03:40Z)."
+          write_status 0 "window" "the nightly window"
+          exit 0
+        fi
+        due_out="$(timeout 120 "$CLI" due --profile "$PROFILE" 2>&1 9>&-)" || {
+          log "SKIP: bin/journal-curator due failed: $(printf '%s' "$due_out" | tail -n 3 | tr '\n' ' ')"
+          write_status 0 "due-failed" "bin/journal-curator due failed"
+          exit 0
+        }
+        due_keys="$(printf '%s\n' "$due_out" | grep -E '^[a-z0-9][a-z0-9-]*$' || true)"
+        if [ -z "$due_keys" ]; then
+          write_status 0 "nothing-due" "no character is due"
+          exit 0
+        fi
+        log "due: $(printf '%s' "$due_keys" | tr '\n' ' ')"
+      fi
+
       # Is the curator code on disk main's? Fetch (SSH), then compare only the
       # paths the curator runs from. A failed fetch skips: we cannot tell.
       if ! timeout 120 git -C "$ROOT" fetch --quiet origin main 9>&-; then
@@ -224,10 +271,12 @@ lib.mkIf isDevbox {
       list_runs() { { ls -1A "$RUN_ROOT" 2>/dev/null || true; } | { grep '^journal-' || true; } | LC_ALL=C sort; }
       before="$(list_runs)"
 
-      log "running: bin/journal-curator run --profile $PROFILE (timeout $RUN_TIMEOUT)"
+      RUN_ARGS=(run --profile "$PROFILE")
+      [ "$MODE" = due ] && RUN_ARGS+=(--due)
+      log "running: bin/journal-curator ''${RUN_ARGS[*]} (timeout $RUN_TIMEOUT)"
       # SIGINT first so the CLI's cleanup (throwaway worktree + branch) runs;
       # SIGKILL only if it does not exit within 60s.
-      timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" run --profile "$PROFILE" 9>&-
+      timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" "''${RUN_ARGS[@]}" 9>&-
       code=$?
 
       # A run folder that appeared during the run, if any (the newest by name).
@@ -313,6 +362,44 @@ lib.mkIf isDevbox {
         "HOME=%h"
         "PATH=${pkgs.git}/bin:/run/current-system/sw/bin"
       ];
+    };
+  };
+
+  # Every 10 minutes: the curator for the characters whose new pages name people
+  # (a quiet moment that met someone), so the people pages follow within the
+  # hour, not the next night. Shares the night's lock, hold and guards; does
+  # nothing between 02:00Z and 03:40Z and nothing at all when nobody is due.
+  systemd.user.services.em-journal-curator-due = {
+    Unit = {
+      Description = "Run the eternal-machinery journal curator for the characters who are due";
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "%h/.local/bin/em-journal-curator";
+      StandardOutput = "journal";
+      StandardError = "journal";
+      TimeoutStartSec = "55min";
+      MemoryMax = "4G";
+      MemorySwapMax = "0";
+      Nice = 10;
+      Environment = [
+        "HOME=%h"
+        "PATH=${pkgs.git}/bin:/run/current-system/sw/bin"
+        "EM_JOURNAL_CURATOR_MODE=due"
+      ];
+    };
+  };
+
+  systemd.user.timers.em-journal-curator-due = {
+    Unit = {
+      Description = "eternal-machinery journal curator, the characters who are due";
+    };
+    Timer = {
+      OnCalendar = "*:0/10";
+      Persistent = false;
+    };
+    Install = {
+      WantedBy = [ "timers.target" ];
     };
   };
 
