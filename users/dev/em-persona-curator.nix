@@ -29,6 +29,11 @@
 # approved spend (agentos/persona_curator_cli.py says why). `bin/persona-curator
 # --honour-global-stop` would read it too; this unit does not pass it.
 #
+# HELD DRAFT ALERT. An open PR that is a draft (a fact-check hold) waits for Jonathan, so
+# every night exits 3 until he releases it. On exit 3, and after a run that exits 0 (it may have opened one), this script runs
+# em-curator-held-alert (em-curator-held-alert.nix), which sends one swarm message to
+# stall-watch's coordinator naming the held draft(s). Never fatal.
+#
 # NEEDS (all local to devbox):
 #   - AgentOS DB   read only, once, for the bases (kept under the run root after)
 #   - OAuth proxy  127.0.0.1:4318, for the fact check
@@ -265,11 +270,15 @@ lib.mkIf isDevbox {
         0)
           log "OK: the bench ran, and a PR is open or the curator proposed nothing."
           write_status "$code" "ok" "done" "$new_run"
+          # The run may have opened a held draft (a fact-check or bar hold): tell him today.
+          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" opened || true
           exit 0
           ;;
         3)
           log "OK: a persona-curator PR is still open for $PROFILE; tonight's bench ran, no session (exit 3)."
           write_status "$code" "pr-open" "persona-curator PR still open; bench ran" "$new_run"
+          # A held (draft) PR waits for Jonathan: tell him, once a night. Never fatal.
+          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" || true
           exit 0
           ;;
         5)
