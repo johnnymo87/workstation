@@ -126,15 +126,23 @@ du -sh ~/.local/share/devenv 2>/dev/null       # devenv state
 | Job | Runs as | Schedule | What it does |
 |---|---|---|---|
 | `org.nixos.nix-gc` (nix-darwin `nix.gc`) | root launchd daemon | Sunday 03:15 | `nix-collect-garbage --delete-older-than 30d`: root's profiles (`/nix/var/nix/profiles`, i.e. **system** generations) older than 30 days, then a store GC |
-| `org.nixos.nix-optimise` (nix-darwin `nix.optimise`) | root launchd daemon | Sunday 04:15 | `nix-store --optimise` (hard-link identical files) |
 | `home-manager-auto-expire` (`home.darwin.nix`) | you, launchd agent | daily | expires home-manager generations older than 7 days, then `nix-collect-garbage --delete-older-than 7d` |
 
-The two root daemons are installed by `darwin-switch` and fired by launchd; no
-human sudo is involved when they run, so they keep working without local admin.
-A Mac asleep at the scheduled time runs them at next wake. Check them without root:
+Do **not** enable `nix.optimise` or run `nix-store --optimise` on macOS: hard-linking store files into `/nix/store/.links/` (500k+ entries) causes `Security.framework` (`SecCode::identify` / `_CFBundleCreate`) to scan `.links` on exec/TCC checks, stalling Jamf Protect's EndpointSecurity client (`SIGKILL`) and `tccd`. If `.links` is ever populated (e.g. from an older generation), first run `darwin-switch` to remove `org.nixos.nix-optimise`, then clear `.links` as root while leaving an empty directory for Nix GC:
 
 ```bash
-ls /Library/LaunchDaemons/ | grep -E 'nix-(gc|optimise)'
+sudo mv /nix/store/.links /nix/store/.links.old \
+  && sudo mkdir -m 755 /nix/store/.links \
+  && sudo chown root:nixbld /nix/store/.links \
+  && sudo rm -rf /nix/store/.links.old
+```
+
+The root daemon is installed by `darwin-switch` and fired by launchd; no
+human sudo is involved when it runs, so it keeps working without local admin.
+A Mac asleep at the scheduled time runs it at next wake. Check it without root:
+
+```bash
+ls /Library/LaunchDaemons/ | grep nix-gc
 ls /nix/var/nix/profiles/ | grep -c '^system-'   # system generation count
 ```
 

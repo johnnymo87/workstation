@@ -30,10 +30,10 @@ in
 
   # Automatic garbage collection of SYSTEM generations.
   #
-  # Both run as root launchd daemons (org.nixos.nix-gc / org.nixos.nix-optimise)
-  # that nix-darwin installs and launchd fires on a calendar. No user sudo is
-  # involved at run time, so they keep working after local admin is removed;
-  # only changing the schedule is a system deploy.
+  # Runs as a root launchd daemon (org.nixos.nix-gc) that nix-darwin installs
+  # and launchd fires on a calendar. No user sudo is involved at run time, so
+  # it keeps working after local admin is removed; only changing the schedule
+  # is a system deploy.
   #
   # Why root is needed at all: the user can already GC the store unprivileged
   # (home-manager's autoExpire in home.darwin.nix runs nix-collect-garbage
@@ -45,19 +45,24 @@ in
   # the standalone-home-manager migration rollback in
   # docs/plans/2026-10-30-mac-standalone-home-manager.md) stays available for a
   # month; short enough that a weekly run keeps the store bounded.
-  # Sunday 03:15 / 04:15 local. A Mac asleep at that time runs it at next wake
+  # Sunday 03:15 local. A Mac asleep at that time runs it at next wake
   # (launchd coalesces missed StartCalendarInterval slots).
   nix.gc = {
     automatic = true;
     interval = [ { Weekday = 0; Hour = 3; Minute = 15; } ];
     options = "--delete-older-than 30d";
   };
-  # Hard-links identical store files. The periodic job, NOT
-  # nix.settings.auto-optimise-store, which is known to misbehave on darwin.
-  nix.optimise = {
-    automatic = true;
-    interval = [ { Weekday = 0; Hour = 4; Minute = 15; } ];
-  };
+  # Deliberately OFF on macOS (both this periodic job and
+  # nix.settings.auto-optimise-store). `nix-store --optimise` hard-links every
+  # store file into one flat directory `/nix/store/.links/` (500k+ entries). On
+  # APFS, vnode path resolution (`F_GETPATH`) often resolves a hard-linked Nix
+  # binary to `/nix/store/.links/<hash>`, and `Security.framework`'s
+  # `SecCode::identify()` / `_CFBundleCreate` then calls `_CFIterateDirectory`
+  # (`readdir`) over every entry in `.links`. On 2026-12-15 that stalled Jamf
+  # Protect's `com.jamf.monitor.auth-exec` EndpointSecurity client past its
+  # kernel deadline (12 SIGKILLs in one day, freezing exec system-wide) and
+  # pegged `tccd` at 100% CPU (30-60s per WebRTC mic/camera preflight).
+  nix.optimise.automatic = false;
 
   # Never idle-sleep on AC power.
   #
