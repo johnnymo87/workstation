@@ -114,9 +114,10 @@ Footguns:
 
 ### macOS: garbage collection
 
-nix-darwin runs `nix.gc` (weekly, `--delete-older-than 30d`) and
-`nix.optimise` as root launchd daemons, and home-manager's `autoExpire`
-expires home generations nightly as the user. Neither needs a human `sudo`.
+nix-darwin runs `nix.gc` (weekly, `--delete-older-than 30d`) as a root launchd
+daemon (`nix.optimise` is deliberately off on macOS because `/nix/store/.links`
+stalls EndpointSecurity/`tccd`), and home-manager's `autoExpire` expires home
+generations nightly as the user. Neither needs a human `sudo`.
 See the `cleaning-disk` skill.
 
 ## Deploy From The Main Worktree, Never A Worktree Or Scratch Checkout

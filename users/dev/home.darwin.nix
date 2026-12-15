@@ -330,10 +330,38 @@ lib.mkIf isDarwin {
 
       text = builtins.readFile "${assetsPath}/gcloud-reauth/keepalive.sh";
     })
-    (pkgs.writeShellApplication {
+    # Packaged with Apple's /bin/bash rather than pkgs.writeShellApplication
+    # (which uses Nix bash): this wrapper stays alive as Chrome's parent to
+    # watch for bundle updates, so macOS TCC attributes Chrome's mic/camera
+    # checks to the wrapper's executable as the "responsible process". A Nix
+    # store bash breaks TCC grants across nixpkgs bumps and, if /nix/store
+    # ever has hard links in .links, turns every WebRTC TCC preflight into a
+    # multi-second scan of /nix/store/.links. /bin/bash is Apple-signed,
+    # stable across upgrades, and lives in /bin (~35 entries). Trade-off:
+    # TCC grants for Chrome-Agent's mic/camera are shared with any other user
+    # LaunchAgent whose responsible process is /bin/bash.
+    # Keep assets/gcloud-reauth/chrome.sh compatible with macOS /bin/bash 3.2.
+    (pkgs.writeTextFile {
       name = "gcloud-reauth-chrome";
-      runtimeInputs = [ pkgs.curl pkgs.coreutils pkgs.gnugrep ];
-      text = builtins.readFile "${assetsPath}/gcloud-reauth/chrome.sh";
+      executable = true;
+      destination = "/bin/gcloud-reauth-chrome";
+      text = ''
+        #!/bin/bash
+        set -o errexit
+        set -o nounset
+        set -o pipefail
+
+        export PATH="${lib.makeBinPath [ pkgs.curl pkgs.coreutils pkgs.gnugrep ]}''${PATH:+:$PATH}"
+
+        ${builtins.readFile "${assetsPath}/gcloud-reauth/chrome.sh"}
+      '';
+      checkPhase = ''
+        ${pkgs.stdenv.shellDryRun} "$out/bin/gcloud-reauth-chrome"
+        if [ -x /bin/bash ]; then
+          /bin/bash -n "$out/bin/gcloud-reauth-chrome"
+        fi
+        ${pkgs.shellcheck}/bin/shellcheck -s bash "$out/bin/gcloud-reauth-chrome"
+      '';
     })
 
     pkgs.google-cloud-sdk

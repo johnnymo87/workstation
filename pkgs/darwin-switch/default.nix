@@ -4,7 +4,7 @@
 # Since home-manager became standalone on the Mac (flake.nix
 # homeConfigurations.<host>, docs/plans/2026-10-30-mac-standalone-home-manager.md),
 # this deploys ONLY nix-darwin's half: nix.conf, /etc/bashrc, /etc/shells, the
-# login shell, the nix-daemon, sudoers, the nix-gc/nix-optimise daemons. User
+# login shell, the nix-daemon, sudoers, the nix-gc daemon. User
 # config (dotfiles, skills, opencode, launchd agents) is `home-switch`, which
 # needs no root.
 #
