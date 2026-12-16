@@ -1064,8 +1064,9 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
     settings."github.com" = {
       HostName = "github.com";
       User = "git";
-      IdentityFile = "~/.ssh/id_ed25519_github";
+      IdentityFile = "~/.ssh/id_rsa_github";
       IdentitiesOnly = true;
+      HostKeyAlgorithms = "rsa-sha2-512";
     };
   };
 

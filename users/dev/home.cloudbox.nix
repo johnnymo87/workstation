@@ -501,8 +501,8 @@ lib.mkIf isCloudbox {
       set -euo pipefail
 
       # Verify SSH key exists
-      if [ ! -f "$HOME/.ssh/id_ed25519_github" ]; then
-        echo "ERROR: GitHub SSH key not found at ~/.ssh/id_ed25519_github"
+      if [ ! -f "$HOME/.ssh/id_rsa_github" ]; then
+        echo "ERROR: GitHub SSH key not found at ~/.ssh/id_rsa_github"
         echo "Run: sudo nixos-rebuild switch --flake .#cloudbox"
         exit 1
       fi
@@ -1051,8 +1051,9 @@ lib.mkIf isCloudbox {
     text = ''
       #!${pkgs.bash}/bin/bash
       exec ${pkgs.openssh}/bin/ssh \
-        -i "$HOME/.ssh/id_ed25519_github" \
+        -i "$HOME/.ssh/id_rsa_github" \
         -o IdentitiesOnly=yes \
+        -o HostKeyAlgorithms=rsa-sha2-512 \
         -o BatchMode=yes \
         -o StrictHostKeyChecking=yes \
         "$@"
