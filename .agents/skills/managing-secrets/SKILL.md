@@ -16,7 +16,7 @@ auto-decrypted at boot and activation.
 
 | Secret | Usage | How it's consumed |
 |--------|-------|-------------------|
-| `github_ssh_key` | Git operations | Deployed to `~/.ssh/id_ed25519_github` |
+| `github_ssh_key` | Git operations (per-host RSA-4096) | Deployed to `~/.ssh/id_rsa_github` |
 | `cloudflared_tunnel_token` | Cloudflare tunnel | Systemd service reads from `/run/secrets/` |
 | `jenkins_host` | **cloudbox only.** Jenkins hostname (org-identifying). | Exported as `JENKINS_HOST`; also substituted into `/etc/hosts` via `sops.templates.hosts` (see `hosts/cloudbox/configuration.nix`). Mac equivalent: Keychain `jenkins-host`. |
 | `cloudflare_api_token` | Wrangler CLI | Exported as `CLOUDFLARE_API_TOKEN` in bash |

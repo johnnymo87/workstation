@@ -160,7 +160,7 @@ git status
 ### SSH errors in pull-workstation
 
 The script uses `BatchMode=yes` which fails if:
-- SSH key missing: Check `~/.ssh/id_ed25519_github` exists
+- SSH key missing: Check `~/.ssh/id_rsa_github` exists
 - Host key missing: Run `ssh -T git@github.com` once manually
 
 ### Old generations piling up
