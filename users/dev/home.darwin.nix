@@ -1626,7 +1626,7 @@ lib.mkIf isDarwin {
         mv "$tmp" "$ssh_cfg"
       fi
 
-      agent_hosts="cloudbox cloudbox-* devbox devbox-*"
+      agent_hosts="cloudbox cloudbox-* devbox devbox-* gamebox gamebox-* 100.123.122.47"
       for _h in cloudbox devbox; do
         _ip="$(${pkgs.gawk}/bin/awk -v h="$_h" '$1=="Host" && $2==h{f=1; next} f && $1=="Host"{f=0} f && $1=="HostName"{print $2; exit}' "$ssh_cfg" 2>/dev/null || true)"
         if [ -n "$_ip" ]; then
