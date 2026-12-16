@@ -20,9 +20,10 @@ lib.mkIf isDevbox {
   programs.ssh.settings.gamebox = {
     HostName = "100.123.122.47";
     User = "dev";
-    # Dedicated key; its public half is authorized in hosts/gamebox.
-    IdentityFile = "~/.ssh/id_ed25519_gamebox";
+    # Dedicated hybrid PQ key; its public half is authorized in hosts/gamebox.
+    IdentityFile = "~/.ssh/id_mldsa44_ed25519_gamebox";
     IdentitiesOnly = true;
+    HostKeyAlgorithms = "ssh-mldsa44-ed25519";
     ServerAliveInterval = 30;
   };
 
