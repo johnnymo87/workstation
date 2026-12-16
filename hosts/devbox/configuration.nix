@@ -92,7 +92,7 @@ in
         owner = "dev";
         group = "dev";
         mode = "0600";
-        path = "/home/dev/.ssh/id_ed25519_github";
+        path = "/home/dev/.ssh/id_rsa_github";
       };
       # DoltHub credential (Ed25519 JWK keypair) used by `bd dolt push/pull`
       # to back up the git-free beads issue DB to DoltHub. The same keypair is

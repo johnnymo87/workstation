@@ -116,7 +116,7 @@ SOPS_AGE_KEY="<devbox-age-private-key>" sops -d secrets/devbox.yaml
 ```
 
 Then create `secrets/cloudbox.yaml` with the same values for:
-- `github_ssh_key` — same key across machines
+- `github_ssh_key` — per-host RSA-4096 SSH key (generate a fresh keypair per host and authorize for GitHub SAML SSO; do not reuse across machines)
 - `cloudflared_tunnel_token` — same tunnel (pigeon uses it)
 - `cloudflare_api_token` — same API token
 - `ccr_api_key` — pigeon daemon secret

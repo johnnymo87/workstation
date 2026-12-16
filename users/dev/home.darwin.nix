@@ -1609,6 +1609,8 @@ lib.mkIf isDarwin {
     marker_end="# END nix-openssh-compat managed block"
     agent_start="# BEGIN nix-agent-hosts managed block"
     agent_end="# END nix-agent-hosts managed block"
+    gh_start="# BEGIN github-rsa-auth managed block"
+    gh_end="# END github-rsa-auth managed block"
     if [ -f "$ssh_cfg" ]; then
       if ! ${pkgs.gnugrep}/bin/grep -qxF "$marker_start" "$ssh_cfg"; then
         tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
@@ -1634,17 +1636,23 @@ lib.mkIf isDarwin {
 
       _n_as="$(${pkgs.gnugrep}/bin/grep -cxF "$agent_start" "$ssh_cfg" || true)"
       _n_ae="$(${pkgs.gnugrep}/bin/grep -cxF "$agent_end" "$ssh_cfg" || true)"
+      _n_gs="$(${pkgs.gnugrep}/bin/grep -cxF "$gh_start" "$ssh_cfg" || true)"
+      _n_ge="$(${pkgs.gnugrep}/bin/grep -cxF "$gh_end" "$ssh_cfg" || true)"
       _n_ce="$(${pkgs.gnugrep}/bin/grep -cxF "$marker_end" "$ssh_cfg" || true)"
-      if [ "$_n_as" -eq "$_n_ae" ] && [ "$_n_ce" -ge 1 ]; then
+      if [ "$_n_as" -eq "$_n_ae" ] && [ "$_n_gs" -eq "$_n_ge" ] && [ "$_n_ce" -ge 1 ]; then
         tmp="$(${pkgs.coreutils}/bin/mktemp "''${ssh_cfg}.tmp.XXXXXX")"
         ${pkgs.gawk}/bin/awk \
           -v cs="$marker_end" \
           -v as="$agent_start" \
           -v ae="$agent_end" \
+          -v gs="$gh_start" \
+          -v ge="$gh_end" \
           -v hosts="$agent_hosts" '
           $0 == as { skip = 1; next }
           $0 == ae { skip = 0; next }
-          !skip { print }
+          $0 == gs { skip_gh = 1; next }
+          $0 == ge { skip_gh = 0; next }
+          !skip && !skip_gh { print }
           $0 == cs {
             print as
             print "# Route NixOS hosts that require ssh-mldsa44-ed25519 directly to the"
@@ -1653,12 +1661,23 @@ lib.mkIf isDarwin {
             print "    IdentityAgent ~/.ssh/nix-agent.sock"
             print "Host *"
             print ae
+            print gs
+            print "# Pin GitHub SSH auth to per-host RSA-4096 and host key to rsa-sha2-512"
+            print "# (GitHub does not yet support ML-DSA; RSA-4096 avoids ECC/Ed25519)."
+            print "Host github.com"
+            print "    HostName github.com"
+            print "    User git"
+            print "    IdentityFile ~/.ssh/id_rsa_github"
+            print "    IdentitiesOnly yes"
+            print "    HostKeyAlgorithms rsa-sha2-512"
+            print "Host *"
+            print ge
           }
         ' "$ssh_cfg" > "$tmp"
         chmod 600 "$tmp"
         mv "$tmp" "$ssh_cfg"
       else
-        echo "sshNixCompat: skipping nix-agent-hosts update due to unbalanced markers in $ssh_cfg" >&2
+        echo "sshNixCompat: skipping managed block update due to unbalanced markers in $ssh_cfg" >&2
       fi
     fi
   '';
