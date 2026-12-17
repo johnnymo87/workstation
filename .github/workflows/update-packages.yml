@@ -80,37 +80,40 @@ jobs:
           pkg="${{ matrix.package }}"
           version="${{ steps.diff.outputs.version }}"
           branch="auto/update-${pkg}"
+          title="chore(deps): update ${pkg} to ${version}"
 
           git checkout -B "$branch"
           git add -A
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chore(deps): update ${pkg} to ${version}"
+              commit -m "$title"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}" --force
+
+          {
+            echo "Automated update of \`${pkg}\` to \`${version}\` via \`nix-update\`."
+            if [ "$pkg" = "beads" ]; then
+              echo
+              echo "**Human-merged (no auto-merge):** upgrading \`bd\` can trigger cross-clone Dolt schema migrations across hosts. Follow the \`migrating-beads-schema\` skill (single-migrator discipline) before merging."
+            fi
+          } > /tmp/pr-body.md
 
           # gh pr view matches merged/closed PRs too -- only skip if truly open
           pr_state=$(gh pr view "$branch" --json state -q '.state' 2>/dev/null || echo "NONE")
           if [ "$pr_state" = "OPEN" ]; then
-            echo "PR already open for $branch, force-pushed update"
+            pr_number=$(gh pr view "$branch" --json number -q '.number')
+            gh pr edit "$pr_number" --title "$title" --body-file /tmp/pr-body.md
+            echo "Updated open PR #${pr_number} for ${branch}"
           else
-            {
-              echo "Automated update of \`${pkg}\` to \`${version}\` via \`nix-update\`."
-              if [ "$pkg" = "beads" ]; then
-                echo
-                echo "**Human-merged (no auto-merge):** upgrading \`bd\` can trigger cross-clone Dolt schema migrations across hosts. Follow the \`migrating-beads-schema\` skill (single-migrator discipline) before merging."
-              fi
-            } > /tmp/pr-body.md
-
             gh pr create \
-              --title "chore(deps): update ${pkg} to ${version}" \
+              --title "$title" \
               --body-file /tmp/pr-body.md \
               --label "dependencies,automated" \
               --head "$branch"
+            pr_number=$(gh pr view "$branch" --json number -q '.number')
+          fi
 
-            if [ "$AUTO_MERGE" = "true" ]; then
-              pr_number=$(gh pr view "$branch" --json number -q '.number')
-              gh pr merge "$pr_number" --auto --squash
-            fi
+          if [ "$AUTO_MERGE" = "true" ] && [ "$(gh pr view "$pr_number" --json autoMergeRequest -q '.autoMergeRequest != null')" != "true" ]; then
+            gh pr merge "$pr_number" --auto --squash
           fi
 
       - name: Report workflow status
