@@ -67,9 +67,14 @@ let
       # Prefer the stable profile binary when present so rule updates deploy
       # via home-manager switch with no goose-serve restart; fall back to the
       # store path baked into this wrapper.
+      # Operator controls:
+      #   - Kill switch: `touch ~/.local/state/goose-shell-guard/disabled`
+      #   - Per-rule mode: `~/.local/state/goose-shell-guard/mode`
+      #   - Logs: `~/.local/state/goose-shell-guard/{events,parse-errors}.jsonl`
       # FAIL-OPEN CONTRACT: exit 86 is the ONLY code treated as a policy
-      # refusal. Missing binary (127), Go runtime fatal (2), OOM (137), or
-      # signals all allow the command to run so the guard never bricks bash.
+      # refusal. Bounded by a 2s timeout, and stderr is emitted ONLY on exit 86,
+      # so a missing binary (127), Go runtime fatal (2), timeout (124/137), or
+      # signal never bricks bash or pollutes tool output with a stack trace.
       guard_bin=""
       if [ -n "''${HOME:-}" ] && [ -x "$SHELL_GUARD_PROFILE" ] && [ ! -d "$SHELL_GUARD_PROFILE" ]; then
         guard_bin="$SHELL_GUARD_PROFILE"
@@ -78,8 +83,10 @@ let
       fi
       if [ -n "$guard_bin" ]; then
         guard_rc=0
-        "$guard_bin" check-bash -- "$@" || guard_rc=$?
+        guard_err=""
+        guard_err="$("${pkgs.coreutils}/bin/timeout" -k 1 2 "$guard_bin" check-bash -- "$@" 2>&1 >/dev/null)" || guard_rc=$?
         if [ "$guard_rc" -eq 86 ]; then
+          printf '%s\n' "$guard_err" >&2
           exit 86
         fi
       fi

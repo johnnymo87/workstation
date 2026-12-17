@@ -12,6 +12,16 @@
 #     Every other non-zero exit (Go runtime fatal exit 2, missing binary 127,
 #     OOM 137, signals) is ignored by callers so the guard never bricks a shell.
 #   - claude-hook ALWAYS exits 0 and signals refusal via structured JSON on stdout.
+# Operator controls (all under ~/.local/state/goose-shell-guard, or
+# $GOOSE_SHELL_GUARD_STATE_DIR):
+#   - Kill switch (instant rollback, no restart):
+#       touch ~/.local/state/goose-shell-guard/disabled
+#   - Per-rule mode file (~/.local/state/goose-shell-guard/mode):
+#       one default mode (`enforce` | `log-only` | `off`) and/or per-rule
+#       overrides (`backticks=enforce`, `prose_cmdsubst=log-only`,
+#       `prose_paramexp=log-only`, `unquoted_heredoc=enforce`).
+#   - Privacy-safe capped logs (5 MiB rotating, hashes/lengths/pos only, zero
+#     command text): events.jsonl and parse-errors.jsonl.
 { lib, buildGoModule }:
 
 buildGoModule {

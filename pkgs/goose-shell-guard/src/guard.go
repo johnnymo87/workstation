@@ -938,11 +938,16 @@ func inspectProseTarget(t proseTarget) []Violation {
 	return out
 }
 
-// formatParseErrorPos extracts line:col from a syntax.ParseError if available.
-func formatParseErrorPos(err error) string {
+// classifyParseError extracts privacy-safe metadata from a parser error without
+// ever logging raw error text (mvdan.cc/sh/v3 embeds input tokens in ParseError.Text).
+func classifyParseError(err error) (kind, pos string, incomplete bool, feature string) {
 	var pe syntax.ParseError
 	if errors.As(err, &pe) {
-		return pe.Pos.String()
+		return "parse_error", pe.Pos.String(), pe.Incomplete, ""
 	}
-	return ""
+	var le syntax.LangError
+	if errors.As(err, &le) {
+		return "lang_error", le.Pos.String(), false, le.Feature
+	}
+	return "error", "", false, fmt.Sprintf("%T", err)
 }

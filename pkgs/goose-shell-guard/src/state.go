@@ -155,12 +155,13 @@ type eventLogEntry struct {
 }
 
 type parseErrorLogEntry struct {
-	TS        string `json:"ts"`
-	Kind      string `json:"kind"` // "parse_error" | "panic"
-	Pos       string `json:"pos,omitempty"`
-	Err       string `json:"err"`
-	CmdLen    int    `json:"cmd_len"`
-	CmdSHA256 string `json:"cmd_sha256"`
+	TS         string `json:"ts"`
+	Kind       string `json:"kind"` // "parse_error" | "lang_error" | "error" | "panic"
+	Pos        string `json:"pos,omitempty"`
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Feature    string `json:"feature,omitempty"`
+	CmdLen     int    `json:"cmd_len"`
+	CmdSHA256  string `json:"cmd_sha256"`
 }
 
 func logEvent(stateDir, action string, v Violation, cmd string) {
@@ -176,16 +177,14 @@ func logEvent(stateDir, action string, v Violation, cmd string) {
 	})
 }
 
-func logParseError(stateDir, kind, pos, errMsg, cmd string) {
-	if len(errMsg) > 160 {
-		errMsg = errMsg[:160]
-	}
+func logParseError(stateDir, kind, pos string, incomplete bool, feature, cmd string) {
 	appendJSONL(stateDir, "parse-errors.jsonl", parseErrorLogEntry{
-		TS:        time.Now().UTC().Format(time.RFC3339),
-		Kind:      kind,
-		Pos:       pos,
-		Err:       errMsg,
-		CmdLen:    len(cmd),
-		CmdSHA256: hashCommand(cmd),
+		TS:         time.Now().UTC().Format(time.RFC3339),
+		Kind:       kind,
+		Pos:        pos,
+		Incomplete: incomplete,
+		Feature:    feature,
+		CmdLen:     len(cmd),
+		CmdSHA256:  hashCommand(cmd),
 	})
 }

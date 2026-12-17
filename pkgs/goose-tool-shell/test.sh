@@ -209,13 +209,14 @@ check "guard: single-quoted heredoc with backticks/\$() passes" "0" "$rc"
 check "guard: single-quoted heredoc stdout intact" 'backtick `id` and $(uname) and $100 safely inert' "$out"
 check "guard: passing command writes nothing to stderr" "" "$(cat "$tmp_dir/err")"
 
-# Fail-open contract: exit 2 (Go runtime fatal), exit 127, missing binary,
-# SIGKILL must all allow the command to run.
-for mode in exit2 exit127 missing sigkill; do
+# Fail-open contract: exit 2 (Go runtime fatal, with noisy stderr), exit 127,
+# missing binary, SIGKILL, and hung guard (2s timeout) must all allow the
+# command to run with nothing leaked to stderr.
+for mode in exit2 exit127 missing sigkill hang; do
   fg="$tmp_dir/fake-guard-$mode"
   case "$mode" in
     exit2)
-      printf '#!%s\nexit 2\n' "$(command -v bash)" > "$fg"
+      printf '#!%s\necho "fatal error: runtime crash" >&2\nexit 2\n' "$(command -v bash)" > "$fg"
       chmod +x "$fg"
       ;;
     exit127)
@@ -229,15 +230,20 @@ for mode in exit2 exit127 missing sigkill; do
       printf '#!%s\nkill -9 $$\n' "$(command -v bash)" > "$fg"
       chmod +x "$fg"
       ;;
+    hang)
+      printf '#!%s\nsleep 10\n' "$(command -v bash)" > "$fg"
+      chmod +x "$fg"
+      ;;
   esac
   fw="$tmp_dir/failopen-$mode"
   sed -e "s|^SHELL_GUARD=.*|SHELL_GUARD=\"$fg\"|" \
       -e "s|^SHELL_GUARD_PROFILE=.*|SHELL_GUARD_PROFILE=\"$tmp_dir/no-profile-guard\"|" \
       "$wrapper_script" > "$fw"
   chmod +x "$fw"
-  out="$("$fw" -c 'echo ran-despite-guard' 2>/dev/null)"; rc=$?
+  out="$("$fw" -c 'echo ran-despite-guard' 2>"$tmp_dir/err")"; rc=$?
   check "guard fail-open ($mode): exit 0" "0" "$rc"
   check "guard fail-open ($mode): command ran" "ran-despite-guard" "$out"
+  check "guard fail-open ($mode): stderr silent" "" "$(cat "$tmp_dir/err")"
 done
 
 if [ "$fail" -ne 0 ]; then

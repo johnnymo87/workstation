@@ -168,13 +168,12 @@ Epic Planning Workflow:
 **Example**: OAuth Integration Epic
 
 ```bash
-1. Create epic:
-   bd create 'Implement OAuth integration' -t epic --body-file - <<'EOF'
-   OAuth with Google and GitHub
-   EOF
-     design: "Support Google and GitHub providers"
+# 1. Create epic:
+bd create 'Implement OAuth integration' -t epic --body-file - <<'EOF'
+OAuth with Google and GitHub
+EOF
 
-2. Create child tasks:
+# 2. Create child tasks:
    bd create "Set up OAuth client credentials" -t task
    bd create "Implement authorization code flow" -t task
    bd create "Add token storage and refresh" -t task

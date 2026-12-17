@@ -242,9 +242,11 @@ func TestFailOpenOnParseErrorAndPrivacySafeLogging(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GOOSE_SHELL_GUARD_STATE_DIR", dir)
 
-	// Real corpus parse-error shapes (including one with a fake inline secret token).
+	// Real corpus parse-error shapes, including inputs where mvdan.cc/sh embeds
+	// raw tokens into ParseError.Text (e.g. `[[ $a ghp_SECRETTOKEN123 $b ]]`).
 	broken := []string{
 		`GH_TOKEN=ghp_SUPERSECRET1234567890 grep -n "fun ` + "`" + `" file.kt`,
+		`[[ $a ghp_SECRETTOKEN123 $b ]]`,
 		`declare -A m=([a.b]=1)`,
 		`echo "unclosed`,
 	}
@@ -263,8 +265,10 @@ func TestFailOpenOnParseErrorAndPrivacySafeLogging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected parse-errors.jsonl to exist: %v", err)
 	}
-	if strings.Contains(string(raw), "SUPERSECRET") {
-		t.Fatalf("parse-errors.jsonl leaked command text/secret! got:\n%s", string(raw))
+	for _, secret := range []string{"SUPERSECRET", "SECRETTOKEN123", "ghp_"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("parse-errors.jsonl leaked command token %q! got:\n%s", secret, string(raw))
+		}
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(lines) != len(broken) {

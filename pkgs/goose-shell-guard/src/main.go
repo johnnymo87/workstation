@@ -24,7 +24,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (exitCode int
 	stateDir := resolveStateDir()
 	defer func() {
 		if r := recover(); r != nil {
-			logParseError(stateDir, "panic", "", fmt.Sprintf("%v", r), "")
+			logParseError(stateDir, "panic", "", false, fmt.Sprintf("%T", r), "")
 			exitCode = 0
 		}
 	}()
@@ -113,7 +113,8 @@ func evaluateCommand(cmd, stateDir string) (refusalMsg string, refused bool) {
 	}
 	violations, err := AnalyzeCommand(cmd)
 	if err != nil {
-		logParseError(stateDir, "parse_error", formatParseErrorPos(err), err.Error(), cmd)
+		kind, pos, incomplete, feature := classifyParseError(err)
+		logParseError(stateDir, kind, pos, incomplete, feature, cmd)
 		return "", false
 	}
 	if len(violations) == 0 {
