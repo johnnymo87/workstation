@@ -25,7 +25,9 @@ If you also have PR-wide notes (a session summary, "auto-merge armed"), post
 them as a separate top-level comment **after** the threaded replies:
 
 ```bash
-gh api repos/{owner}/{repo}/issues/{number}/comments --method POST -f body="..."
+gh api repos/{owner}/{repo}/issues/{number}/comments --method POST -F body=@- <<'EOF'
+PR-wide note here.
+EOF
 ```
 
 ## List the threads
@@ -63,7 +65,9 @@ and paginate if a PR has more than 100 threads.
 
 ```bash
 gh api -X POST repos/{owner}/{repo}/pulls/{number}/comments/{root_id}/replies \
-  -f body='Fixed in abc1234: the guard now runs before the retry.'
+  -F body=@- <<'EOF'
+Fixed in abc1234: the guard now runs before the retry.
+EOF
 ```
 
 - Reply to the thread's **root** comment. GitHub has no reply-to-a-reply; your

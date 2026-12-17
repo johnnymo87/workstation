@@ -43,6 +43,7 @@
 , scopeMemoryMax ? "10G"
 , scopeMemorySwapMax ? "2G"
 , systemd ? pkgs.systemd
+, shellGuard ? pkgs.callPackage ../goose-shell-guard { }
 }:
 
 let
@@ -57,6 +58,38 @@ let
       SLICE_NAME="${if scoped then sliceName else ""}"
       SCOPE_MEMORY_MAX="${scopeMemoryMax}"
       SCOPE_MEMORY_SWAP_MAX="${scopeMemorySwapMax}"
+      SHELL_GUARD="${shellGuard}/bin/goose-shell-guard"
+      SHELL_GUARD_PROFILE="''${HOME:-}/.nix-profile/bin/goose-shell-guard"
+
+      # Shell guard (bead workstation-iw47): refuse backtick command
+      # substitution anywhere and unsafe expansions in bd/gh/git prose args
+      # BEFORE probing systemd-run or exec'ing bash.
+      # Prefer the stable profile binary when present so rule updates deploy
+      # via home-manager switch with no goose-serve restart; fall back to the
+      # store path baked into this wrapper.
+      # Operator controls:
+      #   - Kill switch: `touch ~/.local/state/goose-shell-guard/disabled`
+      #   - Per-rule mode: `~/.local/state/goose-shell-guard/mode`
+      #   - Logs: `~/.local/state/goose-shell-guard/{events,parse-errors}.jsonl`
+      # FAIL-OPEN CONTRACT: exit 86 is the ONLY code treated as a policy
+      # refusal. Bounded by a 2s timeout, and stderr is emitted ONLY on exit 86,
+      # so a missing binary (127), Go runtime fatal (2), timeout (124/137), or
+      # signal never bricks bash or pollutes tool output with a stack trace.
+      guard_bin=""
+      if [ -n "''${HOME:-}" ] && [ -x "$SHELL_GUARD_PROFILE" ] && [ ! -d "$SHELL_GUARD_PROFILE" ]; then
+        guard_bin="$SHELL_GUARD_PROFILE"
+      elif [ -x "$SHELL_GUARD" ] && [ ! -d "$SHELL_GUARD" ]; then
+        guard_bin="$SHELL_GUARD"
+      fi
+      if [ -n "$guard_bin" ]; then
+        guard_rc=0
+        guard_err=""
+        guard_err="$("${pkgs.coreutils}/bin/timeout" -k 1 2 "$guard_bin" check-bash -- "$@" 2>&1 >/dev/null)" || guard_rc=$?
+        if [ "$guard_rc" -eq 86 ]; then
+          printf '%s\n' "$guard_err" >&2
+          exit 86
+        fi
+      fi
 
       # RAISE ONLY, never lower: a caller that already asked to be killed
       # first should stay that way. Never fatal and never noisy: any output

@@ -177,6 +177,75 @@ case "$(cat "$tmp_dir/err")" in
   *) bad "degrade: warning text ($(cat "$tmp_dir/err"))" ;;
 esac
 
+# ---- Shell guard (workstation-iw47) -----------------------------------------
+# Backticks and unsafe prose expansions are refused (exit 86) BEFORE scoping or
+# exec'ing bash; safe quoted-heredoc idioms pass; any guard crash/missing binary
+# (exit 2, exit 127, SIGKILL) fails open so bash is never bricked.
+guard_state="$tmp_dir/guard-state"
+mkdir -p "$guard_state"
+
+: > "$FAKE_LOG"
+out="$(GOOSE_SHELL_GUARD_STATE_DIR="$guard_state" FAKE_PROBE_RC=0 \
+  "$scoped_wrapper" -c 'echo "bad `id`"' 2>"$tmp_dir/err")"; rc=$?
+check "guard: backtick command refused with exit 86" "86" "$rc"
+check "guard: refused command writes nothing to stdout" "" "$out"
+check "guard: refused command never probes or creates a scope" "0" "$(wc -l < "$FAKE_LOG" | tr -d ' ')"
+case "$(cat "$tmp_dir/err")" in
+  *"goose-shell-guard: refused (backticks)"*) ok "guard: stderr explains backtick refusal" ;;
+  *) bad "guard: unexpected stderr ($(cat "$tmp_dir/err"))" ;;
+esac
+
+out="$(GOOSE_SHELL_GUARD_STATE_DIR="$guard_state" \
+  "$SHELL_BIN" -c 'bd note x "$(cat /tmp/missing.md)"' 2>"$tmp_dir/err")"; rc=$?
+check "guard: bd note \$(cat file) refused with exit 86" "86" "$rc"
+case "$(cat "$tmp_dir/err")" in
+  *"--stdin"*) ok "guard: stderr names --stdin safe idiom" ;;
+  *) bad "guard: stderr missing --stdin hint ($(cat "$tmp_dir/err"))" ;;
+esac
+
+safe_hd=$'cat <<\'EOF\'\nbacktick `id` and $(uname) and $100 safely inert\nEOF'
+out="$(GOOSE_SHELL_GUARD_STATE_DIR="$guard_state" "$SHELL_BIN" -c "$safe_hd" 2>"$tmp_dir/err")"; rc=$?
+check "guard: single-quoted heredoc with backticks/\$() passes" "0" "$rc"
+check "guard: single-quoted heredoc stdout intact" 'backtick `id` and $(uname) and $100 safely inert' "$out"
+check "guard: passing command writes nothing to stderr" "" "$(cat "$tmp_dir/err")"
+
+# Fail-open contract: exit 2 (Go runtime fatal, with noisy stderr), exit 127,
+# missing binary, SIGKILL, and hung guard (2s timeout) must all allow the
+# command to run with nothing leaked to stderr.
+for mode in exit2 exit127 missing sigkill hang; do
+  fg="$tmp_dir/fake-guard-$mode"
+  case "$mode" in
+    exit2)
+      printf '#!%s\necho "fatal error: runtime crash" >&2\nexit 2\n' "$(command -v bash)" > "$fg"
+      chmod +x "$fg"
+      ;;
+    exit127)
+      printf '#!%s\nexit 127\n' "$(command -v bash)" > "$fg"
+      chmod +x "$fg"
+      ;;
+    missing)
+      fg="$tmp_dir/nonexistent-guard-binary"
+      ;;
+    sigkill)
+      printf '#!%s\nkill -9 $$\n' "$(command -v bash)" > "$fg"
+      chmod +x "$fg"
+      ;;
+    hang)
+      printf '#!%s\nsleep 10\n' "$(command -v bash)" > "$fg"
+      chmod +x "$fg"
+      ;;
+  esac
+  fw="$tmp_dir/failopen-$mode"
+  sed -e "s|^SHELL_GUARD=.*|SHELL_GUARD=\"$fg\"|" \
+      -e "s|^SHELL_GUARD_PROFILE=.*|SHELL_GUARD_PROFILE=\"$tmp_dir/no-profile-guard\"|" \
+      "$wrapper_script" > "$fw"
+  chmod +x "$fw"
+  out="$("$fw" -c 'echo ran-despite-guard' 2>"$tmp_dir/err")"; rc=$?
+  check "guard fail-open ($mode): exit 0" "0" "$rc"
+  check "guard fail-open ($mode): command ran" "ran-despite-guard" "$out"
+  check "guard fail-open ($mode): stderr silent" "" "$(cat "$tmp_dir/err")"
+done
+
 if [ "$fail" -ne 0 ]; then
   echo "goose-tool-shell tests FAILED ($fail)" >&2
   exit 1

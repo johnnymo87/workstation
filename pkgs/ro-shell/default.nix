@@ -2,7 +2,7 @@
 # git shim first on PATH. Declared by goose's read-only role recipes
 # (pkgs/goose-roles) in place of developer's shell. Accident guard, not a sandbox.
 # Design: docs/plans/2026-10-20-goose-subagent-roles-design.md
-{ lib, python3, git, bash, makeWrapper }:
+{ lib, python3, git, bash, makeWrapper, goose-shell-guard ? null }:
 
 python3.pkgs.buildPythonApplication {
   pname = "ro-shell";
@@ -28,6 +28,8 @@ python3.pkgs.buildPythonApplication {
   makeWrapperArgs = [
     "--set" "RO_SHELL_SHIM_DIR" "${placeholder "out"}/libexec/ro-shell/bin"
     "--set" "RO_SHELL_BASH" "${bash}/bin/bash"
+  ] ++ lib.optionals (goose-shell-guard != null) [
+    "--set" "RO_SHELL_GUARD" "${goose-shell-guard}/bin/goose-shell-guard"
   ];
 
   meta = {

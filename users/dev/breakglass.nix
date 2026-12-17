@@ -54,8 +54,21 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
 
   # Share global instructions and skills with Claude Code on devbox without
   # clobbering pre-existing user files (home.file would abort activation on
-  # collision).
-  (lib.mkIf isDevbox {
+  # collision), and register the fail-open goose-shell-guard PreToolUse Bash
+  # hook in ~/.claude/settings.json (bead workstation-iw47).
+  (lib.mkIf isDevbox (let
+    claudeShellGuardEntry = builtins.toJSON {
+      matcher = "Bash";
+      hooks = [{
+        type = "command";
+        # `|| exit 0` guarantees fail-open if Go crashes (exit 2), is missing
+        # (exit 127), or is signalled: claude-hook signals denials ONLY via
+        # structured JSON on stdout with exit 0.
+        command = "sh -c '${config.home.profileDirectory}/bin/goose-shell-guard claude-hook || exit 0'";
+        timeout = 5;
+      }];
+    };
+  in {
     home.activation.ensureClaudeBreakglassLinks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       claude_dir="${config.home.homeDirectory}/.claude"
       run mkdir -p "$claude_dir"
@@ -65,8 +78,40 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
       if [ ! -e "$claude_dir/skills" ] && [ ! -L "$claude_dir/skills" ]; then
         run ln -s "${config.home.homeDirectory}/.agents/skills" "$claude_dir/skills"
       fi
+
+      # Merge goose-shell-guard PreToolUse Bash hook into ~/.claude/settings.json
+      # without clobbering other hooks (e.g. call-copilot-tripwire) or user settings.
+      settings="$claude_dir/settings.json"
+      jq=${pkgs.jq}/bin/jq
+      if [ -z "''${DRY_RUN:-}" ]; then
+        [ -e "$settings" ] || echo '{}' > "$settings"
+      fi
+      new=""
+      if [ -e "$settings" ] && $jq -se 'length == 1 and (.[0] | type == "object")' "$settings" >/dev/null 2>&1; then
+        new="$($jq --argjson entry ${lib.escapeShellArg claudeShellGuardEntry} '
+          def ours: (type == "object") and ((.command? // "") | tostring | test("goose-shell-guard"));
+          .hooks.PreToolUse = (
+            [ (.hooks.PreToolUse // [])[]
+              | if (type == "object") and ((.hooks? | type) == "array")
+                then .hooks |= map(select(ours | not)) else . end
+              | select((type != "object") or ((.hooks? | type) != "array") or (.hooks | length > 0)) ]
+            + [ $entry ])
+        ' "$settings" 2>/dev/null)" || new=""
+      fi
+      if [ -z "$new" ]; then
+        echo "goose-shell-guard: $settings has an unexpected shape; Claude Code hook NOT installed" >&2
+      elif [ "$new" != "$(cat "$settings")" ]; then
+        if [ -z "''${DRY_RUN:-}" ]; then
+          cp -p "$settings" "$settings.hm-tmp" \
+            && printf '%s\n' "$new" > "$settings.hm-tmp" \
+            && mv -f "$settings.hm-tmp" "$settings" \
+            || echo "goose-shell-guard: could not write $settings" >&2
+        else
+          echo "would update $settings (goose-shell-guard hook)"
+        fi
+      fi
     '';
-  })
+  }))
 
   (lib.mkIf (isCloudbox || isDevbox) {
     systemd.user.services.breakglass-probe = {

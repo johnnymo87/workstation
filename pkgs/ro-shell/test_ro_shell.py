@@ -625,6 +625,43 @@ class OutputTruncationSpillTests(unittest.TestCase):
             self.ro_shell._SCRATCH_DIR = prev
             shutil.rmtree(scratch, ignore_errors=True)
 
+    def test_shell_guard_refuses_backticks(self):
+        guard = os.environ.get("RO_SHELL_GUARD")
+        self.assertTrue(guard and os.access(guard, os.X_OK), "RO_SHELL_GUARD must be set and executable")
+        code, out = self.ro_shell.run_command('echo "bad `id`"', "/tmp", 10)
+        self.assertEqual(code, 3)
+        self.assertIn("goose-shell-guard: refused (backticks)", out)
+
+    def test_shell_guard_allows_quoted_heredoc(self):
+        code, out = self.ro_shell.run_command("cat <<'EOF'\nbacktick `id` inert\nEOF", "/tmp", 10)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "backtick `id` inert")
+
+    def test_shell_guard_fails_open_on_crash(self):
+        tmp = tempfile.mkdtemp(prefix="ro-shell-guard-crash-")
+        fake = os.path.join(tmp, "fake-guard")
+        with open(fake, "w") as fh:
+            fh.write("#!/bin/sh\nexit 2\n")
+        os.chmod(fake, 0o755)
+        prev_guard = os.environ.get("RO_SHELL_GUARD")
+        prev_home = os.environ.get("HOME")
+        os.environ["RO_SHELL_GUARD"] = fake
+        os.environ["HOME"] = tmp
+        try:
+            code, out = self.ro_shell.run_command("echo still-runs", "/tmp", 10)
+            self.assertEqual(code, 0)
+            self.assertEqual(out.strip(), "still-runs")
+        finally:
+            if prev_guard is None:
+                os.environ.pop("RO_SHELL_GUARD", None)
+            else:
+                os.environ["RO_SHELL_GUARD"] = prev_guard
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

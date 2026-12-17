@@ -67,19 +67,23 @@ After Compaction:
 **Writing notes for compaction survival:**
 
 **Good note (enables recovery):**
-```
-bd note bd-a1b2 "COMPLETED: User authentication - added JWT token
+```bash
+bd note bd-a1b2 --stdin <<'EOF'
+COMPLETED: User authentication - added JWT token
 generation with 1hr expiry, implemented refresh token endpoint using rotating
 tokens pattern. IN PROGRESS: Password reset flow. Email service integration
 working. NEXT: Need to add rate limiting to reset endpoint (currently unlimited
 requests). KEY DECISION: Using bcrypt with 12 rounds after reviewing OWASP
-recommendations, tech lead concerned about response time but benchmarks show <100ms."
+recommendations, tech lead concerned about response time but benchmarks show <100ms.
+EOF
 ```
 
 **Bad note (insufficient for recovery):**
-```
-bd note bd-a1b2 "Working on auth feature. Made some progress.
-More to do later."
+```bash
+bd note bd-a1b2 --stdin <<'EOF'
+Working on auth feature. Made some progress.
+More to do later.
+EOF
 ```
 
 The good note contains:
@@ -164,11 +168,12 @@ Epic Planning Workflow:
 **Example**: OAuth Integration Epic
 
 ```bash
-1. Create epic:
-   bd create "Implement OAuth integration" -t epic -d "OAuth with Google and GitHub"
-     design: "Support Google and GitHub providers"
+# 1. Create epic:
+bd create 'Implement OAuth integration' -t epic --body-file - <<'EOF'
+OAuth with Google and GitHub
+EOF
 
-2. Create child tasks:
+# 2. Create child tasks:
    bd create "Set up OAuth client credentials" -t task
    bd create "Implement authorization code flow" -t task
    bd create "Add token storage and refresh" -t task

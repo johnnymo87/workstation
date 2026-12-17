@@ -49,10 +49,10 @@ Complete command reference for bd (beads) CLI tool v0.42+. All commands support 
 | `bd ready` | Find unblocked work | `--priority`, `--assignee`, `--limit`, `--claim` |
 | `bd list` | List issues with filters | `--status`, `--priority`, `--type`, `--assignee` |
 | `bd show <id>` | Show issue details | `--json` |
-| `bd create "Title"` | Create new issue | `-t`, `-p`, `-d`, `--design`, `--acceptance` |
-| `bd update <id>` | Update existing issue | `--status`, `--priority`, `--design` (field flags REPLACE the field; append with `bd note`) |
-| `bd note <id> "text"` | Append to notes | `--file`, `--stdin` |
-| `bd close <id>` | Close completed issue | `--reason` |
+| `bd create 'Title'` | Create new issue | `-t`, `-p`, `--body-file -` / `--stdin`, `--design-file -`, `--acceptance` |
+| `bd update <id>` | Update existing issue | `--status`, `--priority`, `--design-file -` (field flags REPLACE the field; append with `bd note`) |
+| `bd note <id> --stdin` | Append to notes | `--stdin <<'EOF'`, `--file` |
+| `bd close <id>` | Close completed issue | `--reason-file -` |
 
 ### Standard Commands
 
@@ -113,26 +113,35 @@ bd ready --claim              # Atomically claim next work item
 
 ### bd create
 
-Create a new issue with optional metadata.
+Create a new issue with optional metadata. Pass prose via a single-quoted
+heredoc (`<<'EOF'`) into `--body-file -` / `--stdin` / `--design-file -` (never
+double-quoted inline args, which expand backticks, `$(...)`, and `$` amounts).
 
 ```bash
-bd create "Title"
-bd create "Title" -t bug -p 0
-bd create "Title" -d "Description"
-bd create "Title" --design "Design notes"
-bd create "Title" --acceptance "Definition of done"
-bd create "Title" --assignee alice
+bd create 'Title'
+bd create 'Title' -t bug -p 0
+bd create 'Title' --body-file - <<'EOF'
+Description
+EOF
+bd create 'Title' --design-file - <<'EOF'
+Design notes
+EOF
+bd create 'Title' --acceptance "$(cat <<'EOF'
+Definition of done
+EOF
+)"
+bd create 'Title' --assignee alice
 ```
 
 **Flags**:
 - `-t, --type`: task (default), bug, feature, epic, chore
 - `-p, --priority`: 0-4 (0=critical, 1=high, 2=normal, 3=low, 4=backlog; default: 2)
-- `-d, --description`: Issue description
-- `--design`: Design notes / implementation approach
-- `--acceptance`: Acceptance criteria / definition of done
+- `--body-file -` / `--stdin` (or `-d, --description` for short literal strings): Issue description
+- `--design-file -` (or `--design`): Design notes / implementation approach
+- `--acceptance`: Acceptance criteria / definition of done (no file flag; use `"$(cat <<'EOF'...)"` for multi-line)
 - `--assignee`: Who should work on this
 
-**Quick capture:** Use `bd q "Title"` to create and return only the ID (useful for scripting).
+**Quick capture:** Use `bd q 'Title'` to create and return only the ID (useful for scripting).
 
 ---
 
@@ -143,18 +152,25 @@ Update an existing issue's fields.
 ```bash
 bd update bd-a1b2 --status in_progress
 bd update bd-a1b2 --priority 0
-bd note bd-a1b2 "Progress: completed X, next: Y"   # APPENDS
-bd update bd-a1b2 --design "Decided to use Redis"   # REPLACES the whole design field
-bd update bd-a1b2 --acceptance "Tests passing"
+bd note bd-a1b2 --stdin <<'EOF'              # APPENDS
+Progress: completed X, next: Y
+EOF
+bd update bd-a1b2 --design-file - <<'EOF'    # REPLACES the whole design field
+Decided to use Redis
+EOF
+bd update bd-a1b2 --acceptance "$(cat <<'EOF'
+Tests passing
+EOF
+)"
 ```
 
 **Status values**: `open`, `in_progress`, `blocked`, `deferred`, `closed`
 
-**Tip:** Use `bd note` to capture progress that survives compaction.
+**Tip:** Use `bd note <id> --stdin <<'EOF'` to capture progress that survives compaction.
 
 **WARNING:** `bd update --notes` **replaces** the whole notes field rather than
 appending, silently and with a success message. It has destroyed 80k+ characters
-of accumulated notes. Use `bd note <id> "text"` instead. See the "Never Write
+of accumulated notes. Use `bd note <id> --stdin <<'EOF'` instead. See the "Never Write
 Notes With `bd update --notes`" section in SKILL.md.
 
 ---
@@ -165,8 +181,12 @@ Close (complete) an issue.
 
 ```bash
 bd close bd-a1b2
-bd close bd-a1b2 --reason "Implemented in PR #42"
-bd close bd-a1 bd-a2 bd-a3 --reason "Bulk close"
+bd close bd-a1b2 --reason-file - <<'EOF'
+Implemented in PR #42
+EOF
+bd close bd-a1 bd-a2 bd-a3 --reason-file - <<'EOF'
+Bulk close
+EOF
 ```
 
 **Note**: Closed issues remain in database for history. Use `bd reopen` to reopen.
@@ -497,7 +517,9 @@ bd dep add bd-current bd-new --type discovered-from
 ### Completing Work
 
 ```bash
-bd close bd-a1b2 --reason "Implemented with tests passing"
+bd close bd-a1b2 --reason-file - <<'EOF'
+Implemented with tests passing
+EOF
 bd ready  # See what unblocked
 ```
 
@@ -665,7 +687,9 @@ bd ready --json | jq '.[0].id'
 
 **Bulk operations**:
 ```bash
-bd close bd-a1 bd-a2 bd-a3 --reason "Sprint complete"
+bd close bd-a1 bd-a2 bd-a3 --reason-file - <<'EOF'
+Sprint complete
+EOF
 ```
 
 **Quick filtering**:
