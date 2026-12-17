@@ -31,13 +31,14 @@ jobs:
   update:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       issues: write
     steps:
       - name: Checkout repository
         id: checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v14
@@ -160,28 +161,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
         run: |
+          set -euo pipefail
           version="${{ steps.check.outputs.latest }}"
           branch="auto/update-claude-failover-proxy"
+          title="chore(deps): update claude-failover-proxy to ${version}"
+          body="Automated update of \`claude-failover-proxy\` to \`${version}\` (private release assets; bumps version, asset ids, and hashes)."
 
           git checkout -B "$branch"
           git add -A
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chore(deps): update claude-failover-proxy to ${version}"
-          git push -u origin "$branch" --force
+              commit -m "$title"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}" --force
 
           # gh pr view matches merged/closed PRs too -- only skip if truly open
           pr_state=$(gh pr view "$branch" --json state -q '.state' 2>/dev/null || echo "NONE")
           if [ "$pr_state" = "OPEN" ]; then
-            echo "PR already open for $branch, force-pushed update"
+            pr_number=$(gh pr view "$branch" --json number -q '.number')
+            gh pr edit "$pr_number" --title "$title" --body "$body"
+            echo "Updated open PR #${pr_number} for ${branch}"
           else
             pr_url=$(gh pr create \
-              --title "chore(deps): update claude-failover-proxy to ${version}" \
-              --body "Automated update of \`claude-failover-proxy\` to \`${version}\` (private release assets; bumps version, asset ids, and hashes)." \
+              --title "$title" \
+              --body "$body" \
               --label "dependencies,automated" \
               --head "$branch")
             echo "Created PR: $pr_url"
             pr_number=$(gh pr view "$branch" --json number -q '.number')
+          fi
+          if [ "$(gh pr view "$pr_number" --json autoMergeRequest -q '.autoMergeRequest != null')" != "true" ]; then
             gh pr merge "$pr_number" --auto --squash
           fi
 
