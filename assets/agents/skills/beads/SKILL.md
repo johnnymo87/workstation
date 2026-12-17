@@ -35,7 +35,9 @@ Both halves are required, because each covers a different collision order:
 ```bash
 # 1. Before starting, claim it — even for a "quick fix".
 bd update <id> --claim
-bd note <id> "claimed by session <ses_id>, worktree <abs path>"
+bd note <id> --stdin <<'EOF'
+claimed by session <ses_id>, worktree <abs path>
+EOF
 
 # 2. Before starting, look for a branch someone else already has open.
 git branch -a --sort=-committerdate | head -20
@@ -104,7 +106,7 @@ Two rules keep it that way:
 A code task is done when its PR **merges**. Closing when the PR opens releases
 dependents whose worktrees then branch off a trunk that lacks the prerequisite —
 and the breakage lands in the next task, not the one that caused it. Workers own
-shepherding to merge, then `bd close --reason`.
+shepherding to merge, then `bd close --reason-file - <<'EOF'`.
 
 ### Closing a child: reconcile the epic's prose too
 
@@ -132,8 +134,8 @@ or `bd update --append-notes`); design is authored content.
 
 **Every `bd update` field flag REPLACES.** `--design` and `--description` carry
 the same hazard as `--notes` (see "Never Write Notes With `bd update --notes`"
-below), and the Quick Command Reference's `bd update <id> --design "..."` idiom
-will silently wipe a runbook.
+below), so updating a runbook with `--design` or `--design-file` replaces the
+whole field.
 
 **The sharper rule: never put `$(...)` inside a replace-semantics flag.** If the
 substitution fails it expands to empty and the flag cheerfully writes nothing,
@@ -205,16 +207,31 @@ bd blocked                  # What's stuck
 bd show bd-a1b2             # Full issue details
 
 # Create (write for handoff - future Claude has no conversation context!)
-bd create "Specific actionable title" -d "Full context: what, why, where" -p 2
-bd q "Quick capture"        # Returns only ID
+# Always pass prose via a single-quoted heredoc (<<'EOF') into --body-file - /
+# --stdin / --design-file - so backticks, $(...), and $ amounts never expand.
+bd create 'Specific actionable title' -p 2 --body-file - <<'EOF'
+Full context: what, why, where
+EOF
+bd q 'Quick capture'        # Returns only ID
 
 # Update as you work
 bd update bd-a1b2 --status in_progress
-bd note bd-a1b2 "DONE: X. NEXT: Y. BLOCKER: Z"   # APPENDS -- see below
-bd update bd-a1b2 --design "Decided approach A because..."   # REPLACES the field -- see runbook section above
+bd note bd-a1b2 --stdin <<'EOF'          # APPENDS -- see below
+DONE: X. NEXT: Y. BLOCKER: Z
+EOF
+bd update bd-a1b2 --design-file - <<'EOF' # REPLACES the field -- see runbook section above
+Decided approach A because...
+EOF
+# Flags with no --*-file variant (--acceptance, --notes replace): use "$(cat <<'EOF'...)"
+bd update bd-a1b2 --acceptance "$(cat <<'EOF'
+Tests passing
+EOF
+)"
 
 # Close when done
-bd close bd-a1b2 --reason "Completed: summary of what was done"
+bd close bd-a1b2 --reason-file - <<'EOF'
+Completed: summary of what was done
+EOF
 
 # Sync & Cloud Backup (Dolt native replication)
 bd dolt push                # Push database changes to Dolt remote (cloud backup)
@@ -231,8 +248,10 @@ warning, and no confirmation prompt — so the only tell is a byte count nobody
 was looking at.
 
 ```bash
-bd note <id> "text"          # APPENDS. Always use this.
-bd update <id> --notes "..." # REPLACES everything. Effectively never correct.
+bd note <id> --stdin <<'EOF'  # APPENDS, never expands. Always use this (or --file <path>).
+text
+EOF
+bd update <id> --notes "..."  # REPLACES everything. Effectively never correct.
 ```
 
 This has destroyed accumulated notes twice: 80,290 characters on one epic

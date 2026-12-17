@@ -59,7 +59,9 @@ For a verdict with no inline comments, drop the `comments` key.
 ## Top-level PR comment
 
 ```bash
-gh api repos/{owner}/{repo}/issues/{number}/comments --method POST -f body="..."
+gh api repos/{owner}/{repo}/issues/{number}/comments --method POST -F body=@- <<'EOF'
+Comment body here (markdown, backticks, $ amounts are all inert).
+EOF
 ```
 
 The endpoint is `/issues/{n}/comments`: `/pulls/{n}/comments` is only for

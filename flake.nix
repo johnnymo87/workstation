@@ -91,7 +91,8 @@
       };
       goose = p.callPackage ./pkgs/goose { };
       goose-link = p.callPackage ./pkgs/goose-link { };
-      ro-shell = p.callPackage ./pkgs/ro-shell { };
+      goose-shell-guard = p.callPackage ./pkgs/goose-shell-guard { };
+      ro-shell = p.callPackage ./pkgs/ro-shell { inherit goose-shell-guard; };
       cfp = p.callPackage ./pkgs/claude-failover-proxy { };
     in {
       # Claude Code from nixpkgs-unstable (>= 2.1.280 required by Vertex for
@@ -159,7 +160,8 @@
       };
       twin-model-watch = p.callPackage ./pkgs/twin-model-watch { };
       goose-config-enforce = p.callPackage ./pkgs/goose-config-enforce { };
-      goose-tool-shell = p.callPackage ./pkgs/goose-tool-shell { };
+      inherit goose-shell-guard;
+      goose-tool-shell = p.callPackage ./pkgs/goose-tool-shell { shellGuard = goose-shell-guard; };
       goose-canary = p.callPackage ./pkgs/goose-canary { };
       goose-link = p.callPackage ./pkgs/goose-link { };
       goose-cutover = p.callPackage ./pkgs/goose-cutover {
@@ -2161,18 +2163,22 @@
         touch $out
       '';
 
-      ro-shell-tests = let ro = (localPkgsFor devboxSystem).ro-shell; in
+      ro-shell-tests = let
+        lp = localPkgsFor devboxSystem;
+        ro = lp.ro-shell;
+      in
         devboxPkgs.runCommand "ro-shell-tests" {
           nativeBuildInputs = [ (devboxPkgs.python3.withPackages (ps: [ ps.mcp ])) devboxPkgs.git devboxPkgs.gnugrep ];
           RO_SHELL_BIN = "${ro}/bin/ro-shell";
           RO_SHELL_SHIM_DIR = "${ro}/libexec/ro-shell/bin";
           RO_SHELL_REAL_GIT = "${devboxPkgs.git}/bin/git";
+          RO_SHELL_GUARD = "${lp.goose-shell-guard}/bin/goose-shell-guard";
         } ''
           export HOME=$TMPDIR
           cd ${self}
           python3 pkgs/ro-shell/test_ro_shell.py 2>&1 | tee "$TMPDIR/ro.txt"
           grep -q '^OK' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: ro-shell suite did not pass." >&2; exit 1; }
-          grep -q '^Ran 36 tests' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: expected 36 tests." >&2; exit 1; }
+          grep -q '^Ran 39 tests' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: expected 39 tests." >&2; exit 1; }
           grep -q 'skipped' "$TMPDIR/ro.txt" && { echo "GATE FAILURE: a test was skipped." >&2; exit 1; }
           touch $out
         '';
@@ -2534,7 +2540,9 @@
         touch $out
       '';
 
-      # GOOSE_SHELL for goose-serve on both hosts (workstation-pp9r.4).
+      # GOOSE_SHELL for goose-serve on both hosts (workstation-pp9r.4, workstation-iw47).
+      # Building goose-shell-guard itself runs `go test -v ./...` in checkPhase.
+      goose-shell-guard = (localPkgsFor devboxSystem).goose-shell-guard;
       goose-tool-shell = devboxPkgs.runCommand "goose-tool-shell-tests" {
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnused devboxPkgs.gnugrep ];
         SHELL_BIN = "${(localPkgsFor devboxSystem).goose-tool-shell}/bin/bash";

@@ -262,6 +262,10 @@ in
     # its `raise-agent-tab` escape-hatch CLI (usable on macOS, cloudbox, and
     # devbox over the existing :9222 reverse forward).
     localPkgs.cdp-focus-proxy
+    # AST-based shell guard (bead workstation-iw47). Installed in the user
+    # profile so goose-tool-shell and ro-shell pick up rule updates on
+    # home-manager switch with no goose-serve restart.
+    localPkgs.goose-shell-guard
   ]
   # Terraform CLI required by infra repositories on work hosts.
   ++ lib.optionals (isDarwin || isCloudbox) [

@@ -43,6 +43,7 @@
 , scopeMemoryMax ? "10G"
 , scopeMemorySwapMax ? "2G"
 , systemd ? pkgs.systemd
+, shellGuard ? pkgs.callPackage ../goose-shell-guard { }
 }:
 
 let
@@ -57,6 +58,31 @@ let
       SLICE_NAME="${if scoped then sliceName else ""}"
       SCOPE_MEMORY_MAX="${scopeMemoryMax}"
       SCOPE_MEMORY_SWAP_MAX="${scopeMemorySwapMax}"
+      SHELL_GUARD="${shellGuard}/bin/goose-shell-guard"
+      SHELL_GUARD_PROFILE="''${HOME:-}/.nix-profile/bin/goose-shell-guard"
+
+      # Shell guard (bead workstation-iw47): refuse backtick command
+      # substitution anywhere and unsafe expansions in bd/gh/git prose args
+      # BEFORE probing systemd-run or exec'ing bash.
+      # Prefer the stable profile binary when present so rule updates deploy
+      # via home-manager switch with no goose-serve restart; fall back to the
+      # store path baked into this wrapper.
+      # FAIL-OPEN CONTRACT: exit 86 is the ONLY code treated as a policy
+      # refusal. Missing binary (127), Go runtime fatal (2), OOM (137), or
+      # signals all allow the command to run so the guard never bricks bash.
+      guard_bin=""
+      if [ -n "''${HOME:-}" ] && [ -x "$SHELL_GUARD_PROFILE" ] && [ ! -d "$SHELL_GUARD_PROFILE" ]; then
+        guard_bin="$SHELL_GUARD_PROFILE"
+      elif [ -x "$SHELL_GUARD" ] && [ ! -d "$SHELL_GUARD" ]; then
+        guard_bin="$SHELL_GUARD"
+      fi
+      if [ -n "$guard_bin" ]; then
+        guard_rc=0
+        "$guard_bin" check-bash -- "$@" || guard_rc=$?
+        if [ "$guard_rc" -eq 86 ]; then
+          exit 86
+        fi
+      fi
 
       # RAISE ONLY, never lower: a caller that already asked to be killed
       # first should stay that way. Never fatal and never noisy: any output

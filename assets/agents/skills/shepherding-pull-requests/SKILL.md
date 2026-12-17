@@ -77,7 +77,15 @@ What changed and why, in plain language, for a TPM. Bullets preferred.
 
 ### 3. Open it
 
-`gh pr create` with the title and body above.
+`gh pr create` with the title and body above, passing the body via a
+single-quoted heredoc (`--body-file - <<'EOF'`) so backticks and `$` never
+expand:
+
+```bash
+gh pr create --title '<title>' --body-file - <<'EOF'
+<body>
+EOF
+```
 
 ### 4. Record that the PR is yours
 

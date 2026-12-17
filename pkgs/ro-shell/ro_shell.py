@@ -187,6 +187,44 @@ LOGIN_SHELL = re.compile(
 )
 
 
+SHELL_GUARD_REFUSAL_CODE = 86
+
+
+def _resolve_shell_guard():
+    """Prefer hot-updatable profile binary; fall back to RO_SHELL_GUARD."""
+    home = os.environ.get("HOME", "")
+    if home:
+        prof = os.path.join(home, ".nix-profile", "bin", "goose-shell-guard")
+        if os.path.isfile(prof) and os.access(prof, os.X_OK):
+            return prof
+    env_bin = os.environ.get("RO_SHELL_GUARD", "")
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
+    return None
+
+
+def check_shell_guard(command: str):
+    """Run goose-shell-guard on command. Fail-open on everything except exit 86."""
+    guard = _resolve_shell_guard()
+    if not guard:
+        return None
+    try:
+        res = subprocess.run(
+            [guard, "check-cmd", command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode == SHELL_GUARD_REFUSAL_CODE:
+        msg = res.stderr.decode("utf-8", "replace").strip()
+        return msg or "goose-shell-guard: refused"
+    return None
+
+
 def check_command(command: str):
     """Return a refusal message, or None if the command may run."""
     if ABS_GIT.search(command):
@@ -197,6 +235,9 @@ def check_command(command: str):
         return "ro-shell: refused: clearing or unsetting PATH in env bypasses the read-only git shim."
     if LOGIN_SHELL.search(command):
         return "ro-shell: refused: login shell options bypass the read-only git shim via /etc/profile; run plain commands or non-login subshells."
+    guard_refusal = check_shell_guard(command)
+    if guard_refusal:
+        return guard_refusal
     return None
 
 
