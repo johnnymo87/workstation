@@ -16,24 +16,24 @@
 }:
 
 let
-  version = "5.0.514";
+  version = "5.0.518";
 
   sources = {
     "aarch64-linux" = fetchurl {
       url = "https://github.com/buildbuddy-io/bazel/releases/download/${version}/bazel-${version}-linux-arm64";
-      hash = "sha256-BiJDxptZ5YZw44JB9EQZOkh7k3hCBQarnnpEfsyf6gE=";
+      hash = "sha256-Xr32ZTdhDN0hqAmkiGMJgW6BMBBdIgTBL0+yob5LhSQ=";
     };
     "x86_64-linux" = fetchurl {
       url = "https://github.com/buildbuddy-io/bazel/releases/download/${version}/bazel-${version}-linux-x86_64";
-      hash = "sha256-ReIopbbjTryyUio4mpdjdpyGOc3CNqj+kl8JdBRGcw4=";
+      hash = "sha256-Mgii0ODvE5OfhgL1Ojd8h3LOz92n3U00RASurnB/9SI=";
     };
     "aarch64-darwin" = fetchurl {
       url = "https://github.com/buildbuddy-io/bazel/releases/download/${version}/bazel-${version}-darwin-arm64";
-      hash = "sha256-vmw8fwZ9qsyc3/PhB70+ERRrlGnneAw9jfk9AZTbfFA=";
+      hash = "sha256-jAJAISyuEMzL58vV+du4GOr8q8oA5MnHc8zw7NamCjo=";
     };
     "x86_64-darwin" = fetchurl {
       url = "https://github.com/buildbuddy-io/bazel/releases/download/${version}/bazel-${version}-darwin-x86_64";
-      hash = "sha256-JYm3yxmUo7yj68cMmHA+bR9QCzPEYbhVQ9sgf2MpfVI=";
+      hash = "sha256-4hOZ4vFs4VOanDHcx+Zh94LbeHj/Ycoz5P1slvYQ8i4=";
     };
   };
 
