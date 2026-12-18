@@ -47,6 +47,13 @@ let
   shepherdConfig = "${shepherdDir}/lgtm.yml";
   # Shared alert helper (pkgs/opencode-drift-alert), as cloudbox uses it.
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
+  # Nightly fast-forward-only updater for ~/projects/eng-agent-platform so
+  # devbox's stall-watch does not lag cloudbox. Tested by checks.ff-eap-root.
+  ffEapRoot = pkgs.writeShellApplication {
+    name = "ff-eap-root";
+    runtimeInputs = [ pkgs.git pkgs.coreutils pkgs.util-linux pkgs.openssh pkgs.gh ];
+    text = lib.removePrefix "#!/usr/bin/env bash\n" (builtins.readFile ../../assets/scripts/ff-eap-root);
+  };
 in
 {
   # Guard: abort activation if applying the wrong host's config.
@@ -1100,6 +1107,13 @@ Check:
           echo "WARNING: goose-cutover@sync-nightly-1.service failed (continuing with nightly reset)" >&2
         fi
       fi
+      # Fast-forward ~/projects/eng-agent-platform to origin/main so the next
+      # stall-watch timer tick after the reset picks up new code. Fast-forward
+      # only; skips loudly without failing the reset if dirty, diverged, off
+      # main, or unreachable.
+      if ! ${ffEapRoot}/bin/ff-eap-root; then
+        echo "WARNING: ff-eap-root failed (continuing with nightly reset)" >&2
+      fi
       /home/dev/.nix-profile/bin/reset-workspace --yes
     '';
   };
@@ -1477,6 +1491,7 @@ Check:
     gh gnupg pinentry-curses
     python314 ffmpeg uv
     xvfb  # Provides `Xvfb`; prebuilt Cypress spawns it for headless e2e
+    ffEapRoot
   ];
 
   # SSH server

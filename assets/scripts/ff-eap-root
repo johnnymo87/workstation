@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# ff-eap-root -- fast-forward devbox's ~/projects/eng-agent-platform checkout,
+# or skip loudly without failing the nightly reset.
+#
+# WHY: devbox's ~/projects/eng-agent-platform checkout runs stall-watch on a
+# 4-minute timer (`stallwatch/run.sh`) directly from the root checkout, with no
+# automatic updater. When it lags cloudbox, devbox's stall-watch runs stale
+# code. Invoked nightly by devbox's 03:00 ET `nightly-restart-background`
+# service (alongside goose-cutover@sync-nightly-1) so the next stall-watch tick
+# picks up merged main.
+#
+# CONTRACT: this script only ever FAST-FORWARDS `main`. It never resets,
+# stashes, cleans, checks out, or discards local changes or untracked files.
+# If the checkout is missing, off `main`, has uncommitted tracked changes, has
+# diverged (local commits), or has an untracked file colliding with an incoming
+# path, it logs a loud WARNING and exits 0 leaving the tree untouched.
+#
+# Deliberately NOT skipping on non-colliding untracked files (e.g.
+# `.beads.gate.lock`): `git status --porcelain --untracked-files=no` catches
+# tracked dirt, and `git merge --ff-only` refuses any colliding untracked file
+# without modifying it.
+#
+# Test seams (used by test-ff-eap-root.sh):
+#   EAP_ROOT              repo to operate on         (default ~/projects/eng-agent-platform)
+#   FF_EAP_FETCH_TIMEOUT  seconds for git fetch      (default 60)
+#   FF_EAP_LOCK_FILE      flock path                 (default $XDG_RUNTIME_DIR/ff-eap-root.lock)
+#   FF_EAP_GH_TOKEN_FILE  GitHub token file for https (default /run/secrets/github_api_token)
+#
+# Exit codes:
+#   0 = fast-forwarded, already current, or a known skip (logged as WARNING)
+#   1 = operational error (e.g. git fetch failed/timed out); caller guards this
+#       so the nightly reset continues.
+
+set -o errexit -o nounset -o pipefail
+
+EAP_ROOT="${EAP_ROOT:-$HOME/projects/eng-agent-platform}"
+FF_EAP_FETCH_TIMEOUT="${FF_EAP_FETCH_TIMEOUT:-60}"
+FF_EAP_LOCK_FILE="${FF_EAP_LOCK_FILE:-${XDG_RUNTIME_DIR:-/tmp}/ff-eap-root.lock}"
+FF_EAP_GH_TOKEN_FILE="${FF_EAP_GH_TOKEN_FILE:-/run/secrets/github_api_token}"
+
+# Never let git try to prompt for credentials from a headless service.
+export GIT_TERMINAL_PROMPT=0
+
+# Support both SSH remotes (projects.nix default: git@github.com:...) and
+# HTTPS remotes (via gh auth git-credential + GH_TOKEN).
+if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -x "$HOME/.local/bin/git-ssh-github" ]; then
+  export GIT_SSH_COMMAND="$HOME/.local/bin/git-ssh-github"
+fi
+if [ -z "${GH_TOKEN:-}" ] && [ -r "$FF_EAP_GH_TOKEN_FILE" ]; then
+  GH_TOKEN="$(tr -d '[:space:]' < "$FF_EAP_GH_TOKEN_FILE")"
+  export GH_TOKEN
+fi
+
+log() { echo "ff-eap-root: $*"; }
+warn() { echo "ff-eap-root: WARNING: $*" >&2; }
+
+if [ ! -d "$EAP_ROOT/.git" ] && [ ! -f "$EAP_ROOT/.git" ]; then
+  warn "no git repo at $EAP_ROOT; skipping"
+  exit 0
+fi
+
+cd "$EAP_ROOT"
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$FF_EAP_LOCK_FILE"
+  flock -n 9 || { warn "already running (lock busy: $FF_EAP_LOCK_FILE); skipping"; exit 0; }
+fi
+
+if ! timeout "$FF_EAP_FETCH_TIMEOUT" git fetch --quiet origin main 2>&1; then
+  warn "git fetch origin main failed or timed out after ${FF_EAP_FETCH_TIMEOUT}s; skipping"
+  exit 1
+fi
+
+# Guard: only ever fast-forward `main` itself (not a feature branch or detached HEAD).
+branch="$(git symbolic-ref --short -q HEAD || true)"
+if [ "$branch" != "main" ]; then
+  behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo unknown)"
+  warn "not on main (on '${branch:-detached HEAD}', behind origin/main by $behind); skipping"
+  exit 0
+fi
+
+# Guard: skip loudly if tracked files have unstaged or staged modifications.
+# Untracked files are deliberately allowed unless they collide with an incoming
+# path, in which case `git merge --ff-only` below refuses without touching them.
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo unknown)"
+  warn "working tree has uncommitted tracked changes (behind origin/main by $behind); skipping"
+  exit 0
+fi
+
+local_rev="$(git rev-parse HEAD)"
+remote_rev="$(git rev-parse origin/main)"
+if [ "$local_rev" = "$remote_rev" ]; then
+  log "already up to date ($(git rev-parse --short HEAD))"
+  exit 0
+fi
+
+# Guard: skip loudly if local branch has commits not on origin/main (ahead or diverged).
+if ! git merge-base --is-ancestor "$local_rev" "$remote_rev"; then
+  ahead="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo unknown)"
+  behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo unknown)"
+  warn "diverged from origin/main (ahead by $ahead, behind by $behind); skipping"
+  exit 0
+fi
+
+old_short="$(git rev-parse --short HEAD)"
+behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo unknown)"
+
+# -c submodule.recurse=false ensures merge never mutates submodule checkouts.
+if ! git -c submodule.recurse=false merge --ff-only origin/main; then
+  warn "fast-forward refused (local changes or untracked files in the way, behind by $behind); skipping"
+  exit 0
+fi
+
+new_short="$(git rev-parse --short HEAD)"
+log "fast-forwarded $old_short..$new_short ($behind commits) to origin/main"
+exit 0
