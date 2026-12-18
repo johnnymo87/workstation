@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Goose PreToolUse poll-guard hook & classifier.
+"""Goose PreToolUse & UserPromptSubmit poll-guard hook & classifier.
 
 Detects long sleeps, blocking watch commands (`gh pr checks --watch`,
 `gh run watch`), shell polling loops, repeated sleep streaks, and deprecated
 polling scripts in worker sessions, logs telemetry to JSONL, and (only when
 explicitly put in `enforce` mode by unit env) denies with a context-aware
 redirect pointing to lgtm-shepherd (`agent-wait add --watch`), `agent-wait`,
-or `swarm_schedule`.
+or `swarm_schedule`. Also handles `UserPromptSubmit` / `SessionStart` hooks
+to clear streak and recent-command state across turn boundaries.
 
 Design & safety invariants:
   - Installed in goose-serve's dedicated WorkingDirectory
@@ -41,7 +42,7 @@ from typing import Any
 LONG_SLEEP_SEC = 60.0
 LAST_CMD_TTL_SEC = 120.0
 STREAK_MIN_SLEEP_SEC = 15.0
-STREAK_WINDOW_SEC = 600.0
+STREAK_WINDOW_SEC = 300.0
 STREAK_MIN_COUNT = 3
 STREAK_MIN_TOTAL_SEC = 90.0
 STREAK_PAIR_MIN_COUNT = 2
@@ -1099,6 +1100,15 @@ def _save_streak_state(
         pass
 
 
+def _clear_streak_state(state_dir: Path, session_id: str) -> None:
+    try:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
+        p = state_dir / "streaks" / f"{safe_id}.json"
+        p.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def _append_event(state_dir: Path, event: dict[str, Any]) -> None:
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -1118,6 +1128,15 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
     state_dir = _state_dir()
     mode = resolve_mode(state_dir)
     if mode == "off":
+        return 0, ""
+
+    event = str(payload.get("event") or "")
+    if event in ("UserPromptSubmit", "SessionStart"):
+        session_id = str(payload.get("session_id") or "")
+        if session_id:
+            _clear_streak_state(state_dir, session_id)
+        return 0, ""
+    if event and event != "PreToolUse":
         return 0, ""
 
     tool_name = str(payload.get("tool_name") or "")

@@ -1,4 +1,4 @@
-# Goose PreToolUse poll-guard plugin (cloudbox workers, Phase 1 log-only).
+# Goose PreToolUse & UserPromptSubmit poll-guard plugin (cloudbox workers).
 #
 # Deploys the project-scope plugin inside goose-serve's dedicated working
 # directory (~/.local/state/goose-serve/.agents/plugins/poll-guard/hooks/hooks.json)
@@ -40,6 +40,17 @@ let
               command = "${config.home.profileDirectory}/bin/goose-poll-guard";
               timeout = 5;
               on_failure = "allow";
+            }
+          ];
+        }
+      ];
+      UserPromptSubmit = [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = "${config.home.profileDirectory}/bin/goose-poll-guard";
+              timeout = 5;
             }
           ];
         }

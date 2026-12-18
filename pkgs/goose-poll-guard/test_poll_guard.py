@@ -475,7 +475,7 @@ class ClassifierTests(unittest.TestCase):
         # Second 30s (total 60s < 90s) -> exempt
         r2 = pg.classify_command("sleep 30", allow_tmp_script_read=False, now_s=1040.0, streak_history=[(1000.0, 30.0)])
         self.assertFalse(r2.matched)
-        # Third 30s within 10m -> streak!
+        # Third 30s within 5m -> streak!
         r3 = pg.classify_command(
             "sleep 30",
             allow_tmp_script_read=False,
@@ -492,7 +492,7 @@ class ClassifierTests(unittest.TestCase):
         self.assertTrue(r_pair.matched)
         self.assertEqual(r_pair.rule, "sleep_streak")
 
-        # Expired history (>10m ago) does not trigger
+        # Expired history (>5m ago) does not trigger
         r_old = pg.classify_command(
             "sleep 30",
             allow_tmp_script_read=False,
@@ -500,6 +500,32 @@ class ClassifierTests(unittest.TestCase):
             streak_history=[(1000.0, 30.0), (1040.0, 30.0)],
         )
         self.assertFalse(r_old.matched)
+
+    def test_streak_window_300s_fp47(self):
+        # Two prior sleeps at t=1000 (15s) and t=1360 (15s) + third sleep at t=1480 (30s):
+        # 6m gap between t=1000 and t=1360, then 2m gap between t=1360 and t=1480 (FP #47).
+        # Under 300s window (cutoff = 1480 - 300 = 1180), t=1000 is expired, leaving only
+        # 1 prior sleep (15s) + current sleep (30s) = 2 sleeps, 45s total -> does NOT trigger.
+        r_fp47 = pg.classify_command(
+            "sleep 30",
+            allow_tmp_script_read=False,
+            now_s=1480.0,
+            streak_history=[(1000.0, 15.0), (1360.0, 15.0)],
+            recent_context="gh pr checks 42",
+        )
+        self.assertFalse(r_fp47.matched, "FP #47 timestamps must not trigger sleep_streak under 300s window")
+
+        # Three sleeps within 300s (e.g. t=1000, 1060, 1120) STILL trigger sleep_streak
+        r_streak = pg.classify_command(
+            "sleep 30",
+            allow_tmp_script_read=False,
+            now_s=1120.0,
+            streak_history=[(1000.0, 30.0), (1060.0, 30.0)],
+            recent_context="gh pr checks 42",
+        )
+        self.assertTrue(r_streak.matched)
+        self.assertEqual(r_streak.rule, "sleep_streak")
+        self.assertEqual(r_streak.wait_kind, "pr_poll")
 
     def test_deprecated_monitor_pr_caught(self):
         res = pg.classify_command(
@@ -888,6 +914,89 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["wait_kind"], "generic_sleep")
+
+    def test_user_prompt_submit_resets_streak_and_last_cmd_across_turns(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"}
+        streak_file = self.state_dir / "streaks" / "w1.json"
+
+        # Turn 1: gh pr checks 77, sleep 30, sleep 30 (2 sleeps accumulated, last_cmd = gh pr checks 77)
+        self.assertEqual(self._run_hook(self._payload("gh pr checks 77"), extra_env=env).returncode, 0)
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+        self.assertTrue(streak_file.exists())
+
+        # Turn boundary: UserPromptSubmit hook
+        ups_payload = {
+            "event": "UserPromptSubmit",
+            "session_id": "w1",
+            "message": "woke up",
+            "working_dir": "/home/dev/projects/foo",
+        }
+        res_ups = self._run_hook(ups_payload, extra_env=env)
+        self.assertEqual(res_ups.returncode, 0)
+        self.assertEqual(res_ups.stdout, "")
+        self.assertEqual(res_ups.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists(), "UserPromptSubmit must never log events")
+        self.assertFalse(streak_file.exists(), "streak file must be removed by UserPromptSubmit")
+
+        # Turn 2: sleep 30 -> allowed (streak was reset, so count is 1, not 3!)
+        res_turn2_sleep30 = self._run_hook(self._payload("sleep 30"), extra_env=env)
+        self.assertEqual(res_turn2_sleep30.returncode, 0)
+        self.assertFalse((self.state_dir / "events.jsonl").exists(), "sleep count is 1 after reset, must not trigger")
+
+        # Turn 2: sleep 60 -> matches long_sleep, with wait_kind == "generic_sleep" (not stale "pr_poll" from Turn 1!)
+        res_turn2_sleep60 = self._run_hook(self._payload("sleep 60"), extra_env=env)
+        self.assertEqual(res_turn2_sleep60.returncode, 0)
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["rule"], "long_sleep")
+        self.assertEqual(events[0]["wait_kind"], "generic_sleep")
+
+    def test_user_prompt_submit_without_streak_file_exits_zero(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
+        ups_payload = {
+            "event": "UserPromptSubmit",
+            "session_id": "untagged_sess",
+            "message": "hello",
+            "working_dir": "/home/dev/projects/foo",
+        }
+        res = self._run_hook(ups_payload, extra_env=env)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_user_prompt_submit_in_enforce_mode_never_blocks(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
+        streak_file = self.state_dir / "streaks" / "w1.json"
+        # Seed a streak file
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertTrue(streak_file.exists())
+
+        ups_payload = {
+            "event": "UserPromptSubmit",
+            "session_id": "w1",
+            "message": "user prompt here",
+            "working_dir": "/home/dev/projects/foo",
+        }
+        res = self._run_hook(ups_payload, extra_env=env)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        self.assertFalse(streak_file.exists())
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_unknown_hook_event_is_safe_noop(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
+        res = self._run_hook(
+            {"event": "PostToolUse", "session_id": "w1", "tool_name": "shell"},
+            extra_env=env,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
 
 
 if __name__ == "__main__":
