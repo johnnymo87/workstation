@@ -13,10 +13,12 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.63.0, on top of tag v1.63.0; all platforms):
+# THE PATCHES (fork branch patched/v1.64.0, on top of tag v1.64.0; all platforms):
 #
-# CARRIED / ADAPTED FOR v1.63.0 (from v1.62.0 stack; patch 20 / R20 dropped as
-# absorbed by upstream #14144; all other patches carried cleanly):
+# CARRIED / ADAPTED FOR v1.64.0 (from v1.63.0 stack, no patches dropped;
+# adapted for upstream #13956 ProcessExit Display / legacy stdio handshake retry,
+# #14200 ACP OTel traceparent, #14212 session_context imports, and #14122
+# ProviderMetadata fields in rolling_memory tests):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
