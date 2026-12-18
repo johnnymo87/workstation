@@ -1253,9 +1253,13 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
         return 0, ""
 
     event = str(payload.get("event") or "")
-    if event in ("UserPromptSubmit", "SessionStart"):
+    if event in ("UserPromptSubmit", "SessionStart", "Stop"):
         session_id = str(payload.get("session_id") or "")
-        if session_id:
+        # Goose's turn-start UserPromptSubmit (session.rs) always sets
+        # working_dir, whereas mid-turn steers (ops_steer.rs) omit it. Only
+        # clear streak state on genuine turn boundaries so an incoming steer
+        # mid-turn cannot reset an active in-turn sleep streak.
+        if session_id and (event != "UserPromptSubmit" or bool(payload.get("working_dir"))):
             _clear_streak_state(state_dir, session_id)
         return 0, ""
     if event and event != "PreToolUse":

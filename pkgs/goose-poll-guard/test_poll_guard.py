@@ -1029,6 +1029,25 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertFalse(streak_file.exists())
         self.assertFalse((self.state_dir / "events.jsonl").exists())
 
+    def test_user_prompt_submit_mid_turn_steer_preserves_streak(self):
+        env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+        self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
+
+        # Mid-turn steer emits UserPromptSubmit without working_dir (ops_steer.rs)
+        steer_payload = {
+            "event": "UserPromptSubmit",
+            "session_id": "w1",
+            "message": "mid-turn steer",
+        }
+        res = self._run_hook(steer_payload, extra_env=env)
+        self.assertEqual(res.returncode, 0)
+        self.assertTrue((self.state_dir / "streaks" / "w1.json").exists())
+
+        # Third sleep 30 in the same turn still triggers sleep_streak
+        res2 = self._run_hook(self._payload("sleep 30"), extra_env=env)
+        self.assertEqual(res2.returncode, 2)
+
     def test_unknown_hook_event_is_safe_noop(self):
         env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
         res = self._run_hook(
