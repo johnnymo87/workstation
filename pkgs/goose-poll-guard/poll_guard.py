@@ -407,17 +407,114 @@ def _split_raw_segments_with_prev(code: str) -> list[tuple[str, str | None]]:
     return segments
 
 
-def _extract_ephemeral_creation(seg: str) -> tuple[str, str | None] | None:
+def _first_positional_arg(tokens: list[str], val_flags: set[str]) -> str:
+    """Return the first non-flag positional token, skipping known value-taking flags."""
+    k = 0
+    while k < len(tokens):
+        tok = tokens[k]
+        if tok == "--":
+            k += 1
+            return tokens[k].strip("'\"") if k < len(tokens) else ""
+        if tok.startswith("-"):
+            if "=" in tok:
+                k += 1
+            elif tok in val_flags:
+                k += 2
+            else:
+                k += 1
+            continue
+        return tok.strip("'\"")
+    return ""
+
+
+def _strip_shell_comments(code: str) -> str:
+    """Strip `#` comments outside quotes while preserving quoted strings."""
+    out: list[str] = []
+    in_sq = False
+    in_dq = False
+    escaped = False
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if escaped:
+            out.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+            out.append(ch)
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_sq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(", "{")):
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _target_aliases(target: str) -> list[str]:
+    """Expand a variable target (`$A` or `${A}`) to both shell forms."""
+    m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", target)
+    if m:
+        name = m.group(1)
+        return [f"${name}", f"${{{name}}}"]
+    return [target] if target else []
+
+
+def _extract_ephemeral_creation(seg: str) -> tuple[str, list[str]] | None:
     """Check if simple-command segment creates an ephemeral live-test resource.
 
-    Returns (family, target_token) or None.
+    Returns (family, target_tokens) or None.
     family is one of "kubectl-ate", "kubectl", "docker".
-    target_token is the stripped target resource name, or None for unnamed docker run.
+    target_tokens is a non-empty list of resource names / shell variable references
+    that the subsequent loop must reference.
     """
     seg_clean = seg.strip().lstrip("({").rstrip(")}").strip()
+    captured_var: str | None = None
+    # Unwrap `VAR=$(...)` / `VAR="$(...)"` / `export VAR=$(...)` / `local VAR=$(...)`
+    m_assign = re.match(
+        r"^(?:(?:export|local|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=\"?\$\((.+)\)\"?$",
+        seg_clean,
+        re.DOTALL,
+    )
+    if m_assign:
+        captured_var = m_assign.group(1)
+        seg_clean = m_assign.group(2).strip()
+
     verb, args = _command_verb_and_args(seg_clean)
     if not verb or not args:
         return None
+
+    family: str | None = None
+    explicit_target = ""
 
     if verb == "kubectl-ate":
         j = 0
@@ -431,12 +528,11 @@ def _extract_ephemeral_creation(seg: str) -> tuple[str, str | None] | None:
                 j += 1
         sub = args[j:]
         if len(sub) >= 2 and sub[0] == "create" and sub[1] == "actor":
-            target = ""
-            for a in sub[2:]:
-                if not a.startswith("-"):
-                    target = a.strip("'\"")
-                    break
-            return "kubectl-ate", target
+            family = "kubectl-ate"
+            explicit_target = _first_positional_arg(
+                sub[2:],
+                val_flags | {"--template", "-t", "-f", "--filename"},
+            )
 
     elif verb == "kubectl":
         j = 0
@@ -449,20 +545,16 @@ def _extract_ephemeral_creation(seg: str) -> tuple[str, str | None] | None:
             else:
                 j += 1
         sub = args[j:]
+        kubectl_sub_val_flags = val_flags | {
+            "--image", "--restart", "-o", "--output", "--from",
+            "-l", "--labels", "--env", "--port", "--overrides", "-f", "--filename",
+        }
         if len(sub) >= 1 and sub[0] == "run":
-            target = ""
-            for a in sub[1:]:
-                if not a.startswith("-"):
-                    target = a.strip("'\"")
-                    break
-            return "kubectl", target
-        if len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
-            target = ""
-            for a in sub[2:]:
-                if not a.startswith("-"):
-                    target = a.strip("'\"")
-                    break
-            return "kubectl", target
+            family = "kubectl"
+            explicit_target = _first_positional_arg(sub[1:], kubectl_sub_val_flags)
+        elif len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
+            family = "kubectl"
+            explicit_target = _first_positional_arg(sub[2:], kubectl_sub_val_flags)
 
     elif verb == "docker":
         j = 0
@@ -476,20 +568,31 @@ def _extract_ephemeral_creation(seg: str) -> tuple[str, str | None] | None:
                 j += 1
         sub = args[j:]
         if len(sub) >= 1 and sub[0] == "run":
-            target: str | None = None
+            family = "docker"
             k = 1
             while k < len(sub):
                 arg = sub[k]
                 if arg == "--name" and k + 1 < len(sub):
-                    target = sub[k + 1].strip("'\"")
+                    explicit_target = sub[k + 1].strip("'\"")
                     break
-                elif arg.startswith("--name="):
-                    target = arg.split("=", 1)[1].strip("'\"")
+                if arg.startswith("--name="):
+                    explicit_target = arg.split("=", 1)[1].strip("'\"")
                     break
                 k += 1
-            return "docker", target
 
-    return None
+    if family is None:
+        return None
+
+    targets: list[str] = []
+    if explicit_target:
+        targets.extend(_target_aliases(explicit_target))
+    if captured_var:
+        for alias in _target_aliases(f"${captured_var}"):
+            if alias not in targets:
+                targets.append(alias)
+    if not targets:
+        return None
+    return family, targets
 
 
 def _matches_ephemeral_harness(prefix_raw: str, loop_raw: str, loop_masked: str) -> bool:
@@ -498,21 +601,8 @@ def _matches_ephemeral_harness(prefix_raw: str, loop_raw: str, loop_masked: str)
         return False
 
     segments = _split_raw_segments_with_prev(prefix_raw)
-    creations: list[tuple[str, str | None]] = []
-    prev_verb = ""
-    is_false_chain = False
-
-    for seg, prev_op in segments:
-        verb, _ = _command_verb_and_args(seg)
-        if prev_op == "&&":
-            if prev_verb == "false" or is_false_chain:
-                is_false_chain = True
-                prev_verb = "false"
-                continue
-        else:
-            is_false_chain = False
-        prev_verb = verb
-
+    creations: list[tuple[str, list[str]]] = []
+    for seg, _prev_op in segments:
         creation = _extract_ephemeral_creation(seg)
         if creation is not None:
             creations.append(creation)
@@ -520,27 +610,17 @@ def _matches_ephemeral_harness(prefix_raw: str, loop_raw: str, loop_masked: str)
     if not creations:
         return False
 
-    for family, target in creations:
-        if family == "kubectl-ate":
-            if "kubectl-ate" in loop_masked:
-                if not target:
+    loop_no_comments = _strip_shell_comments(loop_raw)
+    for family, targets in creations:
+        if family not in loop_masked:
+            continue
+        for target in targets:
+            if target.startswith("${") and target.endswith("}"):
+                if target in loop_no_comments:
                     return True
+            else:
                 pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
-                if re.search(pat, loop_raw):
-                    return True
-        elif family == "kubectl":
-            if "kubectl" in loop_masked:
-                if not target:
-                    return True
-                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
-                if re.search(pat, loop_raw):
-                    return True
-        elif family == "docker":
-            if "docker" in loop_masked or not bool(_EXTERNAL_POLL_TARGET_RE.search(loop_masked)):
-                if not target:
-                    return True
-                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
-                if re.search(pat, loop_raw):
+                if re.search(pat, loop_no_comments):
                     return True
 
     return False
@@ -1059,7 +1139,7 @@ def _read_invoked_tmp_scripts(outer_code: str) -> list[tuple[str, str]]:
                     break
                 flags.append(arg)
                 flag_body = arg.lstrip("-+")
-                if "n" in flag_body:
+                if arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:]:
                     syntax_check = True
                 takes_opt_arg = (
                     arg in ("-o", "+o", "-O", "+O")
@@ -1068,7 +1148,7 @@ def _read_invoked_tmp_scripts(outer_code: str) -> list[tuple[str, str]]:
                 j += 1
                 if takes_opt_arg and j < len(args):
                     opt_val = args[j]
-                    if opt_val == "noexec":
+                    if arg.startswith("-") and opt_val == "noexec":
                         syntax_check = True
                     j += 1
 

@@ -288,14 +288,23 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(res_docker_my_box.matched, f"should be exempt: {cmd_docker_my_box}")
         self.assertEqual(res_docker_my_box.exempt_reason, "live_test_harness")
 
-        # 11. docker run -d img (unnamed) with local readiness check (curl localhost)
-        cmd_docker_local = (
-            'docker run -d img; '
-            'for i in $(seq 1 60); do curl -s localhost:8080 && break; sleep 5; done'
+        # 11. CID=$(docker run ...) captured container ID checked via docker logs $CID
+        cmd_docker_cid = (
+            'CID=$(docker run -d img); '
+            'for i in $(seq 1 60); do docker logs "$CID" | grep -q READY && break; sleep 5; done'
         )
-        res_docker_local = pg.classify_command(cmd_docker_local, allow_tmp_script_read=False)
-        self.assertFalse(res_docker_local.matched, f"should be exempt: {cmd_docker_local}")
-        self.assertEqual(res_docker_local.exempt_reason, "live_test_harness")
+        res_docker_cid = pg.classify_command(cmd_docker_cid, allow_tmp_script_read=False)
+        self.assertFalse(res_docker_cid.matched, f"should be exempt: {cmd_docker_cid}")
+        self.assertEqual(res_docker_cid.exempt_reason, "live_test_harness")
+
+        # 12. A=$(kubectl-ate create actor ...) captured actor checked via kubectl-ate logs "$A"
+        cmd_ate_capture = (
+            'A=$(kubectl-ate create actor -a ns --template=t); '
+            'for i in $(seq 1 60); do kubectl-ate logs actor "$A" | grep -q DONE && break; sleep 5; done'
+        )
+        res_ate_capture = pg.classify_command(cmd_ate_capture, allow_tmp_script_read=False)
+        self.assertFalse(res_ate_capture.matched, f"should be exempt: {cmd_ate_capture}")
+        self.assertEqual(res_ate_capture.exempt_reason, "live_test_harness")
 
     def test_live_test_harness_negative_and_anti_bypass(self):
         # 1. trap cleanup EXIT alone does NOT exempt
@@ -401,6 +410,30 @@ class ClassifierTests(unittest.TestCase):
         )
         res_ate_mismatch = pg.classify_command(cmd_ate_mismatch, allow_tmp_script_read=False)
         self.assertTrue(res_ate_mismatch.matched, "mismatched target in loop must be caught")
+
+        # 15. Unnamed docker run must NOT exempt arbitrary external curl loops
+        cmd_unnamed_docker_curl = (
+            'docker run -d alpine true; '
+            'for i in $(seq 1 90); do curl -s https://ci.example.com/status && break; sleep 5; done'
+        )
+        res_unnamed = pg.classify_command(cmd_unnamed_docker_curl, allow_tmp_script_read=False)
+        self.assertTrue(res_unnamed.matched, "unnamed docker run must NOT exempt external curl loop")
+
+        # 16. kubectl run -n prod x must extract 'x' (not 'prod') so polling deploy/api -n prod is NOT exempt
+        cmd_k8s_ns_flag = (
+            'kubectl run -n prod x --image=alpine; '
+            'for i in $(seq 1 90); do kubectl get deploy api -n prod && break; sleep 5; done'
+        )
+        res_ns_flag = pg.classify_command(cmd_k8s_ns_flag, allow_tmp_script_read=False)
+        self.assertTrue(res_ns_flag.matched, "namespace flag value must not be treated as created target name")
+
+        # 17. Comment mentioning target name inside loop must NOT satisfy linkage
+        cmd_comment_link = (
+            'kubectl-ate create actor my-actor; '
+            'for i in $(seq 1 90); do kubectl-ate logs actor other-actor # my-actor\n sleep 5; done'
+        )
+        res_comment_link = pg.classify_command(cmd_comment_link, allow_tmp_script_read=False)
+        self.assertTrue(res_comment_link.matched, "target name only in loop comment must NOT satisfy linkage")
 
     def test_container_entrypoint_sleep_exempt(self):
         for cmd in [
@@ -523,9 +556,11 @@ class ClassifierTests(unittest.TestCase):
             res = pg.classify_command(comment_cmd, allow_tmp_script_read=True)
             self.assertFalse(res.matched, "Comment mention should not trigger script inspection")
 
-            # 4. bash -n syntax check does not read script
+            # 4. bash -n / -o noexec syntax check does not read script
             for check_cmd in [
                 f"bash -n {poll_path}",
+                f"bash -en {poll_path}",
+                f"bash -o noexec {poll_path}",
                 f"{cleanup_path}; bash -n {poll_path}",
             ]:
                 res = pg.classify_command(check_cmd, allow_tmp_script_read=True)
@@ -545,6 +580,11 @@ class ClassifierTests(unittest.TestCase):
                 f"bash -o pipefail {poll_path}",
                 f"bash -euo pipefail {poll_path}",
                 f"bash +e {poll_path}",
+                f"bash +n {poll_path}",
+                f"bash +o noexec {poll_path}",
+                f"bash --norc {poll_path}",
+                f"bash --login {poll_path}",
+                f"bash --noprofile --norc {poll_path}",
                 f"stdbuf -oL {poll_path}",
                 f"stdbuf -o L bash {poll_path}",
             ]:
