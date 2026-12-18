@@ -207,6 +207,82 @@ class ClassifierTests(unittest.TestCase):
         finally:
             os.unlink(script_path)
 
+    def test_invoked_tmp_script_quote_masking_and_segment_filtering(self):
+        # Benign script: runs quick cleanup, no sleep/loops
+        with tempfile.NamedTemporaryFile("w", dir="/tmp", suffix=".sh", delete=False) as f:
+            f.write("#!/usr/bin/env bash\necho cleanup done\n")
+            cleanup_path = f.name
+        # Polling script: contains poll loop
+        with tempfile.NamedTemporaryFile("w", dir="/tmp", suffix=".sh", delete=False) as f:
+            f.write("#!/usr/bin/env bash\nfor i in $(seq 1 30); do gh pr view 1; sleep 60; done\n")
+            poll_path = f.name
+        try:
+            # 1. Quoted /tmp/*.sh mention in bd note or echo alongside invoked cleanup script (FP #2)
+            for prose_cmd in [
+                f'{cleanup_path} pre1; bd note proj-1 "Verify scripts: {poll_path} <tmpl> <suffix>"',
+                f'{cleanup_path}; echo "Will run {poll_path} later"',
+            ]:
+                res = pg.classify_command(prose_cmd, allow_tmp_script_read=True)
+                self.assertFalse(res.matched, f"Quoted prose should not trigger inspection: {prose_cmd}")
+
+            # 2. Unquoted /tmp/*.sh in unrelated segment (rm/ls) alongside invoked cleanup script
+            for unrelated_cmd in [
+                f"{cleanup_path}; rm {poll_path}",
+                f"{cleanup_path}; ls -l {poll_path}",
+            ]:
+                res = pg.classify_command(unrelated_cmd, allow_tmp_script_read=True)
+                self.assertFalse(res.matched, f"Unrelated non-invoking command should not read script: {unrelated_cmd}")
+
+            # 3. Comment alongside invoked cleanup script
+            comment_cmd = f"{cleanup_path}\n# {poll_path}"
+            res = pg.classify_command(comment_cmd, allow_tmp_script_read=True)
+            self.assertFalse(res.matched, "Comment mention should not trigger script inspection")
+
+            # 4. bash -n syntax check does not read script
+            for check_cmd in [
+                f"bash -n {poll_path}",
+                f"{cleanup_path}; bash -n {poll_path}",
+            ]:
+                res = pg.classify_command(check_cmd, allow_tmp_script_read=True)
+                self.assertFalse(res.matched, f"Syntax check should not read script: {check_cmd}")
+
+            # 5. Direct invocation, shell invocation, and cp/sed-then-invoke ARE caught
+            for caught_cmd in [
+                f"{poll_path}",
+                f"timeout 420 {poll_path}",
+                f"env FOO=1 {poll_path}",
+                f"bash {poll_path}",
+                f"sh {poll_path}",
+                f"source {poll_path}",
+                f". {poll_path}",
+                f"cp {poll_path} /tmp/nonexistent-cp-test.sh && /tmp/nonexistent-cp-test.sh",
+                f"sed 's/1/2/g' {poll_path} > /tmp/nonexistent-sed-test.sh; bash /tmp/nonexistent-sed-test.sh",
+            ]:
+                res = pg.classify_command(caught_cmd, allow_tmp_script_read=True)
+                self.assertTrue(res.matched, f"Invocation should be caught: {caught_cmd}")
+                self.assertEqual(res.source, "tmp_script")
+
+            # 6. systemd-run --no-block
+            # Invocation inside detached systemd-run is skipped
+            for detached_cmd in [
+                f"systemd-run --user --unit=bg-job --no-block --collect bash {poll_path}",
+                f"systemd-run --user --unit=bg-job --no-block --collect {poll_path}",
+            ]:
+                res = pg.classify_command(detached_cmd, allow_tmp_script_read=True)
+                self.assertFalse(res.matched, f"Detached systemd-run invocation should be skipped: {detached_cmd}")
+
+            # Invocation outside detached systemd-run segment IS caught
+            for mixed_cmd in [
+                f"systemd-run --user --unit=bg-job --no-block --collect echo hi; bash {poll_path}",
+                f"systemd-run --user --unit=bg-job --no-block --collect echo hi; {poll_path}",
+            ]:
+                res = pg.classify_command(mixed_cmd, allow_tmp_script_read=True)
+                self.assertTrue(res.matched, f"Invocation outside detached systemd-run should be caught: {mixed_cmd}")
+                self.assertEqual(res.source, "tmp_script")
+        finally:
+            os.unlink(cleanup_path)
+            os.unlink(poll_path)
+
     def test_sleep_streak_triggers_on_third_call_or_90s_pair(self):
         # Single 30s -> exempt
         r1 = pg.classify_command("sleep 30", allow_tmp_script_read=False, now_s=1000.0, streak_history=[])

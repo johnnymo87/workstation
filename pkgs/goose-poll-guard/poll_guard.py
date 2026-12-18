@@ -91,6 +91,7 @@ _EXTERNAL_POLL_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _DETACHED_SYSTEMD_RE = re.compile(r"\bsystemd-run\b[^\n]*--no-block")
+_TMP_SH_PATH_RE = re.compile(r"^/tmp/[A-Za-z0-9._/-]+\.sh$")
 _UNIT_MULT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -228,8 +229,8 @@ def _strip_comments_and_extract_segments(code: str) -> list[str]:
     return segments
 
 
-def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
-    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (verb, args)."""
+def _command_raw_token_and_args(seg: str) -> tuple[str, list[str]]:
+    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (raw_cmd, args)."""
     tokens = seg.split()
     idx = 0
     while idx < len(tokens):
@@ -252,7 +253,13 @@ def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
         break
     if idx >= len(tokens):
         return "", []
-    return os.path.basename(tokens[idx]), tokens[idx + 1 :]
+    return tokens[idx], tokens[idx + 1 :]
+
+
+def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
+    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (verb, args)."""
+    raw_cmd, args = _command_raw_token_and_args(seg)
+    return os.path.basename(raw_cmd) if raw_cmd else "", args
 
 
 def split_heredocs(cmd: str) -> tuple[str, list[tuple[str, str, bool]]]:
@@ -661,33 +668,111 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
 
 def _read_invoked_tmp_scripts(outer_code: str) -> list[tuple[str, str]]:
     """Read small existing /tmp/*.sh scripts invoked (or template-copied then invoked) by outer_code."""
-    if _DETACHED_SYSTEMD_RE.search(outer_code):
-        return []
-    invokes_tmp = False
+    invoked_paths: list[str] = []
+    seen_invoked: set[str] = set()
+    template_sources: dict[str, list[str]] = {}
+
+    def add_invoked(path_str: str) -> None:
+        if path_str not in seen_invoked:
+            seen_invoked.add(path_str)
+            invoked_paths.append(path_str)
+
     for seg in _strip_comments_and_extract_segments(outer_code):
         if _DETACHED_SYSTEMD_RE.search(seg):
             continue
-        if re.search(
-            r"(?:^|\s)(?:(?:bash|sh|dash|zsh|source|\.)\s+(?!-[a-zA-Z]*n\b)|timeout\s+\S+\s+(?:(?:bash|sh)\s+)?)?/tmp/[A-Za-z0-9._/-]+\.sh\b",
-            seg,
-        ):
-            if not re.match(r"^\s*(?:cat|ls|rm|wc|head|tail|chmod|grep|rg|sed|cp|mv|stat|file)\b", seg):
-                invokes_tmp = True
-                break
-    if not invokes_tmp:
+
+        # Template-copy redirects: e.g. sed ... > /tmp/dst.sh or cat ... >> /tmp/dst.sh
+        for m in re.finditer(r"(?:^|\s|[0-9])(?:>>|>)\s*(/tmp/[A-Za-z0-9._/-]+\.sh)\b", seg):
+            dst = m.group(1)
+            all_tmp_sh = re.findall(r"(/tmp/[A-Za-z0-9._/-]+\.sh)\b", seg)
+            srcs = [p for p in all_tmp_sh if p != dst]
+            if srcs:
+                template_sources.setdefault(dst, []).extend(srcs)
+
+        raw_cmd, args = _command_raw_token_and_args(seg)
+        if not raw_cmd:
+            continue
+
+        verb = os.path.basename(raw_cmd)
+
+        # Template-copy via cp: e.g. cp /tmp/src.sh /tmp/dst.sh
+        if verb == "cp":
+            cp_args: list[str] = []
+            for a in args:
+                if a.startswith(">") or a.startswith("<"):
+                    break
+                cp_args.append(a)
+            non_flags = [a for a in cp_args if not a.startswith("-")]
+            if len(non_flags) >= 2:
+                dst = non_flags[-1]
+                if _TMP_SH_PATH_RE.match(dst):
+                    srcs = [a for a in non_flags[:-1] if _TMP_SH_PATH_RE.match(a)]
+                    if srcs:
+                        template_sources.setdefault(dst, []).extend(srcs)
+
+        # a) Direct invocation: resolved raw command token matches ^/tmp/...sh$
+        if _TMP_SH_PATH_RE.match(raw_cmd):
+            add_invoked(raw_cmd)
+        # b) Shell/source invocation
+        elif verb in ("bash", "sh", "dash", "zsh"):
+            j = 0
+            flags: list[str] = []
+            while j < len(args) and args[j].startswith("-"):
+                flags.append(args[j])
+                if args[j] == "--":
+                    j += 1
+                    break
+                j += 1
+            if any("n" in f.lstrip("-") for f in flags if not f.startswith("--")):
+                # syntax-check bash -n: ignore
+                pass
+            elif j < len(args):
+                candidate = args[j]
+                if candidate == "<" and j + 1 < len(args):
+                    candidate = args[j + 1]
+                elif candidate.startswith("<"):
+                    candidate = candidate[1:]
+                if _TMP_SH_PATH_RE.match(candidate):
+                    add_invoked(candidate)
+        elif verb in ("source", "."):
+            j = 0
+            if j < len(args) and args[j] == "--":
+                j += 1
+            if j < len(args):
+                candidate = args[j]
+                if candidate == "<" and j + 1 < len(args):
+                    candidate = args[j + 1]
+                elif candidate.startswith("<"):
+                    candidate = candidate[1:]
+                if _TMP_SH_PATH_RE.match(candidate):
+                    add_invoked(candidate)
+
+    if not invoked_paths:
         return []
 
+    candidate_paths: list[str] = []
+    seen_candidates: set[str] = set()
+
+    def add_candidate(path_str: str) -> None:
+        if path_str not in seen_candidates:
+            seen_candidates.add(path_str)
+            candidate_paths.append(path_str)
+
+    for p in invoked_paths:
+        add_candidate(p)
+        for src in template_sources.get(p, []):
+            add_candidate(src)
+
     out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for m in re.finditer(r"(/tmp/[A-Za-z0-9._/-]+\.sh)\b", outer_code):
-        raw_path = m.group(1)
-        if raw_path in seen:
-            continue
-        seen.add(raw_path)
+    seen_resolved: set[Path] = set()
+    for raw_path in candidate_paths:
         try:
             p = Path(raw_path).resolve()
             if not str(p).startswith("/tmp/") or not p.is_file():
                 continue
+            if p in seen_resolved:
+                continue
+            seen_resolved.add(p)
             if p.stat().st_size > TMP_SCRIPT_MAX_BYTES:
                 continue
             out.append((raw_path, p.read_text(encoding="utf-8", errors="replace")))
