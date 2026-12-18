@@ -38,6 +38,7 @@ pkgs.writeText "honk-models.json" (builtins.toJSON {
     { id = "gemini-3.7-flash"; name = "Gemini 3.7 Flash"; }
     { id = "gemini-4-hydrogen"; name = "Gemini 4 Hydrogen"; }
     { id = "gemini-4-argon"; name = "Gemini 4 Argon"; }
+    { id = "gemini-helium"; name = "Gemini Helium"; }
   ];
   providers.${codexLb.provider} = map (m: { id = m.id; inherit (m) name; }) codexLb.models;
 })

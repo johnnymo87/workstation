@@ -68,6 +68,15 @@ GEMINI_4_NEON_PHASES: list[dict] = [
     {"from": "0001-01-01", "input": 3, "output": 15, "cache_read": 0.15, "cache_write": 0},
     {"from": "2027-01-12", "input": 3, "output": 15, "cache_read": 0.15, "cache_write": 3.75},
 ]
+# Gemini Helium (GA 2026-12-18). $1.50 in / $7.50 out / $0.075 cache read per 1M
+# on Vertex global (non-global regions add 10%, flat across context). Cache
+# writes are free until 2027-01-12, then $1.875/1M. Gemini's implicit cache
+# reports no per-request cache-write tokens today, so the dated phase is carried
+# for completeness and costs nothing until a write is reported.
+GEMINI_HELIUM_PHASES: list[dict] = [
+    {"from": "0001-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 0},
+    {"from": "2027-01-12", "input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 1.875},
+]
 # Shared 3.5 Flash rate (undated: no introductory phase).
 GEMINI_35_FLASH: dict = {"input": 1.5, "output": 9, "cache_read": 0.15, "cache_write": 1.5}
 
@@ -161,6 +170,7 @@ RATES: dict[tuple[str, str], object] = {
     ("google-vertex", "gemini-4-argon"): GEMINI_4_ARGON_PHASES,
     ("google-vertex", "gemini-4-hydrogen"): GEMINI_4_HYDROGEN_PHASES,
     ("google-vertex", "gemini-4-neon"): GEMINI_4_NEON_PHASES,
+    ("google-vertex", "gemini-helium"): GEMINI_HELIUM_PHASES,
     # gemini-3.1-pro-preview: 200K tier VERIFIED REAL via official Google Vertex
     # pricing (whole-request selection above 200K input tokens).
     ("google-vertex", "gemini-3.1-pro-preview"): {
@@ -188,6 +198,7 @@ RATES: dict[tuple[str, str], object] = {
     ("google", "gemini-4-argon"): GEMINI_4_ARGON_PHASES,
     ("google", "gemini-4-hydrogen"): GEMINI_4_HYDROGEN_PHASES,
     ("google", "gemini-4-neon"): GEMINI_4_NEON_PHASES,
+    ("google", "gemini-helium"): GEMINI_HELIUM_PHASES,
     # --- OpenAI ---
     ("openai", "gpt-5.5"): {
         "input": 5, "output": 30, "cache_read": 0.50, "cache_write": 0,

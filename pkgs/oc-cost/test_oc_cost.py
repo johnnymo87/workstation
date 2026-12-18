@@ -435,6 +435,25 @@ class TestRateBookAndCostForMessage(unittest.TestCase):
                 (3, 15, 0.15, 0), provider)
             self.assertEqual(after["cache_write"], 3.75, provider)
 
+    def test_gemini_helium_rates_and_cache_write_phase(self):
+        # 1.5 / 7.5 / cache 0.075; cache writes free until 2027-01-12, then 1.875.
+        for provider in ("google-vertex", "google"):
+            before = oc_cost.rate_for(provider, "gemini-helium", "2027-01-11")
+            after = oc_cost.rate_for(provider, "gemini-helium", "2027-01-12")
+            self.assertEqual(
+                (before["input"], before["output"], before["cache_read"], before["cache_write"]),
+                (1.5, 7.5, 0.075, 0), provider)
+            self.assertEqual(after["cache_write"], 1.875, provider)
+
+    def test_gemini_helium_is_priced_not_unpriced(self):
+        toks = {"input": 1_000_000, "output": 1_000_000, "reasoning": 0,
+                "cache": {"read": 0, "write": 0}}
+        for provider in ("google-vertex", "google"):
+            cost, tier = oc_cost.cost_for_message(
+                provider, "gemini-helium", toks, "2026-12-18")
+            self.assertAlmostEqual(cost, 1.5 + 7.5, places=6)
+            self.assertEqual(tier, "base")
+
     def test_gemini_flash_last_intro_day_is_still_intro(self):
         e = oc_cost.rate_for("google-vertex", "gemini-3.8-flash", "2026-12-31")
         self.assertEqual(e["input"], 0.75)
