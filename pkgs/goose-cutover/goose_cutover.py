@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """goose-cutover: safe cutover for goose pin updates (workstation-6w7i.27.3)."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import fcntl
 import json
 import re
@@ -235,7 +235,17 @@ class RealRunner(Runner):
         flags = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         if nonblocking:
             flags |= fcntl.LOCK_NB
-        f = open(path, "r" if shared else "a+")
+        if shared:
+            try:
+                f = open(path, "r")
+            except FileNotFoundError:
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o644)
+                    f = os.fdopen(fd, "r")
+                except PermissionError:
+                    f = open(path, "r")
+        else:
+            f = open(path, "a+")
         try:
             fcntl.flock(f.fileno(), flags)
             yield f
@@ -2074,12 +2084,7 @@ def run_sync(
                 return 0
 
             try:
-                reset_lock_ctx = (
-                    runner.flock("/tmp/reset-workspace.lock", shared=True, nonblocking=True)
-                    if runner.exists("/tmp/reset-workspace.lock")
-                    else nullcontext()
-                )
-                with reset_lock_ctx:
+                with runner.flock("/tmp/reset-workspace.lock", shared=True, nonblocking=True):
                     try:
                         with runner.hold_dev_lock("/run/user/1000/pull-workstation.lock"):
                             try:

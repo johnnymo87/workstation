@@ -52,6 +52,8 @@ in
     "d /var/lib/goose-cutover/gcroots 0755 dev users - -"
     "d /var/lib/goose-cutover/backups 0755 dev users - -"
     "d /var/lib/goose-cutover/host-reports 0755 dev users - -"
+    # workstation-cb0s: exclude reset-workspace.lock from tmpfiles 10d aging in /tmp
+    "x /tmp/reset-workspace.lock - - - - -"
   ];
 
   systemd.services.goose-cutover-failed = {

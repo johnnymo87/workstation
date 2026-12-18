@@ -1,11 +1,14 @@
 """Strict tests for goose-cutover (L3a, bead workstation-6w7i.27.3)."""
 
 from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from typing import Any, Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1754,6 +1757,65 @@ class RealRunnerHoldDevLockTest(unittest.TestCase):
             self._hold(69, "flock: failed to execute sh: No such file or directory")
         self.assertNotIsInstance(cm.exception, BlockingIOError)
         self.assertIn("rc=69", str(cm.exception))
+
+
+class RealRunnerFlockTest(unittest.TestCase):
+    def test_real_runner_flock_shared_creates_missing_file(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = os.path.join(tmpdir, "missing.lock")
+            self.assertFalse(os.path.exists(missing_path))
+            with runner.flock(missing_path, shared=True, nonblocking=True) as f1:
+                self.assertTrue(os.path.exists(missing_path))
+                self.assertIsNotNone(f1)
+                with runner.flock(missing_path, shared=True, nonblocking=True) as f2:
+                    self.assertIsNotNone(f2)
+                with self.assertRaises(BlockingIOError):
+                    with runner.flock(missing_path, shared=False, nonblocking=True):
+                        pass
+            with runner.flock(missing_path, shared=False, nonblocking=True) as f3:
+                self.assertIsNotNone(f3)
+
+    def test_real_runner_flock_shared_existing_readonly_file(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "readonly.lock")
+            with open(path, "w") as f:
+                f.write("content")
+            os.chmod(path, 0o444)
+            with runner.flock(path, shared=True, nonblocking=True) as f:
+                self.assertIsNotNone(f)
+
+    def test_real_runner_flock_shared_race_permission_error_falls_back_to_read(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "race.lock")
+            with open(path, "w") as f:
+                f.write("content")
+
+            real_open = open
+            open_calls = 0
+
+            def fake_open(p, *args, **kwargs):
+                nonlocal open_calls
+                if p == path:
+                    open_calls += 1
+                    if open_calls == 1:
+                        raise FileNotFoundError("file does not exist yet")
+                return real_open(p, *args, **kwargs)
+
+            with patch("goose_cutover.open", side_effect=fake_open), \
+                 patch("goose_cutover.os.open", side_effect=PermissionError("fs.protected_regular=1")):
+                with runner.flock(path, shared=True, nonblocking=True) as f:
+                    self.assertIsNotNone(f)
+                    self.assertEqual(open_calls, 2)
+                    with open(path, "w") as f_ex:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(f_ex.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            with open(path, "w") as f_ex:
+                fcntl.flock(f_ex.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f_ex.fileno(), fcntl.LOCK_UN)
 
 
 class RetentionTest(unittest.TestCase):
