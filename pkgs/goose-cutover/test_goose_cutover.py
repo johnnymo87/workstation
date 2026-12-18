@@ -113,6 +113,15 @@ class FakeRunner(goose_cutover.Runner):
             raise FileNotFoundError(f"No such link: {path}")
         return self.links[path]
 
+    def replace_link(self, src: str, dst: str) -> None:
+        if src not in self.links:
+            raise FileNotFoundError(f"No such link: {src}")
+        self.links[dst] = self.links.pop(src)
+
+    def unlink(self, path: str) -> None:
+        self.links.pop(path, None)
+        self.files.pop(path, None)
+
     def listdir(self, path: str) -> list[str]:
         prefix = path.rstrip("/") + "/"
         entries = set()
@@ -878,7 +887,7 @@ class TestGooseCutover(unittest.TestCase):
             if "rev-parse" in a:
                 return RunResult(0, "newmainsha\n")
             if "diff" in a:
-                return RunResult(0, "pkgs/goose/default.nix\n")
+                return RunResult(0, "pkgs/goose/default.nix\0")
             if "fetch" in a or "worktree" in a:
                 return RunResult(0, "")
             raise AssertionError(f"unexpected git command: {a}")
@@ -928,7 +937,9 @@ class TestGooseCutover(unittest.TestCase):
             if "rev-parse" in a:
                 return RunResult(0, "newmainsha\n")
             if "diff" in a:
-                return RunResult(0, "flake.lock\n")
+                self.assertIn("--no-renames", a)
+                self.assertIn("-z", a)
+                return RunResult(0, "flake.lock\0")
             if "fetch" in a or "worktree" in a:
                 return RunResult(0, "")
             raise AssertionError(f"unexpected git command: {a}")
@@ -1005,12 +1016,15 @@ class TestGooseCutover(unittest.TestCase):
         runner.files[new_cand] = "cand"
         runner.files["/nix/store/top-old"] = "top"
         runner.files["/nix/store/hm-old"] = "hm"
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/candidate-902"] = old_cand
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/toplevel-902"] = "/nix/store/top-old"
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/hm-902"] = "/nix/store/hm-old"
 
         def git_handler(a, u, e, c):
             if "rev-parse" in a:
                 return RunResult(0, "newmainsha\n")
             if "diff" in a:
-                return RunResult(0, "flake.lock\n")
+                return RunResult(0, "flake.lock\0")
             if "fetch" in a or "worktree" in a:
                 return RunResult(0, "")
             raise AssertionError(f"unexpected git command: {a}")
@@ -1043,6 +1057,11 @@ class TestGooseCutover(unittest.TestCase):
         state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
         self.assertEqual(state["phase"], "prepared")
         self.assertEqual(state["candidate"], old_cand)
+        # Original GC roots preserved and temporary reconcile links cleaned up
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/candidate-902"], old_cand)
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/toplevel-902"], "/nix/store/top-old")
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/hm-902"], "/nix/store/hm-old")
+        self.assertFalse(any(k.endswith(".reconcile") for k in runner.links))
 
         goose_link_set_calls = [c["argv"] for c in runner.calls if c["argv"] and c["argv"][:2] == ["goose-link", "set"]]
         self.assertEqual(len(goose_link_set_calls), 0)
