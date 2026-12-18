@@ -50,6 +50,7 @@ LOOP_EXTERNAL_MIN_SLEEP_SEC = 10.0
 LOOP_EXTERNAL_MIN_BUDGET_SEC = 120.0
 LOOP_GENERIC_MIN_BUDGET_SEC = 300.0
 LOOP_UNBOUNDED_MIN_SLEEP_SEC = 10.0
+LOOP_HARNESS_MAX_BUDGET_SEC = 480.0
 TMP_SCRIPT_MAX_BYTES = 16384
 
 EXEMPT_TAGS = frozenset({
@@ -71,23 +72,26 @@ _BRACE_BOUND_RE = re.compile(r"\{(?:0|1)\.\.([0-9]+)\}")
 _ARITH_BOUND_RE = re.compile(r"\(\([^)]*<[=]?\s*([0-9]+)")
 _FOR_WORDLIST_RE = re.compile(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+([^;\n]+?)(?:;|\n|\s+do\b)")
 
-_PR_TARGET_RE = re.compile(
-    r"\b(gh\s+(?:pr\s+(?:view|checks|list|status|diff)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
-    r"mergeQueueEntry|statusCheckRollup|monitor-pr\.py|jenkins|buildbuddy)\b",
-    re.IGNORECASE,
+_PR_TARGET_PAT = (
+    r"\b(?:gh\s+(?:pr\s+(?:view|checks|list|status|diff)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
+    r"az\s+pipelines|"
+    r"mergeQueueEntry|statusCheckRollup|monitor-pr\.py|jenkins|buildbuddy)\b"
 )
-_DEPLOY_TARGET_RE = re.compile(
-    r"\b(kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
-    r"argocd|monitor-rollout\.py|dd-cli|docker\s+logs|journalctl\b.*-u\s+|lgtm-mono\s+status)\b",
-    re.IGNORECASE,
+_DEPLOY_TARGET_PAT = (
+    r"\b(?:kubectl-ate\s+(?:get|logs|describe|wait|status)|"
+    r"kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
+    r"argocd|monitor-rollout\.py|dd-cli|docker\s+logs|journalctl\b[^\n]*-u\s+|lgtm-mono\s+status)\b"
 )
+_EXTRA_EXTERNAL_POLL_PAT = r"\b(?:gh\s+(?:pr|run|api)|gcloud\s+compute|journalctl)\b"
+
+_PR_TARGET_RE = re.compile(_PR_TARGET_PAT, re.IGNORECASE)
+_DEPLOY_TARGET_RE = re.compile(_DEPLOY_TARGET_PAT, re.IGNORECASE)
 _SLACK_JIRA_TARGET_RE = re.compile(
     r"\b(slack[-_ ]?api|conversations\.replies|conversations\.history|jira|atlassian|/rest/api/[23]/issue)\b",
     re.IGNORECASE,
 )
 _EXTERNAL_POLL_TARGET_RE = re.compile(
-    r"\b(gh\s+(?:pr|run|api)|kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
-    r"argocd|jenkins|dd-cli|gcloud\s+compute|docker\s+logs|journalctl\b|monitor-pr\.py|monitor-rollout\.py)\b",
+    rf"(?:{_PR_TARGET_PAT}|{_DEPLOY_TARGET_PAT}|{_EXTRA_EXTERNAL_POLL_PAT})",
     re.IGNORECASE,
 )
 _DETACHED_SYSTEMD_RE = re.compile(r"\bsystemd-run\b[^\n]*--no-block")
@@ -260,6 +264,59 @@ def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
     """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (verb, args)."""
     raw_cmd, args = _command_raw_token_and_args(seg)
     return os.path.basename(raw_cmd) if raw_cmd else "", args
+
+
+def _has_ephemeral_target_creation(masked_prefix: str) -> bool:
+    """Inspect simple-command segments of masked_prefix and check for ephemeral target creation."""
+    if not masked_prefix:
+        return False
+    segments = [s.strip() for s in re.split(r"[;\n|&(){}]+", masked_prefix) if s.strip()]
+    for seg in segments:
+        verb, args = _command_verb_and_args(seg)
+        if not verb or not args:
+            continue
+        if verb == "kubectl-ate":
+            j = 0
+            val_flags = {"-a", "-n", "--namespace", "--context", "--kubeconfig"}
+            while j < len(args) and args[j].startswith("-"):
+                if "=" in args[j]:
+                    j += 1
+                elif args[j] in val_flags:
+                    j += 2
+                else:
+                    j += 1
+            sub = args[j:]
+            if len(sub) >= 2 and sub[0] == "create" and sub[1] == "actor":
+                return True
+        elif verb == "kubectl":
+            j = 0
+            val_flags = {"-n", "--namespace", "--context", "--kubeconfig", "--as"}
+            while j < len(args) and args[j].startswith("-"):
+                if "=" in args[j]:
+                    j += 1
+                elif args[j] in val_flags:
+                    j += 2
+                else:
+                    j += 1
+            sub = args[j:]
+            if len(sub) >= 1 and sub[0] == "run":
+                return True
+            if len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
+                return True
+        elif verb == "docker":
+            j = 0
+            val_flags = {"-H", "--context", "-c", "--config"}
+            while j < len(args) and args[j].startswith("-"):
+                if "=" in args[j]:
+                    j += 1
+                elif args[j] in val_flags:
+                    j += 2
+                else:
+                    j += 1
+            sub = args[j:]
+            if len(sub) >= 1 and sub[0] == "run":
+                return True
+    return False
 
 
 def split_heredocs(cmd: str) -> tuple[str, list[tuple[str, str, bool]]]:
@@ -477,14 +534,14 @@ def _estimate_loop_iters(masked_block: str) -> int | None:
     return None
 
 
-def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
-    """Linear-time O(n) loop extractor on quote-masked code.
+def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[tuple[str, int | None, str]]:
+    """Linear-time O(n) loop extractor on quote-masked code with preceding prefix.
 
     Finds matched `for|while|until ... do ... done` blocks without quadratic
     regex backtracking and without matching prose inside quotes or comments.
     """
     masked, unpacked = _mask_quotes_and_comments(code)
-    loops: list[tuple[str, int | None]] = []
+    loops: list[tuple[str, int | None, str]] = []
 
     # Tokenize loop keywords with character spans in a single linear pass
     kw_re = re.compile(r"(?:^|(?<=[;&|(\n\s]))(for|while|until|do|done)(?=$|[;&|)\n\s])")
@@ -501,11 +558,25 @@ def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
                 start_idx, saw_do = stack.pop()
                 if saw_do:
                     block = masked[start_idx : m.end()]
-                    loops.append((block, _estimate_loop_iters(block)))
+                    loop_prefix = masked[:start_idx]
+                    full_prefix = f"{outer_prefix}\n{loop_prefix}" if outer_prefix else loop_prefix
+                    loops.append((block, _estimate_loop_iters(block), full_prefix))
+
+    outer_for_payload = outer_prefix
+    m_bash = re.search(r"(?:^|[;&|\n\s])(?:bash|sh|dash|zsh)\s+-[a-zA-Z]*c[a-zA-Z]*\b", masked)
+    if m_bash:
+        pre_bash = masked[: m_bash.start()]
+        outer_for_payload = f"{outer_prefix}\n{pre_bash}" if outer_prefix else pre_bash
+    elif masked:
+        outer_for_payload = f"{outer_prefix}\n{masked}" if outer_prefix else masked
 
     for payload in unpacked:
-        loops.extend(_extract_loop_bodies(payload))
+        loops.extend(_extract_loop_bodies_with_prefix(payload, outer_for_payload))
     return loops
+
+
+def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
+    return [(block, iters) for block, iters, _ in _extract_loop_bodies_with_prefix(code)]
 
 
 def infer_wait_kind(text: str, recent_context: str = "") -> str:
@@ -561,7 +632,7 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
     )
 
 
-def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Classification:
+def _analyze_code_block(code: str, source: str, recent_context: str = "", outer_prefix: str = "") -> Classification:
     # 1. Deprecated monitor scripts (command-position only)
     if _has_deprecated_monitor_pr(code):
         return Classification(
@@ -585,8 +656,9 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
     sleeps, container_sleep, detached_sleep = _extract_command_sleeps(code)
 
     # 3. Loops (extracted on quote-masked text in linear time)
-    loops = _extract_loop_bodies(code)
-    for loop_text, iters in loops:
+    loops = _extract_loop_bodies_with_prefix(code, outer_prefix=outer_prefix)
+    saw_live_test_harness = False
+    for loop_text, iters, prefix_masked in loops:
         loop_sleeps, _, _ = _extract_command_sleeps(loop_text)
         if not loop_sleeps:
             continue
@@ -600,6 +672,17 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
             and budget <= LOOP_LOCAL_MAX_BUDGET_SEC
             and not has_external
         ):
+            continue
+
+        if (
+            max_s <= LOOP_LOCAL_MAX_SLEEP_SEC
+            and iters is not None
+            and budget <= LOOP_HARNESS_MAX_BUDGET_SEC
+            and not _PR_TARGET_RE.search(loop_text)
+            and not _SLACK_JIRA_TARGET_RE.search(loop_text)
+            and _has_ephemeral_target_creation(prefix_masked)
+        ):
+            saw_live_test_harness = True
             continue
 
         if (
@@ -648,7 +731,7 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
                 matched=False,
                 sleep_sec=max_s,
                 source=source,
-                exempt_reason="local_readiness_loop",
+                exempt_reason="live_test_harness" if saw_live_test_harness else "local_readiness_loop",
                 has_any_sleep=True,
             )
         return Classification(
@@ -802,20 +885,28 @@ def classify_command(
     non_exec_heredoc_had_sleep = False
     for _hdr, body, executed in heredocs:
         if executed:
-            hres = _analyze_code_block(body, "exec_heredoc", f"{outer}\n{recent_context}")
+            hres = _analyze_code_block(body, "exec_heredoc", f"{outer}\n{recent_context}", outer_prefix=outer)
             if hres.matched:
                 return hres
             if hres.has_any_sleep and not res.has_any_sleep:
+                res = hres
+            elif hres.exempt_reason == "live_test_harness":
                 res = hres
         else:
             if re.search(r"\bsleep\s+[0-9]", body):
                 non_exec_heredoc_had_sleep = True
 
     if allow_tmp_script_read:
-        for _path, body in _read_invoked_tmp_scripts(outer):
-            sres = _analyze_code_block(body, "tmp_script", f"{outer}\n{recent_context}")
+        for path_str, body in _read_invoked_tmp_scripts(outer):
+            idx = outer.find(path_str)
+            pre = outer[:idx] if idx != -1 else outer
+            sres = _analyze_code_block(body, "tmp_script", f"{outer}\n{recent_context}", outer_prefix=pre)
             if sres.matched:
                 return sres
+            if sres.has_any_sleep and not res.has_any_sleep:
+                res = sres
+            elif sres.exempt_reason == "live_test_harness":
+                res = sres
 
     if (
         res.exempt_reason == "short_sleep"

@@ -117,6 +117,191 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(res.rule, "poll_loop")
         self.assertEqual(res.wait_kind, "pr_poll")
 
+    def test_unified_external_poll_targets(self):
+        # az pipelines runs show (pr_poll)
+        cmd_az = "for i in $(seq 1 15); do az pipelines runs show --id 123; sleep 10; done"
+        res_az = pg.classify_command(cmd_az, allow_tmp_script_read=False)
+        self.assertTrue(res_az.matched, f"should catch az pipelines poll loop: {cmd_az}")
+        self.assertEqual(res_az.rule, "poll_loop")
+        self.assertEqual(res_az.wait_kind, "pr_poll")
+        self.assertEqual(res_az.loop_budget_sec, 150.0)
+
+        # kubectl-ate get actor (deploy_poll)
+        cmd_ate_get = "for i in $(seq 1 15); do kubectl-ate get actor test-actor; sleep 10; done"
+        res_ate_get = pg.classify_command(cmd_ate_get, allow_tmp_script_read=False)
+        self.assertTrue(res_ate_get.matched, f"should catch kubectl-ate get poll loop: {cmd_ate_get}")
+        self.assertEqual(res_ate_get.rule, "poll_loop")
+        self.assertEqual(res_ate_get.wait_kind, "deploy_poll")
+        self.assertEqual(res_ate_get.loop_budget_sec, 150.0)
+
+        # kubectl-ate logs actor (deploy_poll)
+        cmd_ate_logs = "for i in $(seq 1 15); do kubectl-ate logs actor test-actor; sleep 10; done"
+        res_ate_logs = pg.classify_command(cmd_ate_logs, allow_tmp_script_read=False)
+        self.assertTrue(res_ate_logs.matched, f"should catch kubectl-ate logs poll loop: {cmd_ate_logs}")
+        self.assertEqual(res_ate_logs.rule, "poll_loop")
+        self.assertEqual(res_ate_logs.wait_kind, "deploy_poll")
+
+        # lgtm-mono status (deploy_poll)
+        cmd_lgtm = "for i in $(seq 1 15); do lgtm-mono status; sleep 10; done"
+        res_lgtm = pg.classify_command(cmd_lgtm, allow_tmp_script_read=False)
+        self.assertTrue(res_lgtm.matched, f"should catch lgtm-mono status poll loop: {cmd_lgtm}")
+        self.assertEqual(res_lgtm.rule, "poll_loop")
+        self.assertEqual(res_lgtm.wait_kind, "deploy_poll")
+        self.assertEqual(res_lgtm.loop_budget_sec, 150.0)
+
+        # Cluster actor drain loop (deploy_poll)
+        cmd_drain = "for i in $(seq 1 18); do kubectl-ate get actor test-actor; sleep 20; done"
+        res_drain = pg.classify_command(cmd_drain, allow_tmp_script_read=False)
+        self.assertTrue(res_drain.matched)
+        self.assertEqual(res_drain.rule, "poll_loop")
+        self.assertEqual(res_drain.wait_kind, "deploy_poll")
+
+        # Verify pattern compilation and matching directly
+        self.assertTrue(bool(pg._PR_TARGET_RE.search("az pipelines runs show --id 123")))
+        self.assertTrue(bool(pg._DEPLOY_TARGET_RE.search("kubectl-ate get actor test-actor")))
+        self.assertTrue(bool(pg._DEPLOY_TARGET_RE.search("kubectl-ate logs actor test-actor")))
+        self.assertTrue(bool(pg._DEPLOY_TARGET_RE.search("lgtm-mono status")))
+
+        self.assertTrue(bool(pg._EXTERNAL_POLL_TARGET_RE.search("az pipelines runs show --id 123")))
+        self.assertTrue(bool(pg._EXTERNAL_POLL_TARGET_RE.search("kubectl-ate get actor test-actor")))
+        self.assertTrue(bool(pg._EXTERNAL_POLL_TARGET_RE.search("kubectl-ate logs actor test-actor")))
+        self.assertTrue(bool(pg._EXTERNAL_POLL_TARGET_RE.search("lgtm-mono status")))
+
+    def test_live_test_harness_exemptions(self):
+        # 1. Inline kubectl-ate create actor with 90x5s = 450s loop
+        cmd_ate_90 = (
+            'kubectl-ate create actor "$A" --spec /tmp/spec.json; '
+            'for i in $(seq 1 90); do kubectl-ate logs actor "$A"; sleep 5; done'
+        )
+        res_ate_90 = pg.classify_command(cmd_ate_90, allow_tmp_script_read=False)
+        self.assertFalse(res_ate_90.matched, f"should be exempt: {cmd_ate_90}")
+        self.assertEqual(res_ate_90.exempt_reason, "live_test_harness")
+
+        # 2. Inline kubectl-ate create actor with 60x5s = 300s loop
+        cmd_ate_60 = (
+            'kubectl-ate -a default create actor "$A"; '
+            'for i in $(seq 1 60); do kubectl-ate logs actor "$A"; sleep 5; done'
+        )
+        res_ate_60 = pg.classify_command(cmd_ate_60, allow_tmp_script_read=False)
+        self.assertFalse(res_ate_60.matched, f"should be exempt: {cmd_ate_60}")
+        self.assertEqual(res_ate_60.exempt_reason, "live_test_harness")
+
+        # 3. Invoked /tmp/*.sh with kubectl-ate create actor + loop
+        with tempfile.NamedTemporaryFile("w", dir="/tmp", suffix=".sh", delete=False) as f:
+            f.write(
+                '#!/usr/bin/env bash\n'
+                'kubectl-ate create actor "$A"\n'
+                'for i in $(seq 1 60); do kubectl-ate logs actor "$A"; sleep 5; done\n'
+            )
+            script_path = f.name
+        try:
+            res_script = pg.classify_command(f"bash {script_path}", allow_tmp_script_read=True)
+            self.assertFalse(res_script.matched, "invoked script with self-contained actor creation should be exempt")
+            self.assertEqual(res_script.exempt_reason, "live_test_harness")
+        finally:
+            os.unlink(script_path)
+
+        # 4. kubectl create job
+        cmd_k8s_job = (
+            'kubectl create job test-job --image=busybox; '
+            'for i in $(seq 1 60); do kubectl get job test-job; sleep 5; done'
+        )
+        res_k8s_job = pg.classify_command(cmd_k8s_job, allow_tmp_script_read=False)
+        self.assertFalse(res_k8s_job.matched, f"should be exempt: {cmd_k8s_job}")
+        self.assertEqual(res_k8s_job.exempt_reason, "live_test_harness")
+
+        # 5. kubectl run
+        cmd_k8s_run = (
+            'kubectl -n test run test-pod --image=nginx; '
+            'for i in $(seq 1 60); do kubectl get pod test-pod; sleep 5; done'
+        )
+        res_k8s_run = pg.classify_command(cmd_k8s_run, allow_tmp_script_read=False)
+        self.assertFalse(res_k8s_run.matched, f"should be exempt: {cmd_k8s_run}")
+        self.assertEqual(res_k8s_run.exempt_reason, "live_test_harness")
+
+        # 6. docker run
+        cmd_docker = (
+            'docker run -d --name test-box alpine sleep 100; '
+            'for i in $(seq 1 60); do docker logs test-box; sleep 5; done'
+        )
+        res_docker = pg.classify_command(cmd_docker, allow_tmp_script_read=False)
+        self.assertFalse(res_docker.matched, f"should be exempt: {cmd_docker}")
+        self.assertEqual(res_docker.exempt_reason, "live_test_harness")
+
+        # 7. Unpacked bash -c with creation in outer prefix
+        cmd_bash_c = (
+            'kubectl-ate create actor "$A"; '
+            'bash -c \'for i in $(seq 1 60); do kubectl-ate logs actor "$A"; sleep 5; done\''
+        )
+        res_bash_c = pg.classify_command(cmd_bash_c, allow_tmp_script_read=False)
+        self.assertFalse(res_bash_c.matched, f"should be exempt: {cmd_bash_c}")
+        self.assertEqual(res_bash_c.exempt_reason, "live_test_harness")
+
+    def test_live_test_harness_negative_and_anti_bypass(self):
+        # 1. trap cleanup EXIT alone does NOT exempt
+        cmd_trap = 'trap cleanup EXIT; for i in $(seq 1 40); do gh pr view 1; sleep 30; done'
+        res_trap = pg.classify_command(cmd_trap, allow_tmp_script_read=False)
+        self.assertTrue(res_trap.matched, "trap cleanup EXIT alone must NOT exempt")
+
+        # 2. trap : EXIT alone does NOT exempt
+        cmd_trap_colon = 'trap : EXIT; for i in $(seq 1 90); do kubectl-ate logs actor foo; sleep 5; done'
+        res_trap_colon = pg.classify_command(cmd_trap_colon, allow_tmp_script_read=False)
+        self.assertTrue(res_trap_colon.matched, "trap : EXIT alone must NOT exempt")
+
+        # 3. create actor + gh pr view (PR target never exempt)
+        cmd_pr = (
+            'kubectl-ate create actor "$A"; '
+            'for i in $(seq 1 90); do gh pr view 1; sleep 5; done'
+        )
+        res_pr = pg.classify_command(cmd_pr, allow_tmp_script_read=False)
+        self.assertTrue(res_pr.matched, "PR targets must never be exempt even with actor creation")
+        self.assertEqual(res_pr.wait_kind, "pr_poll")
+
+        # 4. create actor + sleep 15 (> 5s per iter)
+        cmd_sleep15 = (
+            'kubectl-ate create actor "$A"; '
+            'for i in $(seq 1 40); do kubectl-ate logs actor "$A"; sleep 15; done'
+        )
+        res_sleep15 = pg.classify_command(cmd_sleep15, allow_tmp_script_read=False)
+        self.assertTrue(res_sleep15.matched, "sleep 15s per iter must NOT be exempt (>5s)")
+
+        # 5. create actor + budget 600s (> 480s max budget)
+        cmd_budget600 = (
+            'kubectl-ate create actor "$A"; '
+            'for i in $(seq 1 120); do kubectl-ate logs actor "$A"; sleep 5; done'
+        )
+        res_budget600 = pg.classify_command(cmd_budget600, allow_tmp_script_read=False)
+        self.assertTrue(res_budget600.matched, "budget 600s must NOT be exempt (>480s)")
+
+        # 6. create actor in a comment
+        cmd_comment = (
+            '# kubectl-ate create actor "$A"\n'
+            'for i in $(seq 1 90); do kubectl-ate logs actor "$A"; sleep 5; done'
+        )
+        res_comment = pg.classify_command(cmd_comment, allow_tmp_script_read=False)
+        self.assertTrue(res_comment.matched, "creation in comment must NOT exempt")
+
+        # 7. create actor in a quoted string
+        cmd_quoted = (
+            'echo "kubectl-ate create actor $A"; '
+            'for i in $(seq 1 90); do kubectl-ate logs actor "$A"; sleep 5; done'
+        )
+        res_quoted = pg.classify_command(cmd_quoted, allow_tmp_script_read=False)
+        self.assertTrue(res_quoted.matched, "creation in quoted string must NOT exempt")
+
+        # 8. create actor placed AFTER the loop
+        cmd_after = (
+            'for i in $(seq 1 90); do kubectl-ate logs actor "$A"; sleep 5; done; '
+            'kubectl-ate create actor "$A"'
+        )
+        res_after = pg.classify_command(cmd_after, allow_tmp_script_read=False)
+        self.assertTrue(res_after.matched, "creation after loop must NOT exempt")
+
+        # 9. Generic loop without creation (budget 600s)
+        cmd_systemctl = 'for i in $(seq 1 120); do systemctl is-active foo; sleep 5; done'
+        res_systemctl = pg.classify_command(cmd_systemctl, allow_tmp_script_read=False)
+        self.assertTrue(res_systemctl.matched, "budget 600s without creation must NOT be exempt")
+
     def test_container_entrypoint_sleep_exempt(self):
         for cmd in [
             "kubectl run dbg --restart=Never --image=curlimages/curl --command -- sleep 14400",
