@@ -497,7 +497,12 @@ def _extract_ephemeral_creation(seg: str) -> tuple[str, list[str]] | None:
     target_tokens is a non-empty list of resource names / shell variable references
     that the subsequent loop must reference.
     """
-    seg_clean = seg.strip().lstrip("({").rstrip(")}").strip()
+    seg_clean = seg.strip()
+    while (
+        (seg_clean.startswith("(") and seg_clean.endswith(")"))
+        or (seg_clean.startswith("{") and seg_clean.endswith("}"))
+    ):
+        seg_clean = seg_clean[1:-1].strip()
     captured_var: str | None = None
     # Unwrap `VAR=$(...)` / `VAR="$(...)"` / `export VAR=$(...)` / `local VAR=$(...)`
     m_assign = re.match(
