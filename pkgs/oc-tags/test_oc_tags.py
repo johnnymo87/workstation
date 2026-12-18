@@ -1269,6 +1269,13 @@ class TestGoosePricingAndRates(unittest.TestCase):
             (3.0, 15.0, 0.15, 0.0))
         self.assertEqual(oc_tags.goose_rate_for("gemini-4-neon", day="2027-01-12")["cache_write"], 3.75)
 
+    def test_dated_gemini_helium_rates(self):
+        rate = oc_tags.goose_rate_for("gemini-helium", day="2026-12-18")
+        self.assertEqual(
+            (rate["input"], rate["output"], rate["cache_read"], rate["cache_write"]),
+            (1.5, 7.5, 0.075, 0.0))
+        self.assertEqual(oc_tags.goose_rate_for("gemini-helium", day="2027-01-12")["cache_write"], 1.875)
+
 
 class TestGooseRateDrift(unittest.TestCase):
     """Assert GOOSE_MODEL_RATES stays in sync with pkgs/oc-cost/oc_cost.py."""
