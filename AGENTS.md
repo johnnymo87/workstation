@@ -111,7 +111,7 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 
 ## Automated Dependency Updates
 
-- **Weekly `flake.lock`**: auto-updated by `.github/workflows/update-flake-lock.yml` (Mondays 07:00 UTC) -- updates stable-channel inputs (`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`; excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`) and opens a PR with auto-merge enabled. Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`; system updates (`nixos-rebuild` / `darwin-switch`) remain manual.
+- **Weekly `flake.lock`**: auto-updated by `.github/workflows/update-flake-lock.yml` (Mondays 12:00 UTC) -- updates stable-channel inputs (`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`; excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`) and opens a PR with auto-merge enabled. Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`; system updates (`nixos-rebuild` / `darwin-switch`) remain manual.
 - **Local packages** (`beads`): auto-updated by `.github/workflows/update-packages.yml` (daily) using `nix-update`. `beads` is **human-merged** (no auto-merge) because `bd` upgrades can trigger cross-clone Dolt schema migrations (`migrating-beads-schema`).
 - **gws**: auto-updated by `.github/workflows/update-gws.yml` (daily) -- checks `googleworkspace/cli` releases, computes platform hashes, updates `pkgs/gws/default.nix`.
 - **bb**: auto-updated by `.github/workflows/update-bb.yml` (daily) -- checks `buildbuddy-io/bazel` releases, computes platform hashes for the four naked-binary assets, updates `pkgs/bb/default.nix`.

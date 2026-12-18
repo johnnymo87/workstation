@@ -9,7 +9,7 @@ The NixOS hosts (devbox, cloudbox) keep dependencies up to date via GitHub Actio
 
 ## What Gets Updated
 
-### Stable `flake.lock` inputs (weekly, Mondays 07:00 UTC)
+### Stable `flake.lock` inputs (weekly, Mondays 12:00 UTC)
 
 - **`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`** (excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`)
 
@@ -30,7 +30,7 @@ Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package d
 ┌─────────────────────────────────────────────────────────────┐
 │ GitHub Actions                                              │
 │                                                             │
-│  Weekly flake.lock (Mondays 07:00 UTC):                     │
+│  Weekly flake.lock (Mondays 12:00 UTC):                     │
 │    update-flake-lock.yml → nix flake update → PR → auto-merge│
 │                                                             │
 │  Local packages / tools (daily / 8-hourly):                 │

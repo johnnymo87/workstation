@@ -2,8 +2,8 @@ name: Update flake.lock
 
 on:
   schedule:
-    # Weekly on Mondays at 07:00 UTC
-    - cron: '0 7 * * 1'
+    # Weekly on Mondays at 12:00 UTC (clear of the 08:00Z nightly goose-cutover deploy window)
+    - cron: '0 12 * * 1'
   workflow_dispatch:
 
 concurrency:
