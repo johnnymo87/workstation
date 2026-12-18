@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Goose PreToolUse & UserPromptSubmit poll-guard hook & classifier.
+"""Goose PreToolUse & Stop poll-guard hook & classifier.
 
 Detects long sleeps, blocking watch commands (`gh pr checks --watch`,
 `gh run watch`), shell polling loops, repeated sleep streaks, and deprecated
 polling scripts in worker sessions, logs telemetry to JSONL, and (only when
 explicitly put in `enforce` mode by unit env) denies with a context-aware
 redirect pointing to lgtm-shepherd (`agent-wait add --watch`), `agent-wait`,
-or `swarm_schedule`. Also handles `UserPromptSubmit` / `SessionStart` hooks
+or `swarm_schedule`. Also handles `Stop` / `SessionStart` hooks
 to clear streak and recent-command state across turn boundaries.
 
 Design & safety invariants:
@@ -98,6 +98,10 @@ _EXTERNAL_POLL_TARGET_RE = re.compile(
     rf"(?:{_PR_TARGET_PAT}|{_DEPLOY_TARGET_PAT}|{_EXTRA_EXTERNAL_POLL_PAT})",
     re.IGNORECASE,
 )
+_HARNESS_DISALLOWED_LOOP_RE = re.compile(
+    r"\b(?:kubectl\s+rollout|argocd|monitor-rollout\.py|lgtm-mono\s+status|dd-cli|journalctl)\b",
+    re.IGNORECASE,
+)
 _DETACHED_SYSTEMD_RE = re.compile(r"\bsystemd-run\b[^\n]*--no-block")
 _TMP_SH_PATH_RE = re.compile(r"^/tmp/[A-Za-z0-9._/-]+\.sh$")
 _UNIT_MULT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
@@ -123,14 +127,16 @@ def parse_sleep_duration(token: str) -> float | None:
     return float(m.group(1)) * _UNIT_MULT[m.group(2)]
 
 
-def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
-    """Replace single/double-quoted interiors with `__Q__` and strip `#` comments.
+def _mask_quotes_and_comments_with_map(code: str) -> tuple[str, list[str], list[int]]:
+    """Replace single/double-quoted interiors with `__Q__`, strip `#` comments, and return pos_map.
 
-    Returns (masked_code, unpacked_bash_c_payloads). Preserves shell operators
+    Returns (masked_code, unpacked_bash_c_payloads, pos_map). pos_map maps each character
+    index in masked_code to its raw character index in code. Preserves shell operators
     and newlines so loop/verb scanning never fires on quoted prose in commit
     messages, notes, PR bodies, or rg patterns.
     """
     out: list[str] = []
+    pos_map: list[int] = []
     unpacked: list[str] = []
     cur_seg_chars: list[str] = []
     seg_quotes: list[str] = []
@@ -138,6 +144,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
     in_sq = False
     in_dq = False
     escaped = False
+    q_start = 0
     i = 0
     n = len(code)
 
@@ -163,6 +170,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 cur_quote.append(ch)
             else:
                 out.append(ch)
+                pos_map.append(i)
                 cur_seg_chars.append(ch)
             escaped = False
             i += 1
@@ -174,6 +182,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 seg_quotes.append("".join(cur_quote))
                 cur_quote = []
                 out.append("__Q__")
+                pos_map.extend([q_start, q_start, q_start, q_start, i])
                 cur_seg_chars.append("__Q__")
             else:
                 cur_quote.append(ch)
@@ -188,6 +197,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 seg_quotes.append("".join(cur_quote))
                 cur_quote = []
                 out.append("__Q__")
+                pos_map.extend([q_start, q_start, q_start, q_start, i])
                 cur_seg_chars.append("__Q__")
             else:
                 cur_quote.append(ch)
@@ -200,11 +210,13 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
             continue
         if ch == "'":
             in_sq = True
+            q_start = i
             cur_quote = []
             i += 1
             continue
         if ch == '"':
             in_dq = True
+            q_start = i
             cur_quote = []
             i += 1
             continue
@@ -214,6 +226,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
             continue
 
         out.append(ch)
+        pos_map.append(i)
         if ch in (";", "\n", "|", "&", "(", ")", "{", "}"):
             flush_seg()
         else:
@@ -221,7 +234,12 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
         i += 1
 
     flush_seg()
-    return "".join(out), unpacked
+    return "".join(out), unpacked, pos_map
+
+
+def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
+    masked, unpacked, _ = _mask_quotes_and_comments_with_map(code)
+    return masked, unpacked
 
 
 def _strip_comments_and_extract_segments(code: str) -> list[str]:
@@ -238,7 +256,7 @@ def _strip_comments_and_extract_segments(code: str) -> list[str]:
 
 
 def _command_raw_token_and_args(seg: str) -> tuple[str, list[str]]:
-    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (raw_cmd, args)."""
+    """Strip shell keywords, env assignments, env, timeout, and stdbuf wrappers; return (raw_cmd, args)."""
     tokens = seg.split()
     idx = 0
     while idx < len(tokens):
@@ -258,6 +276,21 @@ def _command_raw_token_and_args(seg: str) -> tuple[str, list[str]]:
             while idx < len(tokens) and (tokens[idx].startswith("-") or _ENV_ASSIGN_RE.match(tokens[idx])):
                 idx += 1
             continue
+        if tok == "stdbuf":
+            idx += 1
+            while idx < len(tokens):
+                flag = tokens[idx]
+                if flag in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                    idx += 2
+                elif flag.startswith(("-i", "-o", "-e")) or any(
+                    flag.startswith(f"{p}=") for p in ("--input", "--output", "--error")
+                ):
+                    idx += 1
+                elif flag.startswith("-"):
+                    idx += 1
+                else:
+                    break
+            continue
         break
     if idx >= len(tokens):
         return "", []
@@ -265,61 +298,251 @@ def _command_raw_token_and_args(seg: str) -> tuple[str, list[str]]:
 
 
 def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
-    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (verb, args)."""
+    """Strip shell keywords, env assignments, env, timeout, and stdbuf wrappers; return (verb, args)."""
     raw_cmd, args = _command_raw_token_and_args(seg)
     return os.path.basename(raw_cmd) if raw_cmd else "", args
 
 
-def _has_ephemeral_target_creation(masked_prefix: str) -> bool:
-    """Inspect simple-command segments of masked_prefix and check for ephemeral target creation."""
-    if not masked_prefix:
-        return False
-    segments = [s.strip() for s in re.split(r"[;\n|&(){}]+", masked_prefix) if s.strip()]
-    for seg in segments:
-        verb, args = _command_verb_and_args(seg)
-        if not verb or not args:
+def _split_raw_segments_with_prev(code: str) -> list[tuple[str, str | None]]:
+    """Split shell code into simple-command segments respecting quotes/comments, preserving connector operators."""
+    segments: list[tuple[str, str | None]] = []
+    cur: list[str] = []
+    depth = 0
+    in_sq = False
+    in_dq = False
+    escaped = False
+    prev_op: str | None = None
+    i = 0
+    n = len(code)
+
+    def flush(next_op: str | None) -> None:
+        nonlocal cur, prev_op
+        s = "".join(cur).strip()
+        if s:
+            segments.append((s, prev_op))
+            prev_op = next_op
+        elif next_op is not None:
+            prev_op = next_op
+        cur = []
+
+    while i < n:
+        ch = code[i]
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            i += 1
             continue
-        if verb == "kubectl-ate":
-            j = 0
-            val_flags = {"-a", "-n", "--namespace", "--context", "--kubeconfig"}
-            while j < len(args) and args[j].startswith("-"):
-                if "=" in args[j]:
-                    j += 1
-                elif args[j] in val_flags:
-                    j += 2
-                else:
-                    j += 1
-            sub = args[j:]
-            if len(sub) >= 2 and sub[0] == "create" and sub[1] == "actor":
-                return True
-        elif verb == "kubectl":
-            j = 0
-            val_flags = {"-n", "--namespace", "--context", "--kubeconfig", "--as"}
-            while j < len(args) and args[j].startswith("-"):
-                if "=" in args[j]:
-                    j += 1
-                elif args[j] in val_flags:
-                    j += 2
-                else:
-                    j += 1
-            sub = args[j:]
-            if len(sub) >= 1 and sub[0] == "run":
-                return True
-            if len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
-                return True
-        elif verb == "docker":
-            j = 0
-            val_flags = {"-H", "--context", "-c", "--config"}
-            while j < len(args) and args[j].startswith("-"):
-                if "=" in args[j]:
-                    j += 1
-                elif args[j] in val_flags:
-                    j += 2
-                else:
-                    j += 1
-            sub = args[j:]
-            if len(sub) >= 1 and sub[0] == "run":
-                return True
+
+        if in_sq:
+            cur.append(ch)
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+
+        if in_dq:
+            cur.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+            i += 1
+            continue
+
+        if ch == "\\":
+            cur.append(ch)
+            escaped = True
+            i += 1
+            continue
+
+        if ch == "'":
+            in_sq = True
+            cur.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_dq = True
+            cur.append(ch)
+            i += 1
+            continue
+
+        # Comments outside quotes
+        if ch == "#" and (not cur or cur[-1] in (" ", "\t", "\n", ";", "&", "|", "(", "{")):
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+            i += 1
+            continue
+
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            cur.append(ch)
+            i += 1
+            continue
+
+        if depth == 0:
+            if ch == "&" and i + 1 < n and code[i + 1] == "&":
+                flush("&&")
+                i += 2
+                continue
+            if ch == "|" and i + 1 < n and code[i + 1] == "|":
+                flush("||")
+                i += 2
+                continue
+            if ch in (";", "\n", "|", "&"):
+                flush(ch)
+                i += 1
+                continue
+
+        cur.append(ch)
+        i += 1
+
+    flush(None)
+    return segments
+
+
+def _extract_ephemeral_creation(seg: str) -> tuple[str, str | None] | None:
+    """Check if simple-command segment creates an ephemeral live-test resource.
+
+    Returns (family, target_token) or None.
+    family is one of "kubectl-ate", "kubectl", "docker".
+    target_token is the stripped target resource name, or None for unnamed docker run.
+    """
+    seg_clean = seg.strip().lstrip("({").rstrip(")}").strip()
+    verb, args = _command_verb_and_args(seg_clean)
+    if not verb or not args:
+        return None
+
+    if verb == "kubectl-ate":
+        j = 0
+        val_flags = {"-a", "-n", "--namespace", "--context", "--kubeconfig"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        if len(sub) >= 2 and sub[0] == "create" and sub[1] == "actor":
+            target = ""
+            for a in sub[2:]:
+                if not a.startswith("-"):
+                    target = a.strip("'\"")
+                    break
+            return "kubectl-ate", target
+
+    elif verb == "kubectl":
+        j = 0
+        val_flags = {"-n", "--namespace", "--context", "--kubeconfig", "--as"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        if len(sub) >= 1 and sub[0] == "run":
+            target = ""
+            for a in sub[1:]:
+                if not a.startswith("-"):
+                    target = a.strip("'\"")
+                    break
+            return "kubectl", target
+        if len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
+            target = ""
+            for a in sub[2:]:
+                if not a.startswith("-"):
+                    target = a.strip("'\"")
+                    break
+            return "kubectl", target
+
+    elif verb == "docker":
+        j = 0
+        val_flags = {"-H", "--context", "-c", "--config"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        if len(sub) >= 1 and sub[0] == "run":
+            target: str | None = None
+            k = 1
+            while k < len(sub):
+                arg = sub[k]
+                if arg == "--name" and k + 1 < len(sub):
+                    target = sub[k + 1].strip("'\"")
+                    break
+                elif arg.startswith("--name="):
+                    target = arg.split("=", 1)[1].strip("'\"")
+                    break
+                k += 1
+            return "docker", target
+
+    return None
+
+
+def _matches_ephemeral_harness(prefix_raw: str, loop_raw: str, loop_masked: str) -> bool:
+    """Verify ephemeral target creation in prefix_raw linked to loop_raw / loop_masked."""
+    if not prefix_raw:
+        return False
+
+    segments = _split_raw_segments_with_prev(prefix_raw)
+    creations: list[tuple[str, str | None]] = []
+    prev_verb = ""
+    is_false_chain = False
+
+    for seg, prev_op in segments:
+        verb, _ = _command_verb_and_args(seg)
+        if prev_op == "&&":
+            if prev_verb == "false" or is_false_chain:
+                is_false_chain = True
+                prev_verb = "false"
+                continue
+        else:
+            is_false_chain = False
+        prev_verb = verb
+
+        creation = _extract_ephemeral_creation(seg)
+        if creation is not None:
+            creations.append(creation)
+
+    if not creations:
+        return False
+
+    for family, target in creations:
+        if family == "kubectl-ate":
+            if "kubectl-ate" in loop_masked:
+                if not target:
+                    return True
+                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
+                if re.search(pat, loop_raw):
+                    return True
+        elif family == "kubectl":
+            if "kubectl" in loop_masked:
+                if not target:
+                    return True
+                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
+                if re.search(pat, loop_raw):
+                    return True
+        elif family == "docker":
+            if "docker" in loop_masked or not bool(_EXTERNAL_POLL_TARGET_RE.search(loop_masked)):
+                if not target:
+                    return True
+                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
+                if re.search(pat, loop_raw):
+                    return True
+
     return False
 
 
@@ -538,14 +761,14 @@ def _estimate_loop_iters(masked_block: str) -> int | None:
     return None
 
 
-def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[tuple[str, int | None, str]]:
-    """Linear-time O(n) loop extractor on quote-masked code with preceding prefix.
+def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[tuple[str, int | None, str, str]]:
+    """Linear-time O(n) loop extractor returning (loop_masked, iters, prefix_raw, loop_raw).
 
     Finds matched `for|while|until ... do ... done` blocks without quadratic
     regex backtracking and without matching prose inside quotes or comments.
     """
-    masked, unpacked = _mask_quotes_and_comments(code)
-    loops: list[tuple[str, int | None, str]] = []
+    masked, unpacked, pos_map = _mask_quotes_and_comments_with_map(code)
+    loops: list[tuple[str, int | None, str, str]] = []
 
     # Tokenize loop keywords with character spans in a single linear pass
     kw_re = re.compile(r"(?:^|(?<=[;&|(\n\s]))(for|while|until|do|done)(?=$|[;&|)\n\s])")
@@ -562,17 +785,21 @@ def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[
                 start_idx, saw_do = stack.pop()
                 if saw_do:
                     block = masked[start_idx : m.end()]
-                    loop_prefix = masked[:start_idx]
+                    raw_start = pos_map[start_idx]
+                    raw_end = pos_map[m.end() - 1] + 1
+                    loop_raw = code[raw_start:raw_end]
+                    loop_prefix = code[:raw_start]
                     full_prefix = f"{outer_prefix}\n{loop_prefix}" if outer_prefix else loop_prefix
-                    loops.append((block, _estimate_loop_iters(block), full_prefix))
+                    loops.append((block, _estimate_loop_iters(block), full_prefix, loop_raw))
 
     outer_for_payload = outer_prefix
     m_bash = re.search(r"(?:^|[;&|\n\s])(?:bash|sh|dash|zsh)\s+-[a-zA-Z]*c[a-zA-Z]*\b", masked)
     if m_bash:
-        pre_bash = masked[: m_bash.start()]
+        raw_bash_start = pos_map[m_bash.start()]
+        pre_bash = code[:raw_bash_start]
         outer_for_payload = f"{outer_prefix}\n{pre_bash}" if outer_prefix else pre_bash
-    elif masked:
-        outer_for_payload = f"{outer_prefix}\n{masked}" if outer_prefix else masked
+    elif code:
+        outer_for_payload = f"{outer_prefix}\n{code}" if outer_prefix else code
 
     for payload in unpacked:
         loops.extend(_extract_loop_bodies_with_prefix(payload, outer_for_payload))
@@ -580,7 +807,7 @@ def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[
 
 
 def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
-    return [(block, iters) for block, iters, _ in _extract_loop_bodies_with_prefix(code)]
+    return [(block, iters) for block, iters, _, _ in _extract_loop_bodies_with_prefix(code)]
 
 
 def _infer_wait_kind_single(text: str) -> str:
@@ -649,8 +876,7 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
         "(1) own PR/CI -> `agent-wait add --pr <owner/repo#N> --watch` (lgtm-shepherd wakes you); "
         "(2) other PR / Slack / Jira / date -> `agent-wait add --pr|--slack|--jira|--at ...`; "
         "(3) timed check back -> `swarm_schedule(after: '10m', ref: '<bead/PR>', message: '<self-contained>')`. "
-        "Bounded local readiness loops (<=5s/iter, <=3m) and "
-        "self-contained ephemeral live-test harnesses (<=5s/iter, <=8m) remain allowed."
+        "Bounded local readiness loops (<=5s/iter, <=3m checking ss/localhost/systemctl) remain allowed."
     )
 
 
@@ -680,7 +906,7 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "", outer_
     # 3. Loops (extracted on quote-masked text in linear time)
     loops = _extract_loop_bodies_with_prefix(code, outer_prefix=outer_prefix)
     saw_live_test_harness = False
-    for loop_text, iters, prefix_masked in loops:
+    for loop_text, iters, prefix_raw, loop_raw in loops:
         loop_sleeps, _, _ = _extract_command_sleeps(loop_text)
         if not loop_sleeps:
             continue
@@ -702,7 +928,8 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "", outer_
             and budget <= LOOP_HARNESS_MAX_BUDGET_SEC
             and not _PR_TARGET_RE.search(loop_text)
             and not _SLACK_JIRA_TARGET_RE.search(loop_text)
-            and _has_ephemeral_target_creation(prefix_masked)
+            and not _HARNESS_DISALLOWED_LOOP_RE.search(loop_text)
+            and _matches_ephemeral_harness(prefix_raw, loop_raw, loop_text)
         ):
             saw_live_test_harness = True
             continue
@@ -822,14 +1049,30 @@ def _read_invoked_tmp_scripts(outer_code: str) -> list[tuple[str, str]]:
         elif verb in ("bash", "sh", "dash", "zsh"):
             j = 0
             flags: list[str] = []
-            while j < len(args) and args[j].startswith("-"):
-                flags.append(args[j])
-                if args[j] == "--":
+            syntax_check = False
+            while j < len(args):
+                arg = args[j]
+                if arg == "--":
                     j += 1
                     break
+                if not (arg.startswith("-") or arg.startswith("+")) or arg in ("-", "+"):
+                    break
+                flags.append(arg)
+                flag_body = arg.lstrip("-+")
+                if "n" in flag_body:
+                    syntax_check = True
+                takes_opt_arg = (
+                    arg in ("-o", "+o", "-O", "+O")
+                    or (not arg.startswith("--") and flag_body and flag_body[-1] in ("o", "O"))
+                )
                 j += 1
-            if any("n" in f.lstrip("-") for f in flags if not f.startswith("--")):
-                # syntax-check bash -n: ignore
+                if takes_opt_arg and j < len(args):
+                    opt_val = args[j]
+                    if opt_val == "noexec":
+                        syntax_check = True
+                    j += 1
+
+            if syntax_check:
                 pass
             elif j < len(args):
                 candidate = args[j]
@@ -1253,14 +1496,12 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
         return 0, ""
 
     event = str(payload.get("event") or "")
-    if event in ("UserPromptSubmit", "SessionStart", "Stop"):
+    if event in ("Stop", "SessionStart"):
         session_id = str(payload.get("session_id") or "")
-        # Goose's turn-start UserPromptSubmit (session.rs) always sets
-        # working_dir, whereas mid-turn steers (ops_steer.rs) omit it. Only
-        # clear streak state on genuine turn boundaries so an incoming steer
-        # mid-turn cannot reset an active in-turn sleep streak.
-        if session_id and (event != "UserPromptSubmit" or bool(payload.get("working_dir"))):
+        if session_id:
             _clear_streak_state(state_dir, session_id)
+        return 0, ""
+    if event == "UserPromptSubmit":
         return 0, ""
     if event and event != "PreToolUse":
         return 0, ""

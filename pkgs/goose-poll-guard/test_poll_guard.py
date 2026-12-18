@@ -261,6 +261,42 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(res_bash_c.matched, f"should be exempt: {cmd_bash_c}")
         self.assertEqual(res_bash_c.exempt_reason, "live_test_harness")
 
+        # 8. #21/#22 style: kubectl-ate create actor "${A}" with 90x5s loop
+        cmd_ate_braces = (
+            'kubectl-ate create actor "${A}" --spec /tmp/spec.json; '
+            'for i in $(seq 1 90); do kubectl-ate logs actor "${A}"; sleep 5; done'
+        )
+        res_ate_braces = pg.classify_command(cmd_ate_braces, allow_tmp_script_read=False)
+        self.assertFalse(res_ate_braces.matched, f"should be exempt: {cmd_ate_braces}")
+        self.assertEqual(res_ate_braces.exempt_reason, "live_test_harness")
+
+        # 9. kubectl create job my-job with logs job/my-job
+        cmd_k8s_my_job = (
+            'kubectl create job my-job --image=alpine; '
+            'for i in $(seq 1 60); do kubectl logs job/my-job && break; sleep 5; done'
+        )
+        res_k8s_my_job = pg.classify_command(cmd_k8s_my_job, allow_tmp_script_read=False)
+        self.assertFalse(res_k8s_my_job.matched, f"should be exempt: {cmd_k8s_my_job}")
+        self.assertEqual(res_k8s_my_job.exempt_reason, "live_test_harness")
+
+        # 10. docker run -d --name my-box img
+        cmd_docker_my_box = (
+            'docker run -d --name my-box img; '
+            'for i in $(seq 1 60); do docker logs my-box && break; sleep 5; done'
+        )
+        res_docker_my_box = pg.classify_command(cmd_docker_my_box, allow_tmp_script_read=False)
+        self.assertFalse(res_docker_my_box.matched, f"should be exempt: {cmd_docker_my_box}")
+        self.assertEqual(res_docker_my_box.exempt_reason, "live_test_harness")
+
+        # 11. docker run -d img (unnamed) with local readiness check (curl localhost)
+        cmd_docker_local = (
+            'docker run -d img; '
+            'for i in $(seq 1 60); do curl -s localhost:8080 && break; sleep 5; done'
+        )
+        res_docker_local = pg.classify_command(cmd_docker_local, allow_tmp_script_read=False)
+        self.assertFalse(res_docker_local.matched, f"should be exempt: {cmd_docker_local}")
+        self.assertEqual(res_docker_local.exempt_reason, "live_test_harness")
+
     def test_live_test_harness_negative_and_anti_bypass(self):
         # 1. trap cleanup EXIT alone does NOT exempt
         cmd_trap = 'trap cleanup EXIT; for i in $(seq 1 40); do gh pr view 1; sleep 30; done'
@@ -325,6 +361,46 @@ class ClassifierTests(unittest.TestCase):
         cmd_systemctl = 'for i in $(seq 1 120); do systemctl is-active foo; sleep 5; done'
         res_systemctl = pg.classify_command(cmd_systemctl, allow_tmp_script_read=False)
         self.assertTrue(res_systemctl.matched, "budget 600s without creation must NOT be exempt")
+
+        # 10. false && prefix guard bypass attempt
+        cmd_false_guard = (
+            'false && docker run alpine; '
+            'for i in $(seq 1 90); do kubectl rollout status deploy/api -n prod && break; sleep 5; done'
+        )
+        res_false_guard = pg.classify_command(cmd_false_guard, allow_tmp_script_read=False)
+        self.assertTrue(res_false_guard.matched, "false && prefix guard bypass must be caught")
+
+        # 11. echo $(...) subshell bypass attempt
+        cmd_echo_sub = (
+            'echo $(docker run alpine); '
+            'for i in $(seq 1 90); do kubectl rollout status deploy/api -n prod && break; sleep 5; done'
+        )
+        res_echo_sub = pg.classify_command(cmd_echo_sub, allow_tmp_script_read=False)
+        self.assertTrue(res_echo_sub.matched, "echo $(...) subshell bypass must be caught")
+
+        # 12. docker run before disallowed rollout/sync loop (argocd)
+        cmd_docker_argocd = (
+            'docker run -d nginx; '
+            'for i in $(seq 1 90); do argocd app get myapp && break; sleep 5; done'
+        )
+        res_docker_argocd = pg.classify_command(cmd_docker_argocd, allow_tmp_script_read=False)
+        self.assertTrue(res_docker_argocd.matched, "docker run before argocd loop must be caught")
+
+        # 13. kubectl run before disallowed deploy loop (lgtm-mono status)
+        cmd_k8s_lgtm = (
+            'kubectl run dbg --image=alpine -- sleep 10; '
+            'for i in $(seq 1 90); do lgtm-mono status && break; sleep 5; done'
+        )
+        res_k8s_lgtm = pg.classify_command(cmd_k8s_lgtm, allow_tmp_script_read=False)
+        self.assertTrue(res_k8s_lgtm.matched, "kubectl run before lgtm-mono status must be caught")
+
+        # 14. kubectl-ate with mismatched target in loop ($A vs $OTHER)
+        cmd_ate_mismatch = (
+            'kubectl-ate create actor "$A"; '
+            'for i in $(seq 1 90); do kubectl-ate logs actor "$OTHER" && break; sleep 5; done'
+        )
+        res_ate_mismatch = pg.classify_command(cmd_ate_mismatch, allow_tmp_script_read=False)
+        self.assertTrue(res_ate_mismatch.matched, "mismatched target in loop must be caught")
 
     def test_container_entrypoint_sleep_exempt(self):
         for cmd in [
@@ -466,6 +542,11 @@ class ClassifierTests(unittest.TestCase):
                 f". {poll_path}",
                 f"cp {poll_path} /tmp/nonexistent-cp-test.sh && /tmp/nonexistent-cp-test.sh",
                 f"sed 's/1/2/g' {poll_path} > /tmp/nonexistent-sed-test.sh; bash /tmp/nonexistent-sed-test.sh",
+                f"bash -o pipefail {poll_path}",
+                f"bash -euo pipefail {poll_path}",
+                f"bash +e {poll_path}",
+                f"stdbuf -oL {poll_path}",
+                f"stdbuf -o L bash {poll_path}",
             ]:
                 res = pg.classify_command(caught_cmd, allow_tmp_script_read=True)
                 self.assertTrue(res.matched, f"Invocation should be caught: {caught_cmd}")
@@ -655,12 +736,12 @@ class ClassifierTests(unittest.TestCase):
         self.assertIn("For a standalone CI/pipeline run (no PR)", res_pr.redirect_message or "")
         self.assertIn("swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')", res_pr.redirect_message or "")
 
-        # generic_sleep uses 10m and mentions readiness loops and live test harnesses
+        # generic_sleep uses 10m and mentions readiness loops (no live test harness advertisement)
         res_generic = pg.classify_command("sleep 300", allow_tmp_script_read=False)
         self.assertIn("swarm_schedule(after: '10m'", res_generic.redirect_message or "")
         self.assertNotIn("after: '5m'", res_generic.redirect_message or "")
-        self.assertIn("<=5s/iter, <=3m", res_generic.redirect_message or "")
-        self.assertIn("<=5s/iter, <=8m", res_generic.redirect_message or "")
+        self.assertIn("Bounded local readiness loops (<=5s/iter, <=3m checking ss/localhost/systemctl) remain allowed.", res_generic.redirect_message or "")
+        self.assertNotIn("<=5s/iter, <=8m", res_generic.redirect_message or "")
 
     def test_heredoc_and_tmp_script_priority_over_outer_and_context(self):
         # Heredoc body takes priority over outer and recent_context
@@ -957,7 +1038,7 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["wait_kind"], "generic_sleep")
 
-    def test_user_prompt_submit_resets_streak_and_last_cmd_across_turns(self):
+    def test_stop_event_resets_streak_and_last_cmd_across_turns(self):
         env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "log-only"}
         streak_file = self.state_dir / "streaks" / "w1.json"
 
@@ -968,19 +1049,19 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertFalse((self.state_dir / "events.jsonl").exists())
         self.assertTrue(streak_file.exists())
 
-        # Turn boundary: UserPromptSubmit hook
-        ups_payload = {
-            "event": "UserPromptSubmit",
+        # Turn boundary: Stop hook
+        stop_payload = {
+            "event": "Stop",
             "session_id": "w1",
-            "message": "woke up",
             "working_dir": "/home/dev/projects/foo",
+            "last_assistant_message": "done",
         }
-        res_ups = self._run_hook(ups_payload, extra_env=env)
-        self.assertEqual(res_ups.returncode, 0)
-        self.assertEqual(res_ups.stdout, "")
-        self.assertEqual(res_ups.stderr, "")
-        self.assertFalse((self.state_dir / "events.jsonl").exists(), "UserPromptSubmit must never log events")
-        self.assertFalse(streak_file.exists(), "streak file must be removed by UserPromptSubmit")
+        res_stop = self._run_hook(stop_payload, extra_env=env)
+        self.assertEqual(res_stop.returncode, 0)
+        self.assertEqual(res_stop.stdout, "")
+        self.assertEqual(res_stop.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists(), "Stop must never log events")
+        self.assertFalse(streak_file.exists(), "streak file must be removed by Stop")
 
         # Turn 2: sleep 30 -> allowed (streak was reset, so count is 1, not 3!)
         res_turn2_sleep30 = self._run_hook(self._payload("sleep 30"), extra_env=env)
@@ -995,50 +1076,51 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(events[0]["rule"], "long_sleep")
         self.assertEqual(events[0]["wait_kind"], "generic_sleep")
 
-    def test_user_prompt_submit_without_streak_file_exits_zero(self):
+    def test_stop_event_without_streak_file_exits_zero(self):
         env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
-        ups_payload = {
-            "event": "UserPromptSubmit",
+        stop_payload = {
+            "event": "Stop",
             "session_id": "untagged_sess",
-            "message": "hello",
             "working_dir": "/home/dev/projects/foo",
+            "last_assistant_message": "done",
         }
-        res = self._run_hook(ups_payload, extra_env=env)
+        res = self._run_hook(stop_payload, extra_env=env)
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
         self.assertFalse((self.state_dir / "events.jsonl").exists())
 
-    def test_user_prompt_submit_in_enforce_mode_never_blocks(self):
+    def test_stop_event_in_enforce_mode_never_blocks(self):
         env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
         streak_file = self.state_dir / "streaks" / "w1.json"
         # Seed a streak file
         self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
         self.assertTrue(streak_file.exists())
 
-        ups_payload = {
-            "event": "UserPromptSubmit",
+        stop_payload = {
+            "event": "Stop",
             "session_id": "w1",
-            "message": "user prompt here",
             "working_dir": "/home/dev/projects/foo",
+            "last_assistant_message": "done",
         }
-        res = self._run_hook(ups_payload, extra_env=env)
+        res = self._run_hook(stop_payload, extra_env=env)
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
         self.assertFalse(streak_file.exists())
         self.assertFalse((self.state_dir / "events.jsonl").exists())
 
-    def test_user_prompt_submit_mid_turn_steer_preserves_streak(self):
+    def test_user_prompt_submit_does_not_reset_in_turn_streak(self):
         env = {"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"}
         self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
         self.assertEqual(self._run_hook(self._payload("sleep 30"), extra_env=env).returncode, 0)
 
-        # Mid-turn steer emits UserPromptSubmit without working_dir (ops_steer.rs)
+        # Mid-turn steer emits UserPromptSubmit (on goose 1.63 even with working_dir)
         steer_payload = {
             "event": "UserPromptSubmit",
             "session_id": "w1",
             "message": "mid-turn steer",
+            "working_dir": "/home/dev/projects/foo",
         }
         res = self._run_hook(steer_payload, extra_env=env)
         self.assertEqual(res.returncode, 0)
