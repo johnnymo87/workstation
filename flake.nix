@@ -2138,6 +2138,18 @@
           echo "GATE FAILURE: tool-telemetry suite did not report OK." >&2
           exit 1
         }
+
+        # weekly ISO-week SDD adoption & latency telemetry (bead workstation-aty9.2.4).
+        python3 pkgs/llm-ledger/test_sdd_telemetry.py 2>&1 | tee "$TMPDIR/sdd.txt"
+        grep -q '^Ran 33 tests' "$TMPDIR/sdd.txt" || {
+          echo "GATE FAILURE: expected 'Ran 33 tests' from test_sdd_telemetry.py. If you" >&2
+          echo "added or removed tests deliberately, update the count here in the same commit." >&2
+          exit 1
+        }
+        grep -q '^OK$' "$TMPDIR/sdd.txt" || {
+          echo "GATE FAILURE: sdd-telemetry suite did not report OK." >&2
+          exit 1
+        }
         touch $out
       '';
 

@@ -16,6 +16,7 @@ python3.pkgs.buildPythonApplication {
     fileset = lib.fileset.unions [
       ./llm_ledger.py
       ./quota_watch.py
+      ./sdd_telemetry.py
       ./tool_telemetry.py
       ../oc-tags/oc_tags.py
     ];
@@ -31,6 +32,7 @@ python3.pkgs.buildPythonApplication {
     mkdir -p $out/libexec/llm-ledger $out/bin
     cp llm-ledger/llm_ledger.py $out/libexec/llm-ledger/llm_ledger.py
     cp llm-ledger/quota_watch.py $out/libexec/llm-ledger/quota_watch.py
+    cp llm-ledger/sdd_telemetry.py $out/libexec/llm-ledger/sdd_telemetry.py
     cp llm-ledger/tool_telemetry.py $out/libexec/llm-ledger/tool_telemetry.py
     cp oc-tags/oc_tags.py $out/libexec/llm-ledger/oc_tags.py
     chmod +x $out/libexec/llm-ledger/llm_ledger.py

@@ -3884,6 +3884,17 @@ def main(argv: list[str] | None = None) -> int:
     tt_parser.add_argument("--opencode-db", default=None, help="Path to opencode.db")
     tt_parser.add_argument("--days", type=int, default=14, help="Initial backfill lookback days")
 
+    # sdd-telemetry subcommand
+    sdd_parser = subparsers.add_parser(
+        "sdd-telemetry",
+        help="Weekly ISO-week SDD adoption and latency telemetry (read-only)",
+    )
+    sdd_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB (optional; skipped if absent)")
+    sdd_parser.add_argument("--goose-db", default=oc_tags.DEFAULT_GOOSE_DB, help="Path to goose sessions.db")
+    sdd_parser.add_argument("--since", default=None, help="Start date YYYY-MM-DD (UTC); overrides --weeks")
+    sdd_parser.add_argument("--weeks", type=int, default=8, help="Number of ISO weeks to include (default: 8)")
+    sdd_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     if args.command == "quota-outlook":
@@ -4003,6 +4014,26 @@ def main(argv: list[str] | None = None) -> int:
                   f"Neon ${n['usd']:.2f} over {n['requests']} request(s); gateway polled {res['gateway_polled_at']}")
             for prog, usd in sorted(n["by_program"].items(), key=lambda kv: -kv[1]):
                 print(f"  neon  {prog:<32} ${usd:.2f}")
+        return 0
+
+    if args.command == "sdd-telemetry":
+        import sdd_telemetry
+
+        try:
+            report = sdd_telemetry.compute_sdd_telemetry(
+                goose_db=args.goose_db,
+                ledger_db=args.db,
+                since=args.since,
+                weeks=args.weeks,
+            )
+        except (ValueError, FileNotFoundError, sqlite3.Error, OSError) as e:
+            sys.stderr.write(f"llm-ledger: sdd-telemetry failed: {e}\n")
+            return 1
+
+        if args.json:
+            sys.stdout.write(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        else:
+            sys.stdout.write(sdd_telemetry.format_report(report) + "\n")
         return 0
 
     if args.command == "quota-watch":
