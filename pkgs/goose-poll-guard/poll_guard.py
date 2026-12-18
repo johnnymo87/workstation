@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Goose PreToolUse poll-guard hook & classifier.
+"""Goose PreToolUse & Stop poll-guard hook & classifier.
 
 Detects long sleeps, blocking watch commands (`gh pr checks --watch`,
 `gh run watch`), shell polling loops, repeated sleep streaks, and deprecated
 polling scripts in worker sessions, logs telemetry to JSONL, and (only when
 explicitly put in `enforce` mode by unit env) denies with a context-aware
 redirect pointing to lgtm-shepherd (`agent-wait add --watch`), `agent-wait`,
-or `swarm_schedule`.
+or `swarm_schedule`. Also handles `Stop` / `SessionStart` hooks
+to clear streak and recent-command state across turn boundaries.
 
 Design & safety invariants:
   - Installed in goose-serve's dedicated WorkingDirectory
@@ -39,8 +40,9 @@ from typing import Any
 
 # ---- Tunable thresholds ----
 LONG_SLEEP_SEC = 60.0
+LAST_CMD_TTL_SEC = 120.0
 STREAK_MIN_SLEEP_SEC = 15.0
-STREAK_WINDOW_SEC = 600.0
+STREAK_WINDOW_SEC = 300.0
 STREAK_MIN_COUNT = 3
 STREAK_MIN_TOTAL_SEC = 90.0
 STREAK_PAIR_MIN_COUNT = 2
@@ -50,6 +52,7 @@ LOOP_EXTERNAL_MIN_SLEEP_SEC = 10.0
 LOOP_EXTERNAL_MIN_BUDGET_SEC = 120.0
 LOOP_GENERIC_MIN_BUDGET_SEC = 300.0
 LOOP_UNBOUNDED_MIN_SLEEP_SEC = 10.0
+LOOP_HARNESS_MAX_BUDGET_SEC = 480.0
 TMP_SCRIPT_MAX_BYTES = 16384
 
 EXEMPT_TAGS = frozenset({
@@ -57,6 +60,8 @@ EXEMPT_TAGS = frozenset({
     "maven-deps-runs",
     "interactive",
     "personal",
+    "e2e",
+    "e2e-test",
 })
 
 _MODE_RANK = {"off": 0, "log-only": 1, "enforce": 2}
@@ -71,26 +76,34 @@ _BRACE_BOUND_RE = re.compile(r"\{(?:0|1)\.\.([0-9]+)\}")
 _ARITH_BOUND_RE = re.compile(r"\(\([^)]*<[=]?\s*([0-9]+)")
 _FOR_WORDLIST_RE = re.compile(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+([^;\n]+?)(?:;|\n|\s+do\b)")
 
-_PR_TARGET_RE = re.compile(
-    r"\b(gh\s+(?:pr\s+(?:view|checks|list|status|diff)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
-    r"mergeQueueEntry|statusCheckRollup|monitor-pr\.py|jenkins|buildbuddy)\b",
-    re.IGNORECASE,
+_PR_TARGET_PAT = (
+    r"\b(?:gh\s+(?:pr\s+(?:view|checks|list|status|diff|create)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
+    r"az\s+pipelines|"
+    r"mergeQueueEntry|statusCheckRollup|monitor-pr\.py|jenkins|buildbuddy)\b"
 )
-_DEPLOY_TARGET_RE = re.compile(
-    r"\b(kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
-    r"argocd|monitor-rollout\.py|dd-cli|docker\s+logs|journalctl\b.*-u\s+|lgtm-mono\s+status)\b",
-    re.IGNORECASE,
+_DEPLOY_TARGET_PAT = (
+    r"\b(?:kubectl-ate\s+(?:get|logs|describe|wait|status)|"
+    r"kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
+    r"argocd|monitor-rollout\.py|dd-cli|docker\s+logs|journalctl\b[^\n]*-u\s+|lgtm-mono\s+status)\b"
 )
+_EXTRA_EXTERNAL_POLL_PAT = r"\b(?:gh\s+(?:pr|run|api)|gcloud\s+compute|journalctl)\b"
+
+_PR_TARGET_RE = re.compile(_PR_TARGET_PAT, re.IGNORECASE)
+_DEPLOY_TARGET_RE = re.compile(_DEPLOY_TARGET_PAT, re.IGNORECASE)
 _SLACK_JIRA_TARGET_RE = re.compile(
-    r"\b(slack[-_ ]?api|conversations\.replies|conversations\.history|jira|atlassian|/rest/api/[23]/issue)\b",
+    r"\b(slack[-_ ]?api|conversations\.replies|conversations\.history|atlassian)\b|(?<!no-)\bjira\b|/rest/api/[23]/issue\b",
     re.IGNORECASE,
 )
 _EXTERNAL_POLL_TARGET_RE = re.compile(
-    r"\b(gh\s+(?:pr|run|api)|kubectl\s+(?:rollout|get\s+(?:pods?|deploy|deployment|job|jobs)|wait)|"
-    r"argocd|jenkins|dd-cli|gcloud\s+compute|docker\s+logs|journalctl\b|monitor-pr\.py|monitor-rollout\.py)\b",
+    rf"(?:{_PR_TARGET_PAT}|{_DEPLOY_TARGET_PAT}|{_EXTRA_EXTERNAL_POLL_PAT})",
+    re.IGNORECASE,
+)
+_HARNESS_DISALLOWED_LOOP_RE = re.compile(
+    r"\b(?:kubectl\s+rollout|argocd|monitor-rollout\.py|lgtm-mono\s+status|dd-cli|journalctl)\b",
     re.IGNORECASE,
 )
 _DETACHED_SYSTEMD_RE = re.compile(r"\bsystemd-run\b[^\n]*--no-block")
+_TMP_SH_PATH_RE = re.compile(r"^/tmp/[A-Za-z0-9._/-]+\.sh$")
 _UNIT_MULT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -114,14 +127,16 @@ def parse_sleep_duration(token: str) -> float | None:
     return float(m.group(1)) * _UNIT_MULT[m.group(2)]
 
 
-def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
-    """Replace single/double-quoted interiors with `__Q__` and strip `#` comments.
+def _mask_quotes_and_comments_with_map(code: str) -> tuple[str, list[str], list[int]]:
+    """Replace single/double-quoted interiors with `__Q__`, strip `#` comments, and return pos_map.
 
-    Returns (masked_code, unpacked_bash_c_payloads). Preserves shell operators
+    Returns (masked_code, unpacked_bash_c_payloads, pos_map). pos_map maps each character
+    index in masked_code to its raw character index in code. Preserves shell operators
     and newlines so loop/verb scanning never fires on quoted prose in commit
     messages, notes, PR bodies, or rg patterns.
     """
     out: list[str] = []
+    pos_map: list[int] = []
     unpacked: list[str] = []
     cur_seg_chars: list[str] = []
     seg_quotes: list[str] = []
@@ -129,6 +144,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
     in_sq = False
     in_dq = False
     escaped = False
+    q_start = 0
     i = 0
     n = len(code)
 
@@ -154,6 +170,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 cur_quote.append(ch)
             else:
                 out.append(ch)
+                pos_map.append(i)
                 cur_seg_chars.append(ch)
             escaped = False
             i += 1
@@ -165,6 +182,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 seg_quotes.append("".join(cur_quote))
                 cur_quote = []
                 out.append("__Q__")
+                pos_map.extend([q_start, q_start, q_start, q_start, i])
                 cur_seg_chars.append("__Q__")
             else:
                 cur_quote.append(ch)
@@ -179,6 +197,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
                 seg_quotes.append("".join(cur_quote))
                 cur_quote = []
                 out.append("__Q__")
+                pos_map.extend([q_start, q_start, q_start, q_start, i])
                 cur_seg_chars.append("__Q__")
             else:
                 cur_quote.append(ch)
@@ -191,11 +210,13 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
             continue
         if ch == "'":
             in_sq = True
+            q_start = i
             cur_quote = []
             i += 1
             continue
         if ch == '"':
             in_dq = True
+            q_start = i
             cur_quote = []
             i += 1
             continue
@@ -205,6 +226,7 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
             continue
 
         out.append(ch)
+        pos_map.append(i)
         if ch in (";", "\n", "|", "&", "(", ")", "{", "}"):
             flush_seg()
         else:
@@ -212,7 +234,12 @@ def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
         i += 1
 
     flush_seg()
-    return "".join(out), unpacked
+    return "".join(out), unpacked, pos_map
+
+
+def _mask_quotes_and_comments(code: str) -> tuple[str, list[str]]:
+    masked, unpacked, _ = _mask_quotes_and_comments_with_map(code)
+    return masked, unpacked
 
 
 def _strip_comments_and_extract_segments(code: str) -> list[str]:
@@ -228,8 +255,8 @@ def _strip_comments_and_extract_segments(code: str) -> list[str]:
     return segments
 
 
-def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
-    """Strip shell keywords, env assignments, `env`, and `timeout` wrappers; return (verb, args)."""
+def _command_raw_token_and_args(seg: str) -> tuple[str, list[str]]:
+    """Strip shell keywords, env assignments, env, timeout, and stdbuf wrappers; return (raw_cmd, args)."""
     tokens = seg.split()
     idx = 0
     while idx < len(tokens):
@@ -249,10 +276,359 @@ def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
             while idx < len(tokens) and (tokens[idx].startswith("-") or _ENV_ASSIGN_RE.match(tokens[idx])):
                 idx += 1
             continue
+        if tok == "stdbuf":
+            idx += 1
+            while idx < len(tokens):
+                flag = tokens[idx]
+                if flag in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                    idx += 2
+                elif flag.startswith(("-i", "-o", "-e")) or any(
+                    flag.startswith(f"{p}=") for p in ("--input", "--output", "--error")
+                ):
+                    idx += 1
+                elif flag.startswith("-"):
+                    idx += 1
+                else:
+                    break
+            continue
         break
     if idx >= len(tokens):
         return "", []
-    return os.path.basename(tokens[idx]), tokens[idx + 1 :]
+    return tokens[idx], tokens[idx + 1 :]
+
+
+def _command_verb_and_args(seg: str) -> tuple[str, list[str]]:
+    """Strip shell keywords, env assignments, env, timeout, and stdbuf wrappers; return (verb, args)."""
+    raw_cmd, args = _command_raw_token_and_args(seg)
+    return os.path.basename(raw_cmd) if raw_cmd else "", args
+
+
+def _split_raw_segments_with_prev(code: str) -> list[tuple[str, str | None]]:
+    """Split shell code into simple-command segments respecting quotes/comments, preserving connector operators."""
+    segments: list[tuple[str, str | None]] = []
+    cur: list[str] = []
+    depth = 0
+    in_sq = False
+    in_dq = False
+    escaped = False
+    prev_op: str | None = None
+    i = 0
+    n = len(code)
+
+    def flush(next_op: str | None) -> None:
+        nonlocal cur, prev_op
+        s = "".join(cur).strip()
+        if s:
+            segments.append((s, prev_op))
+            prev_op = next_op
+        elif next_op is not None:
+            prev_op = next_op
+        cur = []
+
+    while i < n:
+        ch = code[i]
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            i += 1
+            continue
+
+        if in_sq:
+            cur.append(ch)
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+
+        if in_dq:
+            cur.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+            i += 1
+            continue
+
+        if ch == "\\":
+            cur.append(ch)
+            escaped = True
+            i += 1
+            continue
+
+        if ch == "'":
+            in_sq = True
+            cur.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_dq = True
+            cur.append(ch)
+            i += 1
+            continue
+
+        # Comments outside quotes
+        if ch == "#" and (not cur or cur[-1] in (" ", "\t", "\n", ";", "&", "|", "(", "{")):
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+            i += 1
+            continue
+
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            cur.append(ch)
+            i += 1
+            continue
+
+        if depth == 0:
+            if ch == "&" and i + 1 < n and code[i + 1] == "&":
+                flush("&&")
+                i += 2
+                continue
+            if ch == "|" and i + 1 < n and code[i + 1] == "|":
+                flush("||")
+                i += 2
+                continue
+            if ch in (";", "\n", "|", "&"):
+                flush(ch)
+                i += 1
+                continue
+
+        cur.append(ch)
+        i += 1
+
+    flush(None)
+    return segments
+
+
+def _first_positional_arg(tokens: list[str], val_flags: set[str]) -> str:
+    """Return the first non-flag positional token, skipping known value-taking flags."""
+    k = 0
+    while k < len(tokens):
+        tok = tokens[k]
+        if tok == "--":
+            k += 1
+            return tokens[k].strip("'\"") if k < len(tokens) else ""
+        if tok.startswith("-"):
+            if "=" in tok:
+                k += 1
+            elif tok in val_flags:
+                k += 2
+            else:
+                k += 1
+            continue
+        return tok.strip("'\"")
+    return ""
+
+
+def _strip_shell_comments(code: str) -> str:
+    """Strip `#` comments outside quotes while preserving quoted strings."""
+    out: list[str] = []
+    in_sq = False
+    in_dq = False
+    escaped = False
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if escaped:
+            out.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+            out.append(ch)
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_sq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(", "{")):
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _target_aliases(target: str) -> list[str]:
+    """Expand a variable target (`$A` or `${A}`) to both shell forms."""
+    m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", target)
+    if m:
+        name = m.group(1)
+        return [f"${name}", f"${{{name}}}"]
+    return [target] if target else []
+
+
+def _extract_ephemeral_creation(seg: str) -> tuple[str, list[str]] | None:
+    """Check if simple-command segment creates an ephemeral live-test resource.
+
+    Returns (family, target_tokens) or None.
+    family is one of "kubectl-ate", "kubectl", "docker".
+    target_tokens is a non-empty list of resource names / shell variable references
+    that the subsequent loop must reference.
+    """
+    seg_clean = seg.strip()
+    while (
+        (seg_clean.startswith("(") and seg_clean.endswith(")"))
+        or (seg_clean.startswith("{") and seg_clean.endswith("}"))
+    ):
+        seg_clean = seg_clean[1:-1].strip()
+    captured_var: str | None = None
+    # Unwrap `VAR=$(...)` / `VAR="$(...)"` / `export VAR=$(...)` / `local VAR=$(...)`
+    m_assign = re.match(
+        r"^(?:(?:export|local|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=\"?\$\((.+)\)\"?$",
+        seg_clean,
+        re.DOTALL,
+    )
+    if m_assign:
+        captured_var = m_assign.group(1)
+        seg_clean = m_assign.group(2).strip()
+
+    verb, args = _command_verb_and_args(seg_clean)
+    if not verb or not args:
+        return None
+
+    family: str | None = None
+    explicit_target = ""
+
+    if verb == "kubectl-ate":
+        j = 0
+        val_flags = {"-a", "-n", "--namespace", "--context", "--kubeconfig"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        if len(sub) >= 2 and sub[0] == "create" and sub[1] == "actor":
+            family = "kubectl-ate"
+            explicit_target = _first_positional_arg(
+                sub[2:],
+                val_flags | {"--template", "-t", "-f", "--filename"},
+            )
+
+    elif verb == "kubectl":
+        j = 0
+        val_flags = {"-n", "--namespace", "--context", "--kubeconfig", "--as"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        kubectl_sub_val_flags = val_flags | {
+            "--image", "--restart", "-o", "--output", "--from",
+            "-l", "--labels", "--env", "--port", "--overrides", "-f", "--filename",
+        }
+        if len(sub) >= 1 and sub[0] == "run":
+            family = "kubectl"
+            explicit_target = _first_positional_arg(sub[1:], kubectl_sub_val_flags)
+        elif len(sub) >= 2 and sub[0] == "create" and sub[1] in ("job", "pod"):
+            family = "kubectl"
+            explicit_target = _first_positional_arg(sub[2:], kubectl_sub_val_flags)
+
+    elif verb == "docker":
+        j = 0
+        val_flags = {"-H", "--context", "-c", "--config"}
+        while j < len(args) and args[j].startswith("-"):
+            if "=" in args[j]:
+                j += 1
+            elif args[j] in val_flags:
+                j += 2
+            else:
+                j += 1
+        sub = args[j:]
+        if len(sub) >= 1 and sub[0] == "run":
+            family = "docker"
+            k = 1
+            while k < len(sub):
+                arg = sub[k]
+                if arg == "--name" and k + 1 < len(sub):
+                    explicit_target = sub[k + 1].strip("'\"")
+                    break
+                if arg.startswith("--name="):
+                    explicit_target = arg.split("=", 1)[1].strip("'\"")
+                    break
+                k += 1
+
+    if family is None:
+        return None
+
+    targets: list[str] = []
+    if explicit_target:
+        targets.extend(_target_aliases(explicit_target))
+    if captured_var:
+        for alias in _target_aliases(f"${captured_var}"):
+            if alias not in targets:
+                targets.append(alias)
+    if not targets:
+        return None
+    return family, targets
+
+
+def _matches_ephemeral_harness(prefix_raw: str, loop_raw: str, loop_masked: str) -> bool:
+    """Verify ephemeral target creation in prefix_raw linked to loop_raw / loop_masked."""
+    if not prefix_raw:
+        return False
+
+    segments = _split_raw_segments_with_prev(prefix_raw)
+    creations: list[tuple[str, list[str]]] = []
+    for seg, _prev_op in segments:
+        creation = _extract_ephemeral_creation(seg)
+        if creation is not None:
+            creations.append(creation)
+
+    if not creations:
+        return False
+
+    loop_no_comments = _strip_shell_comments(loop_raw)
+    for family, targets in creations:
+        if family not in loop_masked:
+            continue
+        for target in targets:
+            if target.startswith("${") and target.endswith("}"):
+                if target in loop_no_comments:
+                    return True
+            else:
+                pat = r"(?<![A-Za-z0-9_])" + re.escape(target) + r"(?![A-Za-z0-9_])"
+                if re.search(pat, loop_no_comments):
+                    return True
+
+    return False
 
 
 def split_heredocs(cmd: str) -> tuple[str, list[tuple[str, str, bool]]]:
@@ -470,14 +846,14 @@ def _estimate_loop_iters(masked_block: str) -> int | None:
     return None
 
 
-def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
-    """Linear-time O(n) loop extractor on quote-masked code.
+def _extract_loop_bodies_with_prefix(code: str, outer_prefix: str = "") -> list[tuple[str, int | None, str, str]]:
+    """Linear-time O(n) loop extractor returning (loop_masked, iters, prefix_raw, loop_raw).
 
     Finds matched `for|while|until ... do ... done` blocks without quadratic
     regex backtracking and without matching prose inside quotes or comments.
     """
-    masked, unpacked = _mask_quotes_and_comments(code)
-    loops: list[tuple[str, int | None]] = []
+    masked, unpacked, pos_map = _mask_quotes_and_comments_with_map(code)
+    loops: list[tuple[str, int | None, str, str]] = []
 
     # Tokenize loop keywords with character spans in a single linear pass
     kw_re = re.compile(r"(?:^|(?<=[;&|(\n\s]))(for|while|until|do|done)(?=$|[;&|)\n\s])")
@@ -494,22 +870,50 @@ def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
                 start_idx, saw_do = stack.pop()
                 if saw_do:
                     block = masked[start_idx : m.end()]
-                    loops.append((block, _estimate_loop_iters(block)))
+                    raw_start = pos_map[start_idx]
+                    raw_end = pos_map[m.end() - 1] + 1
+                    loop_raw = code[raw_start:raw_end]
+                    loop_prefix = code[:raw_start]
+                    full_prefix = f"{outer_prefix}\n{loop_prefix}" if outer_prefix else loop_prefix
+                    loops.append((block, _estimate_loop_iters(block), full_prefix, loop_raw))
+
+    outer_for_payload = outer_prefix
+    m_bash = re.search(r"(?:^|[;&|\n\s])(?:bash|sh|dash|zsh)\s+-[a-zA-Z]*c[a-zA-Z]*\b", masked)
+    if m_bash:
+        raw_bash_start = pos_map[m_bash.start()]
+        pre_bash = code[:raw_bash_start]
+        outer_for_payload = f"{outer_prefix}\n{pre_bash}" if outer_prefix else pre_bash
+    elif code:
+        outer_for_payload = f"{outer_prefix}\n{code}" if outer_prefix else code
 
     for payload in unpacked:
-        loops.extend(_extract_loop_bodies(payload))
+        loops.extend(_extract_loop_bodies_with_prefix(payload, outer_for_payload))
     return loops
+
+
+def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
+    return [(block, iters) for block, iters, _, _ in _extract_loop_bodies_with_prefix(code)]
+
+
+def _infer_wait_kind_single(text: str) -> str:
+    if not text:
+        return "generic_sleep"
+    if _PR_TARGET_RE.search(text):
+        return "pr_poll"
+    if _SLACK_JIRA_TARGET_RE.search(text):
+        return "slack_jira_poll"
+    if _DEPLOY_TARGET_RE.search(text):
+        return "deploy_poll"
+    return "generic_sleep"
 
 
 def infer_wait_kind(text: str, recent_context: str = "") -> str:
     """Infer what the worker is waiting on from command text (and optional recent context)."""
-    combined = f"{text}\n{recent_context}" if recent_context else text
-    if _PR_TARGET_RE.search(combined):
-        return "pr_poll"
-    if _SLACK_JIRA_TARGET_RE.search(combined):
-        return "slack_jira_poll"
-    if _DEPLOY_TARGET_RE.search(combined):
-        return "deploy_poll"
+    kind = _infer_wait_kind_single(text)
+    if kind != "generic_sleep":
+        return kind
+    if recent_context:
+        return _infer_wait_kind_single(recent_context)
     return "generic_sleep"
 
 
@@ -520,13 +924,20 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
         else (f"sleep {int(sleep_sec)}s" if sleep_sec > 0 else rule)
     )
     if wait_kind == "pr_poll":
+        action = (
+            "do not block your turn with gh pr checks --watch / gh run watch."
+            if rule == "blocking_watch"
+            else "do not sleep/poll or watch on a PR or CI."
+        )
         return (
-            f"poll-guard ({rule}, {detail}): do not sleep/poll or watch on a PR or CI. "
+            f"poll-guard ({rule}, {detail}): {action} "
             "For your OWN PR, register ownership once with `agent-wait add --pr <owner/repo#N> --watch` "
             "(if not already registered), arm auto-merge if permitted, and end your turn — lgtm-shepherd "
             "wakes you on CI failure, review feedback, or conflicts (`load_skill('shepherding-pull-requests')`). "
             "For SOMEONE ELSE's PR, run `agent-wait add --pr <owner/repo#N> --until merged` "
-            "(or `approved`/`feedback`) and end your turn (`load_skill('scheduling-wakes')`)."
+            "(or `approved`/`feedback`) and end your turn (`load_skill('scheduling-wakes')`). "
+            "For a standalone CI/pipeline run (no PR), call "
+            "`swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')` and end your turn."
         )
     if wait_kind == "slack_jira_poll":
         return (
@@ -549,12 +960,12 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
         "(it wastes context and blocks quiet windows). Use the right wait tool and end your turn: "
         "(1) own PR/CI -> `agent-wait add --pr <owner/repo#N> --watch` (lgtm-shepherd wakes you); "
         "(2) other PR / Slack / Jira / date -> `agent-wait add --pr|--slack|--jira|--at ...`; "
-        "(3) timed check back -> `swarm_schedule(after: '5m', ref: '<bead/PR>', message: '<self-contained>')`. "
-        "Short local readiness loops (<=5s/iter, <=3m total checking ss/localhost/systemctl) remain allowed."
+        "(3) timed check back -> `swarm_schedule(after: '10m', ref: '<bead/PR>', message: '<self-contained>')`. "
+        "Bounded local readiness loops (<=5s/iter, <=3m checking ss/localhost/systemctl) remain allowed."
     )
 
 
-def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Classification:
+def _analyze_code_block(code: str, source: str, recent_context: str = "", outer_prefix: str = "") -> Classification:
     # 1. Deprecated monitor scripts (command-position only)
     if _has_deprecated_monitor_pr(code):
         return Classification(
@@ -578,8 +989,9 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
     sleeps, container_sleep, detached_sleep = _extract_command_sleeps(code)
 
     # 3. Loops (extracted on quote-masked text in linear time)
-    loops = _extract_loop_bodies(code)
-    for loop_text, iters in loops:
+    loops = _extract_loop_bodies_with_prefix(code, outer_prefix=outer_prefix)
+    saw_live_test_harness = False
+    for loop_text, iters, prefix_raw, loop_raw in loops:
         loop_sleeps, _, _ = _extract_command_sleeps(loop_text)
         if not loop_sleeps:
             continue
@@ -593,6 +1005,18 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
             and budget <= LOOP_LOCAL_MAX_BUDGET_SEC
             and not has_external
         ):
+            continue
+
+        if (
+            max_s <= LOOP_LOCAL_MAX_SLEEP_SEC
+            and iters is not None
+            and budget <= LOOP_HARNESS_MAX_BUDGET_SEC
+            and not _PR_TARGET_RE.search(loop_text)
+            and not _SLACK_JIRA_TARGET_RE.search(loop_text)
+            and not _HARNESS_DISALLOWED_LOOP_RE.search(loop_text)
+            and _matches_ephemeral_harness(prefix_raw, loop_raw, loop_text)
+        ):
+            saw_live_test_harness = True
             continue
 
         if (
@@ -641,7 +1065,7 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
                 matched=False,
                 sleep_sec=max_s,
                 source=source,
-                exempt_reason="local_readiness_loop",
+                exempt_reason="live_test_harness" if saw_live_test_harness else "local_readiness_loop",
                 has_any_sleep=True,
             )
         return Classification(
@@ -661,33 +1085,127 @@ def _analyze_code_block(code: str, source: str, recent_context: str = "") -> Cla
 
 def _read_invoked_tmp_scripts(outer_code: str) -> list[tuple[str, str]]:
     """Read small existing /tmp/*.sh scripts invoked (or template-copied then invoked) by outer_code."""
-    if _DETACHED_SYSTEMD_RE.search(outer_code):
-        return []
-    invokes_tmp = False
+    invoked_paths: list[str] = []
+    seen_invoked: set[str] = set()
+    template_sources: dict[str, list[str]] = {}
+
+    def add_invoked(path_str: str) -> None:
+        if path_str not in seen_invoked:
+            seen_invoked.add(path_str)
+            invoked_paths.append(path_str)
+
     for seg in _strip_comments_and_extract_segments(outer_code):
         if _DETACHED_SYSTEMD_RE.search(seg):
             continue
-        if re.search(
-            r"(?:^|\s)(?:(?:bash|sh|dash|zsh|source|\.)\s+(?!-[a-zA-Z]*n\b)|timeout\s+\S+\s+(?:(?:bash|sh)\s+)?)?/tmp/[A-Za-z0-9._/-]+\.sh\b",
-            seg,
-        ):
-            if not re.match(r"^\s*(?:cat|ls|rm|wc|head|tail|chmod|grep|rg|sed|cp|mv|stat|file)\b", seg):
-                invokes_tmp = True
-                break
-    if not invokes_tmp:
+
+        # Template-copy redirects: e.g. sed ... > /tmp/dst.sh or cat ... >> /tmp/dst.sh
+        for m in re.finditer(r"(?:^|\s|[0-9])(?:>>|>)\s*(/tmp/[A-Za-z0-9._/-]+\.sh)\b", seg):
+            dst = m.group(1)
+            all_tmp_sh = re.findall(r"(/tmp/[A-Za-z0-9._/-]+\.sh)\b", seg)
+            srcs = [p for p in all_tmp_sh if p != dst]
+            if srcs:
+                template_sources.setdefault(dst, []).extend(srcs)
+
+        raw_cmd, args = _command_raw_token_and_args(seg)
+        if not raw_cmd:
+            continue
+
+        verb = os.path.basename(raw_cmd)
+
+        # Template-copy via cp: e.g. cp /tmp/src.sh /tmp/dst.sh
+        if verb == "cp":
+            cp_args: list[str] = []
+            for a in args:
+                if a.startswith(">") or a.startswith("<"):
+                    break
+                cp_args.append(a)
+            non_flags = [a for a in cp_args if not a.startswith("-")]
+            if len(non_flags) >= 2:
+                dst = non_flags[-1]
+                if _TMP_SH_PATH_RE.match(dst):
+                    srcs = [a for a in non_flags[:-1] if _TMP_SH_PATH_RE.match(a)]
+                    if srcs:
+                        template_sources.setdefault(dst, []).extend(srcs)
+
+        # a) Direct invocation: resolved raw command token matches ^/tmp/...sh$
+        if _TMP_SH_PATH_RE.match(raw_cmd):
+            add_invoked(raw_cmd)
+        # b) Shell/source invocation
+        elif verb in ("bash", "sh", "dash", "zsh"):
+            j = 0
+            flags: list[str] = []
+            syntax_check = False
+            while j < len(args):
+                arg = args[j]
+                if arg == "--":
+                    j += 1
+                    break
+                if not (arg.startswith("-") or arg.startswith("+")) or arg in ("-", "+"):
+                    break
+                flags.append(arg)
+                flag_body = arg.lstrip("-+")
+                if arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:]:
+                    syntax_check = True
+                takes_opt_arg = (
+                    arg in ("-o", "+o", "-O", "+O")
+                    or (not arg.startswith("--") and flag_body and flag_body[-1] in ("o", "O"))
+                )
+                j += 1
+                if takes_opt_arg and j < len(args):
+                    opt_val = args[j]
+                    if arg.startswith("-") and opt_val == "noexec":
+                        syntax_check = True
+                    j += 1
+
+            if syntax_check:
+                pass
+            elif j < len(args):
+                candidate = args[j]
+                if candidate == "<" and j + 1 < len(args):
+                    candidate = args[j + 1]
+                elif candidate.startswith("<"):
+                    candidate = candidate[1:]
+                if _TMP_SH_PATH_RE.match(candidate):
+                    add_invoked(candidate)
+        elif verb in ("source", "."):
+            j = 0
+            if j < len(args) and args[j] == "--":
+                j += 1
+            if j < len(args):
+                candidate = args[j]
+                if candidate == "<" and j + 1 < len(args):
+                    candidate = args[j + 1]
+                elif candidate.startswith("<"):
+                    candidate = candidate[1:]
+                if _TMP_SH_PATH_RE.match(candidate):
+                    add_invoked(candidate)
+
+    if not invoked_paths:
         return []
 
+    candidate_paths: list[str] = []
+    seen_candidates: set[str] = set()
+
+    def add_candidate(path_str: str) -> None:
+        if path_str not in seen_candidates:
+            seen_candidates.add(path_str)
+            candidate_paths.append(path_str)
+
+    for p in invoked_paths:
+        add_candidate(p)
+        for src in template_sources.get(p, []):
+            add_candidate(src)
+
     out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for m in re.finditer(r"(/tmp/[A-Za-z0-9._/-]+\.sh)\b", outer_code):
-        raw_path = m.group(1)
-        if raw_path in seen:
-            continue
-        seen.add(raw_path)
+    seen_resolved: set[Path] = set()
+    for raw_path in candidate_paths:
         try:
             p = Path(raw_path).resolve()
             if not str(p).startswith("/tmp/") or not p.is_file():
                 continue
+            if p in seen_resolved:
+                continue
+            seen_resolved.add(p)
             if p.stat().st_size > TMP_SCRIPT_MAX_BYTES:
                 continue
             out.append((raw_path, p.read_text(encoding="utf-8", errors="replace")))
@@ -714,23 +1232,33 @@ def classify_command(
     if res.matched:
         return res
 
+    fallback_ctx = outer if _infer_wait_kind_single(outer) != "generic_sleep" else recent_context
+
     non_exec_heredoc_had_sleep = False
     for _hdr, body, executed in heredocs:
         if executed:
-            hres = _analyze_code_block(body, "exec_heredoc", f"{outer}\n{recent_context}")
+            hres = _analyze_code_block(body, "exec_heredoc", fallback_ctx, outer_prefix=outer)
             if hres.matched:
                 return hres
             if hres.has_any_sleep and not res.has_any_sleep:
+                res = hres
+            elif hres.exempt_reason == "live_test_harness":
                 res = hres
         else:
             if re.search(r"\bsleep\s+[0-9]", body):
                 non_exec_heredoc_had_sleep = True
 
     if allow_tmp_script_read:
-        for _path, body in _read_invoked_tmp_scripts(outer):
-            sres = _analyze_code_block(body, "tmp_script", f"{outer}\n{recent_context}")
+        for path_str, body in _read_invoked_tmp_scripts(outer):
+            idx = outer.find(path_str)
+            pre = outer[:idx] if idx != -1 else outer
+            sres = _analyze_code_block(body, "tmp_script", fallback_ctx, outer_prefix=pre)
             if sres.matched:
                 return sres
+            if sres.has_any_sleep and not res.has_any_sleep:
+                res = sres
+            elif sres.exempt_reason == "live_test_harness":
+                res = sres
 
     if (
         res.exempt_reason == "short_sleep"
@@ -770,6 +1298,14 @@ def _state_dir() -> Path:
 
 def _tags_db_path() -> Path:
     return Path(os.environ.get("POLL_GUARD_TAGS_DB", os.path.expanduser("~/.local/share/oc-tags/tags.db")))
+
+
+def _sessions_db_path() -> Path:
+    return Path(os.environ.get("POLL_GUARD_SESSIONS_DB", os.path.expanduser("~/.local/share/goose/sessions/sessions.db")))
+
+
+def _honk_sessions_dir() -> Path:
+    return Path(os.environ.get("POLL_GUARD_HONK_SESSIONS_DIR", os.path.expanduser("~/.local/state/honk/sessions")))
 
 
 def resolve_mode(state_dir: Path) -> str:
@@ -816,11 +1352,116 @@ def lookup_session_tag(session_id: str, tags_db: Path) -> tuple[str | None, bool
         return None, False
 
 
+def _session_id_in_file(path: Path, session_id: str) -> bool:
+    if not session_id or not path.is_file():
+        return False
+    try:
+        ids = {
+            ln.strip()
+            for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        return session_id in ids
+    except Exception:
+        return False
+
+
+def lookup_session_metadata(session_id: str, sessions_db: Path) -> tuple[str | None, str | None]:
+    """Return (session_name, launched_by). Fail-open on DB errors."""
+    if not session_id or not sessions_db or not sessions_db.is_file():
+        return None, None
+    try:
+        conn = sqlite3.connect(f"file:{sessions_db}?mode=ro", uri=True, timeout=0.05)
+        try:
+            session_name = None
+            row = conn.execute(
+                "SELECT name FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row and row[0]:
+                session_name = str(row[0])
+
+            launched_by = None
+            try:
+                tag_row = conn.execute(
+                    "SELECT value FROM session_tags WHERE session_id = ? AND key = 'launched_by'",
+                    (session_id,),
+                ).fetchone()
+                if tag_row and tag_row[0]:
+                    launched_by = str(tag_row[0])
+            except sqlite3.OperationalError:
+                pass
+
+            return session_name, launched_by
+        finally:
+            conn.close()
+    except Exception:
+        return None, None
+
+
+def _detect_honk_human_session(session_id: str, honk_sessions_dir: Path) -> bool:
+    """Return True if honk session log indicates a human-initiated interactive session."""
+    if not session_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
+        return False
+    p = honk_sessions_dir / f"{session_id}.jsonl"
+    if not p.is_file():
+        return False
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            line1 = f.readline()
+            if not line1:
+                return False
+            first_obj = json.loads(line1)
+            if first_obj.get("epoch") != 1:
+                return False
+
+            for _ in range(40):
+                line = f.readline()
+                if not line:
+                    break
+                if "user_message_chunk" in line and "client_req_id" in line:
+                    data = json.loads(line)
+                    client_req_id = (
+                        data.get("frame", {})
+                        .get("params", {})
+                        .get("update", {})
+                        .get("_meta", {})
+                        .get("honk", {})
+                        .get("source", {})
+                        .get("client_req_id")
+                    )
+                    if not isinstance(client_req_id, str) or not client_req_id:
+                        return False
+                    if client_req_id.startswith("honk-chat-") or bool(re.fullmatch(r"[0-9a-fA-F]{32}", client_req_id)):
+                        return True
+                    return False
+        return False
+    except Exception:
+        return False
+
+
+def _record_human_session(state_dir: Path, session_id: str) -> None:
+    try:
+        if not session_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
+            return
+        path = state_dir / "human-sessions"
+        if _session_id_in_file(path, session_id):
+            return
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{session_id}\n")
+    except Exception:
+        pass
+
+
 def check_session_exempt(
     session_id: str,
     working_dir: str,
     state_dir: Path,
     tags_db: Path,
+    *,
+    sessions_db: Path | None = None,
+    honk_sessions_dir: Path | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (skip_reason_or_none, program_tag_or_none)."""
     wd = working_dir or ""
@@ -829,42 +1470,55 @@ def check_session_exempt(
     if "lane-maven-renovate-home" in wd or "/.local/state/lane-" in wd:
         return "lane", "maven-deps-runs"
 
-    exempt_file = state_dir / "exempt-sessions"
-    if session_id and exempt_file.is_file():
-        try:
-            exempt_ids = {
-                ln.strip()
-                for ln in exempt_file.read_text(encoding="utf-8").splitlines()
-                if ln.strip() and not ln.strip().startswith("#")
-            }
-            if session_id in exempt_ids:
-                return "exempt_file", None
-        except OSError:
-            pass
+    if session_id:
+        if _session_id_in_file(state_dir / "exempt-sessions", session_id):
+            return "exempt_file", None
+        if _session_id_in_file(state_dir / "human-sessions", session_id):
+            return "launched_by_human", None
 
     tag, ok = lookup_session_tag(session_id, tags_db)
-    if ok:
-        if tag is None:
-            return "untagged", None
-        prog = tag.split("/")[0] if "/" in tag else tag
-        if prog in EXEMPT_TAGS or tag in EXEMPT_TAGS:
-            return "exempt_tag", prog
-        return None, prog
-    return "tags_db_unavailable", None
+    if not ok:
+        return "tags_db_unavailable", None
+    if tag is None:
+        return "untagged", None
+    prog = tag.split("/")[0] if "/" in tag else tag
+    if prog in EXEMPT_TAGS or tag in EXEMPT_TAGS:
+        return "exempt_tag", prog
+
+    # For tagged non-exempt sessions only: check sessions_db and honk_sessions_dir
+    if sessions_db is not None:
+        session_name, launched_by = lookup_session_metadata(session_id, sessions_db)
+        if launched_by and launched_by.lower() == "human":
+            return "launched_by_human", None
+        if (wd == "/tmp" or wd.startswith("/tmp/")) and session_name and session_name.lower().startswith("e2e-"):
+            return "e2e_test_session", None
+
+    if honk_sessions_dir is not None:
+        if _detect_honk_human_session(session_id, honk_sessions_dir):
+            _record_human_session(state_dir, session_id)
+            return "launched_by_human", None
+
+    return None, prog
 
 
-def _load_streak_state(state_dir: Path, session_id: str) -> tuple[list[tuple[float, float]], str]:
+def _load_streak_state(
+    state_dir: Path, session_id: str, now_s: float | None = None
+) -> tuple[list[tuple[float, float]], str, float]:
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
     p = state_dir / "streaks" / f"{safe_id}.json"
     if not p.is_file():
-        return [], ""
+        return [], "", 0.0
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         sleeps = [(float(x[0]), float(x[1])) for x in data.get("sleeps", []) if isinstance(x, list) and len(x) == 2]
         last_cmd = str(data.get("last_cmd", ""))[:400]
-        return sleeps, last_cmd
+        last_cmd_ts = float(data.get("last_cmd_ts", 0.0))
+        ts = now_s if now_s is not None else time.time()
+        if last_cmd_ts <= 0.0 or (ts - last_cmd_ts) > LAST_CMD_TTL_SEC:
+            return sleeps, "", 0.0
+        return sleeps, last_cmd, last_cmd_ts
     except Exception:
-        return [], ""
+        return [], "", 0.0
 
 
 def _save_streak_state(
@@ -873,6 +1527,7 @@ def _save_streak_state(
     sleeps: list[tuple[float, float]],
     last_cmd: str,
     now_s: float,
+    last_cmd_ts: float = 0.0,
 ) -> None:
     try:
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
@@ -880,13 +1535,26 @@ def _save_streak_state(
         sdir.mkdir(parents=True, exist_ok=True)
         cutoff = now_s - STREAK_WINDOW_SEC
         pruned = [[round(t, 2), round(s, 2)] for (t, s) in sleeps if t >= cutoff][-20:]
-        payload = json.dumps({"sleeps": pruned, "last_cmd": last_cmd[:400]})
+        payload = json.dumps({
+            "sleeps": pruned,
+            "last_cmd": last_cmd[:400],
+            "last_cmd_ts": round(last_cmd_ts, 2),
+        })
         fd, tmp = tempfile.mkstemp(prefix=f".{safe_id}.", dir=str(sdir))
         try:
             os.write(fd, payload.encode("utf-8"))
         finally:
             os.close(fd)
         os.replace(tmp, str(sdir / f"{safe_id}.json"))
+    except Exception:
+        pass
+
+
+def _clear_streak_state(state_dir: Path, session_id: str) -> None:
+    try:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
+        p = state_dir / "streaks" / f"{safe_id}.json"
+        p.unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -912,6 +1580,17 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
     if mode == "off":
         return 0, ""
 
+    event = str(payload.get("event") or "")
+    if event in ("Stop", "SessionStart"):
+        session_id = str(payload.get("session_id") or "")
+        if session_id:
+            _clear_streak_state(state_dir, session_id)
+        return 0, ""
+    if event == "UserPromptSubmit":
+        return 0, ""
+    if event and event != "PreToolUse":
+        return 0, ""
+
     tool_name = str(payload.get("tool_name") or "")
     if tool_name not in ("shell", "developer__shell"):
         return 0, ""
@@ -927,11 +1606,18 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
     working_dir = str(payload.get("working_dir") or "")
     ts = now_s if now_s is not None else time.time()
 
-    skip_reason, program = check_session_exempt(session_id, working_dir, state_dir, _tags_db_path())
+    skip_reason, program = check_session_exempt(
+        session_id,
+        working_dir,
+        state_dir,
+        _tags_db_path(),
+        sessions_db=_sessions_db_path(),
+        honk_sessions_dir=_honk_sessions_dir(),
+    )
     if skip_reason is not None:
         return 0, ""
 
-    sleeps_hist, last_cmd = _load_streak_state(state_dir, session_id)
+    sleeps_hist, last_cmd, last_cmd_ts = _load_streak_state(state_dir, session_id, now_s=ts)
     cls = classify_command(
         command,
         allow_tmp_script_read=True,
@@ -942,10 +1628,10 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
 
     if cls.has_any_sleep and cls.sleep_sec >= STREAK_MIN_SLEEP_SEC:
         sleeps_hist.append((ts, cls.sleep_sec))
-        _save_streak_state(state_dir, session_id, sleeps_hist, last_cmd, ts)
+        _save_streak_state(state_dir, session_id, sleeps_hist, last_cmd, ts, last_cmd_ts=last_cmd_ts)
     elif not cls.has_any_sleep:
-        if _EXTERNAL_POLL_TARGET_RE.search(command) or _SLACK_JIRA_TARGET_RE.search(command):
-            _save_streak_state(state_dir, session_id, sleeps_hist, command[:400], ts)
+        clean_cmd = split_heredocs(command)[0][:400]
+        _save_streak_state(state_dir, session_id, sleeps_hist, clean_cmd, ts, last_cmd_ts=ts)
 
     if not cls.matched:
         return 0, ""
