@@ -22,7 +22,7 @@ Details for `jsm-write.sh`. When to use it at all is in [SKILL.md](SKILL.md).
 | 6 | One of the human's open requests on this desk already has exactly this summary. It prints the key; comment there instead. |
 | 7 | HTTP 404: no such desk, request type, request or user. |
 | 8 | HTTP 400: the desk rejected the fields; its message is printed. |
-| 9 | HTTP 403: the human cannot raise this type on this desk, or comment or add a participant on this request. |
+| 9 | HTTP 403: the human cannot raise this type on this desk, look up users, or comment or add a participant on this request. |
 | 10 | `transition`: the request's reporter is not the token's owner. Nothing was sent. |
 | 11 | `transition`: the desk does not offer that move to the human; the moves it does offer are printed (often "none"). Nothing was sent. |
 | 12 | `transition`: the move is offered but its name is not a close (cancel, close, resolve, withdraw, done), e.g. "Escalate". Nothing was sent. |
@@ -52,16 +52,18 @@ Only when the human asked to share the request with that person.
 `$W participant KEY --add <accountId|email|name>` checks that `KEY` exists,
 then resolves the person: an `accountId` is looked up directly with
 `GET /rest/api/3/user?accountId=`; an email or name is searched with
-`GET /rest/api/3/user/search?query=`. If multiple active users match and an
-exact case-insensitive email or display-name match does not narrow it to one,
-the helper refuses with exit 2 and lists the candidates so you can pass an
-`accountId` or email.
+`GET /rest/api/3/user/search?query=` and must match a single active user by
+exact case-insensitive email or display name. Partial or ambiguous matches are
+refused with exit 2 and the candidates are listed so you can pass an
+`accountId` or exact email.
 
 Without `--send`, it prints the `{"accountIds":[...]}` payload and who
 resolved. With `--send`, it POSTs `/rest/servicedeskapi/request/KEY/participant`
 and verifies membership with a GET on the same path, then prints
 `KEY<TAB>accountId<TAB>displayName<TAB>portal link`. Adding a participant
-triggers Jira's notification email to them.
+triggers Jira's notification email and grants them read access immediately;
+this helper does not remove participants, so a wrong add has to be removed by
+the human in the portal.
 
 ## Closing or cancelling a request
 

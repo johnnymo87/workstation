@@ -225,15 +225,20 @@ run comment ABC-9 --body-file desc.txt --send
 fx POST "$A/request/ABC-9/comment" 201 '{"id":"555","public":true}'
 ok "transition: own request only (10), offered only (11), closes only (12), dry run, one POST, 204 only there, DONE check"
 
-# 9. participant: resolves accountId/email/name, refuses ambiguous, dry run, POST + GET verify
+# 9. participant: resolves accountId/email/name, refuses ambiguous/partial, dry run, POST + GET verify
 U_ALICE='{"accountId":"712020:11111111-1111-1111-1111-111111111111","displayName":"Alice One","emailAddress":"alice@example.com","active":true,"accountType":"atlassian"}'
 U_ALICE2='{"accountId":"712020:22222222-2222-2222-2222-222222222222","displayName":"Alice Two","emailAddress":"alice2@example.com","active":true,"accountType":"atlassian"}'
+U_ALICE_DUP='{"accountId":"712020:44444444-4444-4444-4444-444444444444","displayName":"Alice One","emailAddress":"alice.dup@example.com","active":true,"accountType":"atlassian"}'
+U_HIDDEN='{"accountId":"712020:55555555-5555-5555-5555-555555555555","displayName":"Bob Jones","active":true,"accountType":"atlassian"}'
 U_INACTIVE='{"accountId":"712020:33333333-3333-3333-3333-333333333333","displayName":"Old User","emailAddress":"old@example.com","active":false,"accountType":"atlassian"}'
 fx GET "https://$SITE/rest/api/3/user?accountId=712020%3A11111111-1111-1111-1111-111111111111" 200 "$U_ALICE"
 fx GET "https://$SITE/rest/api/3/user?accountId=712020%3A33333333-3333-3333-3333-333333333333" 200 "$U_INACTIVE"
 fx GET "https://$SITE/rest/api/3/user/search?query=alice%40example.com" 200 "[$U_ALICE,$U_ALICE2]"
 fx GET "https://$SITE/rest/api/3/user/search?query=Alice%20One" 200 "[$U_ALICE2,$U_ALICE]"
 fx GET "https://$SITE/rest/api/3/user/search?query=Alice" 200 "[$U_ALICE,$U_ALICE2]"
+fx GET "https://$SITE/rest/api/3/user/search?query=Bob%20Smith" 200 "[$U_HIDDEN]"
+fx GET "https://$SITE/rest/api/3/user/search?query=bob%40example.com" 200 "[$U_HIDDEN,$U_ALICE2]"
+fx GET "https://$SITE/rest/api/3/user/search?query=Dup%20Alice" 200 "[$U_ALICE,$U_ALICE_DUP]"
 fx GET "https://$SITE/rest/api/3/user/search?query=Nobody" 200 '[]'
 fx POST "$A/request/ABC-9/participant" 200 "{\"size\":1,\"isLastPage\":true,\"values\":[$U_ALICE]}"
 fx GET "$A/request/ABC-9/participant?start=0&limit=50" 200 '{"size":1,"isLastPage":false,"values":[{"accountId":"acc-other"}]}'
@@ -255,10 +260,21 @@ run participant ABC-9 --add "Alice One"
   oops "participant narrows full name from multiple partial search matches"
 nowrites "participant dry run by email/name"
 
-# ambiguous, unmatched, inactive, bad args, unknown request: refused before writing
+# partial, hidden-email, duplicate-exact, unmatched, inactive, bad args, unknown request: refused before writing
 run participant ABC-9 --add Alice --send
-[ "$rc" -eq 2 ] && grep -qi 'ambiguous' <<<"$err" && grep -qF 'Alice Two' <<<"$err" ||
-  oops "ambiguous name refused (exit 2) with candidate list"
+[ "$rc" -eq 2 ] && grep -qi 'no exact match' <<<"$err" && grep -qF 'Alice Two' <<<"$err" ||
+  oops "partial name refused (exit 2) with candidate list"
+run participant ABC-9 --add "Bob Smith" --send
+[ "$rc" -eq 2 ] && grep -qi 'no exact match' <<<"$err" && grep -qF 'Bob Jones' <<<"$err" ||
+  oops "single non-exact name match refused (exit 2) with candidate list"
+run participant ABC-9 --add bob@example.com --send
+[ "$rc" -eq 2 ] && grep -qi 'no exact match' <<<"$err" && grep -qF 'Bob Jones' <<<"$err" ||
+  oops "hidden-email user not silently accepted for email query (exit 2)"
+fx GET "https://$SITE/rest/api/3/user/search?query=Alice%20One" 200 "[$U_ALICE,$U_ALICE_DUP]"
+run participant ABC-9 --add "Alice One" --send
+[ "$rc" -eq 2 ] && grep -qi 'ambiguous' <<<"$err" && grep -qF 'alice.dup@example.com' <<<"$err" ||
+  oops "duplicate exact displayName refused (exit 2) with candidate list"
+fx GET "https://$SITE/rest/api/3/user/search?query=Alice%20One" 200 "[$U_ALICE2,$U_ALICE]"
 run participant ABC-9 --add Nobody --send
 [ "$rc" -eq 2 ] && grep -qi 'no active user' <<<"$err" || oops "unmatched user refused (exit 2)"
 run participant ABC-9 --add 712020:33333333-3333-3333-3333-333333333333 --send

@@ -263,25 +263,29 @@ participant)
     call GET "https://$ATLASSIAN_SITE/rest/api/3/user/search?query=$enc" "$tmp/users.json" || exit $?
     jq --arg q "$who" '
       [.[] | select((.active != false) and ((.accountType // "atlassian") != "app"))] as $all
-      | if ($q | contains("@")) then
-          ([$all[] | select((.emailAddress // "" | ascii_downcase) == ($q | ascii_downcase))]) as $exact
-          | if ($exact | length) > 0 then $exact
-            else [$all[] | select((.emailAddress // "") == "")] end
-        else
-          if ($all | length) <= 1 then $all
-          else
-            ([$all[] | select((.displayName // "" | ascii_downcase) == ($q | ascii_downcase))]) as $exact
-            | if ($exact | length) > 0 then $exact else $all end
-          end
-        end
+      | {
+          all: $all,
+          exact: (
+            if ($q | contains("@")) then
+              [$all[] | select((.emailAddress // "" | ascii_downcase) == ($q | ascii_downcase))]
+            else
+              [$all[] | select((.displayName // "" | ascii_downcase) == ($q | ascii_downcase))]
+            end
+          )
+        }
     ' "$tmp/users.json" > "$tmp/matches.json" || die 5 "could not parse user search results"
-    n="$(jq 'length' "$tmp/matches.json")"
-    [ "$n" -gt 0 ] || die 2 "no active user matched '$who'"
-    if [ "$n" -gt 1 ]; then
-      cands="$(jq -r '.[:10][] | "\(.accountId)\t\(.displayName // "?")\t\(.emailAddress // "(no email)")"' "$tmp/matches.json")"
-      die 2 "ambiguous user '$who' ($n matches); pass an accountId or email:"$'\n'"$cands"
+    n="$(jq '.exact | length' "$tmp/matches.json")"
+    if [ "$n" -eq 0 ]; then
+      an="$(jq '.all | length' "$tmp/matches.json")"
+      [ "$an" -gt 0 ] || die 2 "no active user matched '$who'"
+      cands="$(jq -r '.all[:10][] | "\(.accountId)\t\(.displayName // "?")\t\(.emailAddress // "(no email)")"' "$tmp/matches.json")"
+      die 2 "no exact match for '$who' ($an partial match(es)); pass an accountId or exact email/name:"$'\n'"$cands"
     fi
-    jq '.[0]' "$tmp/matches.json" > "$tmp/u.json"
+    if [ "$n" -gt 1 ]; then
+      cands="$(jq -r '.exact[:10][] | "\(.accountId)\t\(.displayName // "?")\t\(.emailAddress // "(no email)")"' "$tmp/matches.json")"
+      die 2 "ambiguous user '$who' ($n exact matches); pass an accountId or email:"$'\n'"$cands"
+    fi
+    jq '.exact[0]' "$tmp/matches.json" > "$tmp/u.json"
   fi
   aid="$(jq -r '.accountId // empty' "$tmp/u.json")"
   [ -n "$aid" ] || die 5 "resolved user had no accountId"
