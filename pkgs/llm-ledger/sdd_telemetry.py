@@ -187,10 +187,14 @@ def compute_sdd_telemetry(
                     if (
                         isinstance(val, dict)
                         and val.get("name") == "load_skill"
-                        and val.get("arguments", {}).get("name", "")
-                        in ("writing-plans", "executing-plans", "subagent-driven-development")
                     ):
-                        plan_skill_sids.add(sid)
+                        args = val.get("arguments")
+                        if (
+                            isinstance(args, dict)
+                            and args.get("name", "")
+                            in ("writing-plans", "executing-plans", "subagent-driven-development")
+                        ):
+                            plan_skill_sids.add(sid)
 
         impl_runs_by_week: dict[str, list[dict[str, Any]]] = defaultdict(list)
         all_impl_asst_msgs: list[int] = []
@@ -237,6 +241,8 @@ def compute_sdd_telemetry(
     all_ledger_g: set[str] = set()
     total_flash_usd = 0.0
 
+    if ledger_db is not None:
+        ledger_db = os.path.expanduser(ledger_db)
     if ledger_db is not None and os.path.exists(ledger_db):
         try:
             conn_ledger = _connect_ro(ledger_db)
