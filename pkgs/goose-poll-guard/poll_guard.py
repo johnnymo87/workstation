@@ -60,6 +60,8 @@ EXEMPT_TAGS = frozenset({
     "maven-deps-runs",
     "interactive",
     "personal",
+    "e2e",
+    "e2e-test",
 })
 
 _MODE_RANK = {"off": 0, "log-only": 1, "enforce": 2}
@@ -970,6 +972,14 @@ def _tags_db_path() -> Path:
     return Path(os.environ.get("POLL_GUARD_TAGS_DB", os.path.expanduser("~/.local/share/oc-tags/tags.db")))
 
 
+def _sessions_db_path() -> Path:
+    return Path(os.environ.get("POLL_GUARD_SESSIONS_DB", os.path.expanduser("~/.local/share/goose/sessions/sessions.db")))
+
+
+def _honk_sessions_dir() -> Path:
+    return Path(os.environ.get("POLL_GUARD_HONK_SESSIONS_DIR", os.path.expanduser("~/.local/state/honk/sessions")))
+
+
 def resolve_mode(state_dir: Path) -> str:
     """Resolve effective mode: 'off' | 'log-only' | 'enforce'.
 
@@ -1014,11 +1024,116 @@ def lookup_session_tag(session_id: str, tags_db: Path) -> tuple[str | None, bool
         return None, False
 
 
+def _session_id_in_file(path: Path, session_id: str) -> bool:
+    if not session_id or not path.is_file():
+        return False
+    try:
+        ids = {
+            ln.strip()
+            for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        return session_id in ids
+    except Exception:
+        return False
+
+
+def lookup_session_metadata(session_id: str, sessions_db: Path) -> tuple[str | None, str | None]:
+    """Return (session_name, launched_by). Fail-open on DB errors."""
+    if not session_id or not sessions_db or not sessions_db.is_file():
+        return None, None
+    try:
+        conn = sqlite3.connect(f"file:{sessions_db}?mode=ro", uri=True, timeout=0.05)
+        try:
+            session_name = None
+            row = conn.execute(
+                "SELECT name FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row and row[0]:
+                session_name = str(row[0])
+
+            launched_by = None
+            try:
+                tag_row = conn.execute(
+                    "SELECT value FROM session_tags WHERE session_id = ? AND key = 'launched_by'",
+                    (session_id,),
+                ).fetchone()
+                if tag_row and tag_row[0]:
+                    launched_by = str(tag_row[0])
+            except sqlite3.OperationalError:
+                pass
+
+            return session_name, launched_by
+        finally:
+            conn.close()
+    except Exception:
+        return None, None
+
+
+def _detect_honk_human_session(session_id: str, honk_sessions_dir: Path) -> bool:
+    """Return True if honk session log indicates a human-initiated interactive session."""
+    if not session_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
+        return False
+    p = honk_sessions_dir / f"{session_id}.jsonl"
+    if not p.is_file():
+        return False
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            line1 = f.readline()
+            if not line1:
+                return False
+            first_obj = json.loads(line1)
+            if first_obj.get("epoch") != 1:
+                return False
+
+            for _ in range(40):
+                line = f.readline()
+                if not line:
+                    break
+                if "user_message_chunk" in line and "client_req_id" in line:
+                    data = json.loads(line)
+                    client_req_id = (
+                        data.get("frame", {})
+                        .get("params", {})
+                        .get("update", {})
+                        .get("_meta", {})
+                        .get("honk", {})
+                        .get("source", {})
+                        .get("client_req_id")
+                    )
+                    if not isinstance(client_req_id, str) or not client_req_id:
+                        return False
+                    if client_req_id.startswith("honk-chat-") or bool(re.fullmatch(r"[0-9a-fA-F]{32}", client_req_id)):
+                        return True
+                    return False
+        return False
+    except Exception:
+        return False
+
+
+def _record_human_session(state_dir: Path, session_id: str) -> None:
+    try:
+        if not session_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
+            return
+        path = state_dir / "human-sessions"
+        if _session_id_in_file(path, session_id):
+            return
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{session_id}\n")
+    except Exception:
+        pass
+
+
 def check_session_exempt(
     session_id: str,
     working_dir: str,
     state_dir: Path,
     tags_db: Path,
+    *,
+    sessions_db: Path | None = None,
+    honk_sessions_dir: Path | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (skip_reason_or_none, program_tag_or_none)."""
     wd = working_dir or ""
@@ -1027,28 +1142,35 @@ def check_session_exempt(
     if "lane-maven-renovate-home" in wd or "/.local/state/lane-" in wd:
         return "lane", "maven-deps-runs"
 
-    exempt_file = state_dir / "exempt-sessions"
-    if session_id and exempt_file.is_file():
-        try:
-            exempt_ids = {
-                ln.strip()
-                for ln in exempt_file.read_text(encoding="utf-8").splitlines()
-                if ln.strip() and not ln.strip().startswith("#")
-            }
-            if session_id in exempt_ids:
-                return "exempt_file", None
-        except OSError:
-            pass
+    if session_id:
+        if _session_id_in_file(state_dir / "exempt-sessions", session_id):
+            return "exempt_file", None
+        if _session_id_in_file(state_dir / "human-sessions", session_id):
+            return "launched_by_human", None
 
     tag, ok = lookup_session_tag(session_id, tags_db)
-    if ok:
-        if tag is None:
-            return "untagged", None
-        prog = tag.split("/")[0] if "/" in tag else tag
-        if prog in EXEMPT_TAGS or tag in EXEMPT_TAGS:
-            return "exempt_tag", prog
-        return None, prog
-    return "tags_db_unavailable", None
+    if not ok:
+        return "tags_db_unavailable", None
+    if tag is None:
+        return "untagged", None
+    prog = tag.split("/")[0] if "/" in tag else tag
+    if prog in EXEMPT_TAGS or tag in EXEMPT_TAGS:
+        return "exempt_tag", prog
+
+    # For tagged non-exempt sessions only: check sessions_db and honk_sessions_dir
+    if sessions_db is not None:
+        session_name, launched_by = lookup_session_metadata(session_id, sessions_db)
+        if launched_by and launched_by.lower() == "human":
+            return "launched_by_human", None
+        if (wd == "/tmp" or wd.startswith("/tmp/")) and session_name and session_name.lower().startswith("e2e-"):
+            return "e2e_test_session", None
+
+    if honk_sessions_dir is not None:
+        if _detect_honk_human_session(session_id, honk_sessions_dir):
+            _record_human_session(state_dir, session_id)
+            return "launched_by_human", None
+
+    return None, prog
 
 
 def _load_streak_state(
@@ -1154,7 +1276,14 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
     working_dir = str(payload.get("working_dir") or "")
     ts = now_s if now_s is not None else time.time()
 
-    skip_reason, program = check_session_exempt(session_id, working_dir, state_dir, _tags_db_path())
+    skip_reason, program = check_session_exempt(
+        session_id,
+        working_dir,
+        state_dir,
+        _tags_db_path(),
+        sessions_db=_sessions_db_path(),
+        honk_sessions_dir=_honk_sessions_dir(),
+    )
     if skip_reason is not None:
         return 0, ""
 

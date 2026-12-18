@@ -29,6 +29,30 @@ def _make_tags_db(path: Path, rows: list[tuple[str, str]]) -> None:
     conn.close()
 
 
+def _make_sessions_db(
+    path: Path,
+    sessions: list[tuple[str, str]],
+    tags: list[tuple[str, str, str]] | None = None,
+) -> None:
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '')"
+    )
+    for sid, name in sessions:
+        conn.execute("INSERT OR REPLACE INTO sessions (id, name) VALUES (?, ?)", (sid, name))
+    if tags is not None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS session_tags (session_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (session_id, key))"
+        )
+        for sid, k, v in tags:
+            conn.execute(
+                "INSERT OR REPLACE INTO session_tags (session_id, key, value) VALUES (?, ?, ?)",
+                (sid, k, v),
+            )
+    conn.commit()
+    conn.close()
+
+
 class ClassifierTests(unittest.TestCase):
     def test_bare_long_sleep_60s_and_300s(self):
         for cmd, expected in [("sleep 60", 60.0), ("sleep 240", 240.0), ("sleep 5m", 300.0), ("sleep 1h", 3600.0)]:
@@ -664,12 +688,30 @@ class RuntimeAndHookContractTests(unittest.TestCase):
                 ("goose:coord1", "stall-watcher-runs"),
                 ("goose:lane1", "maven-deps-runs"),
                 ("goose:pers1", "personal"),
+                ("goose:e2e_sess", "e2e"),
+                ("goose:e2e_test_sess", "e2e-test"),
+                ("goose:e2e_fix1", "pigeon"),
+                ("goose:worker_tmp", "pigeon"),
+                ("goose:e2e_outside", "my-program"),
+                ("goose:human_s1", "my-program"),
+                ("goose:agent_s1", "my-program"),
+                ("goose:chat1", "my-program"),
+                ("goose:slack1", "my-program"),
+                ("goose:auto1", "my-program"),
+                ("goose:auto2", "my-program"),
+                ("goose:auto3", "my-program"),
             ],
         )
+        self.sessions_db = Path(self.tmp.name) / "sessions.db"
+        self.honk_sessions_dir = Path(self.tmp.name) / "honk_sessions"
+        self.honk_sessions_dir.mkdir(parents=True, exist_ok=True)
+        _make_sessions_db(self.sessions_db, [])
         self.base_env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "POLL_GUARD_STATE_DIR": str(self.state_dir),
             "POLL_GUARD_TAGS_DB": str(self.tags_db),
+            "POLL_GUARD_SESSIONS_DB": str(self.sessions_db),
+            "POLL_GUARD_HONK_SESSIONS_DIR": str(self.honk_sessions_dir),
         }
 
     def tearDown(self):
@@ -997,6 +1039,224 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
         self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_exempt_tags_e2e_and_e2e_test(self):
+        self.assertIn("e2e", pg.EXEMPT_TAGS)
+        self.assertIn("e2e-test", pg.EXEMPT_TAGS)
+        for sid in ("e2e_sess", "e2e_test_sess"):
+            res = self._run_hook(
+                self._payload("sleep 300", sid=sid),
+                extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+            )
+            self.assertEqual(res.returncode, 0, sid)
+            self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_e2e_fixture_session_in_tmp_exempt(self):
+        _make_sessions_db(
+            self.sessions_db,
+            [("e2e_fix1", "e2e-j1x8-foreign-turn")],
+        )
+        res = self._run_hook(
+            self._payload("sleep 260", sid="e2e_fix1", wd="/tmp/e2e-run-1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_non_e2e_session_in_tmp_not_exempt(self):
+        _make_sessions_db(
+            self.sessions_db,
+            [("worker_tmp", "real-worker")],
+        )
+        res = self._run_hook(
+            self._payload("sleep 260", sid="worker_tmp", wd="/tmp/sandbox"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("poll-guard", res.stderr)
+        self.assertTrue((self.state_dir / "events.jsonl").exists())
+
+    def test_e2e_session_not_in_tmp_not_exempt(self):
+        _make_sessions_db(
+            self.sessions_db,
+            [("e2e_outside", "e2e-test-runner")],
+        )
+        res = self._run_hook(
+            self._payload("sleep 260", sid="e2e_outside", wd="/home/dev/projects/foo"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("poll-guard", res.stderr)
+        self.assertTrue((self.state_dir / "events.jsonl").exists())
+
+    def test_launched_by_human_metadata_exempt(self):
+        _make_sessions_db(
+            self.sessions_db,
+            sessions=[
+                ("human_s1", "session-one"),
+                ("agent_s1", "session-two"),
+            ],
+            tags=[
+                ("human_s1", "launched_by", "human"),
+                ("agent_s1", "launched_by", "agent"),
+            ],
+        )
+        # human_s1 should be exempt
+        res_human = self._run_hook(
+            self._payload("sleep 300", sid="human_s1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res_human.returncode, 0)
+        self.assertEqual(res_human.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+        # agent_s1 should NOT be exempt
+        res_agent = self._run_hook(
+            self._payload("sleep 300", sid="agent_s1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res_agent.returncode, 2)
+        self.assertIn("poll-guard", res_agent.stderr)
+        self.assertTrue((self.state_dir / "events.jsonl").exists())
+
+    def test_human_sessions_file_exempt(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "human-sessions").write_text("# human sessions\nw1\n")
+        res = self._run_hook(
+            self._payload("sleep 300", sid="w1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+    def test_honk_epoch1_auto_detection_chat_and_slack(self):
+        # 1. honk chat --new
+        chat_jsonl = self.honk_sessions_dir / "chat1.jsonl"
+        line1 = json.dumps({"epoch": 1, "resume_from": None})
+        msg_chunk = {
+            "seq": 3,
+            "frame": {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "chat1",
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "_meta": {
+                            "honk": {
+                                "source": {
+                                    "client_req_id": "honk-chat-701a8439b3fc2f0c-1"
+                                }
+                            }
+                        },
+                    },
+                },
+            },
+        }
+        chat_jsonl.write_text(f"{line1}\n{json.dumps(msg_chunk)}\n")
+
+        res = self._run_hook(
+            self._payload("sleep 300", sid="chat1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+        # Verify persisted to human-sessions file
+        human_sessions_content = (self.state_dir / "human-sessions").read_text()
+        self.assertIn("chat1", human_sessions_content)
+
+        # Now simulate epoch 2 in the jsonl
+        chat_jsonl.write_text(json.dumps({"epoch": 2, "resume_from": "turn-5"}) + "\n")
+        res_epoch2 = self._run_hook(
+            self._payload("sleep 300", sid="chat1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res_epoch2.returncode, 0)
+        self.assertEqual(res_epoch2.stderr, "")
+        self.assertFalse((self.state_dir / "events.jsonl").exists())
+
+        # 2. Slack /launch with 32-char hex client_req_id
+        slack_jsonl = self.honk_sessions_dir / "slack1.jsonl"
+        slack_msg_chunk = {
+            "seq": 2,
+            "frame": {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "slack1",
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "_meta": {
+                            "honk": {
+                                "source": {
+                                    "client_req_id": "15c9222090ff79006529e15202d87878"
+                                }
+                            }
+                        },
+                    },
+                },
+            },
+        }
+        slack_jsonl.write_text(f"{line1}\n{json.dumps(slack_msg_chunk)}\n")
+        res_slack = self._run_hook(
+            self._payload("sleep 300", sid="slack1"),
+            extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+        )
+        self.assertEqual(res_slack.returncode, 0)
+        self.assertEqual(res_slack.stderr, "")
+        self.assertIn("slack1", (self.state_dir / "human-sessions").read_text())
+
+    def test_honk_epoch1_auto_detection_automated_workers_not_exempt(self):
+        line1 = json.dumps({"epoch": 1, "resume_from": None})
+        test_cases = [
+            ("auto1", "launch:7d6a577bcd07212b978cae38"),
+            ("auto2", "honk-launch-w1-abc"),
+            ("auto3", "swarm:msg_123"),
+        ]
+        for sid, req_id in test_cases:
+            p = self.honk_sessions_dir / f"{sid}.jsonl"
+            chunk = {
+                "frame": {
+                    "params": {
+                        "update": {
+                            "sessionUpdate": "user_message_chunk",
+                            "_meta": {"honk": {"source": {"client_req_id": req_id}}},
+                        }
+                    }
+                }
+            }
+            p.write_text(f"{line1}\n{json.dumps(chunk)}\n")
+            res = self._run_hook(
+                self._payload("sleep 300", sid=sid),
+                extra_env={"WORKER_GUARD": "1", "POLL_GUARD_MODE": "enforce"},
+            )
+            self.assertEqual(res.returncode, 2, f"{sid} with {req_id} must not be exempt")
+            self.assertIn("poll-guard", res.stderr)
+
+        # Confirm none was written to human-sessions
+        human_file = self.state_dir / "human-sessions"
+        if human_file.exists():
+            content = human_file.read_text()
+            for sid, _ in test_cases:
+                self.assertNotIn(sid, content)
+
+    def test_missing_sessions_db_and_honk_dir_fails_cleanly(self):
+        res = self._run_hook(
+            self._payload("sleep 300", sid="w1"),
+            extra_env={
+                "WORKER_GUARD": "1",
+                "POLL_GUARD_MODE": "enforce",
+                "POLL_GUARD_SESSIONS_DB": str(self.tmp.name + "/nonexistent.db"),
+                "POLL_GUARD_HONK_SESSIONS_DIR": str(self.tmp.name + "/nonexistent_dir"),
+            },
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("poll-guard", res.stderr)
 
 
 if __name__ == "__main__":
