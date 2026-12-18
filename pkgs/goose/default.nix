@@ -13,10 +13,12 @@
 # and a version gap between two writers of that DB is how a stale-schema panic
 # starts.
 #
-# THE PATCHES (fork branch patched/v1.63.0, on top of tag v1.63.0; all platforms):
+# THE PATCHES (fork branch patched/v1.64.0, on top of tag v1.64.0; all platforms):
 #
-# CARRIED / ADAPTED FOR v1.63.0 (from v1.62.0 stack; patch 20 / R20 dropped as
-# absorbed by upstream #14144; all other patches carried cleanly):
+# CARRIED / ADAPTED FOR v1.64.0 (from v1.63.0 stack, no patches dropped;
+# adapted for upstream #13956 ProcessExit Display / legacy stdio handshake retry,
+# #14200 ACP OTel traceparent, #14212 session_context imports, and #14122
+# ProviderMetadata fields in rolling_memory tests):
 #   2. GCP_VERTEX_HOST / GCP_VERTEX_SESSION_HEADER: the gcp_vertex_ai provider's
 #      host was hard-coded to Google's endpoints. These point it at a local proxy
 #      speaking the Vertex paths (claude-failover-proxy) and name the session
@@ -216,23 +218,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.63.0-patched.0";
-  tag = "patched-1.63.0.0";
+  version = "1.64.0-patched.0";
+  tag = "patched-1.64.0.0";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-vSg1jGZgG76nHnoo0LK6G6i8mph4ZN6Rk4hsjS/G53E=";
+      hash = "sha256-ElSagOa90u7TV84HFT0u0lF20PsEwo4Iv+elBOC4xfw=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-rwKVcucSYn6aGrcOm7kgua7KkDNn3zYn8D7OPqezPHI=";
+      hash = "sha256-tlexJjj/3U8cTTDR4xcBGc+XGyF47fgeUSRdneovhJU=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-ZysoGkwm8zLxy3UbGGi8gbs21HgmSzVcexUTKlr9x8g=";
+      hash = "sha256-QYxb7fCbxlgTYTgFzy1/hyp849iqoz/DTRjD6CcQvFU=";
     };
   };
 
