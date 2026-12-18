@@ -228,6 +228,108 @@ class TestPricing(unittest.TestCase):
         self.assertEqual(ws.gemini_cost(calls, led, w), (0.0, 0, 0))
         self.assertEqual(len(w), 2)
 
+    def test_gemini_38_flash_dated_phases(self):
+        t_intro = int(dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        t_std = int(dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+        # 1. Card-only calls
+        call_intro = [ws.Call("a", t_intro, "gemini-3.8-flash", ws.Tokens(input=10**6, output=10**6, cache_read=10**6, calls=1))]
+        usd, nl, nc = ws.gemini_cost(call_intro, [], [])
+        self.assertAlmostEqual(usd, 0.75 + 3.75 + 0.075)
+        self.assertEqual((nl, nc), (0, 1))
+
+        call_std = [ws.Call("a", t_std, "gemini-3.8-flash", ws.Tokens(input=10**6, output=10**6, cache_read=10**6, calls=1))]
+        usd, nl, nc = ws.gemini_cost(call_std, [], [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.15)
+        self.assertEqual((nl, nc), (0, 1))
+
+        # 2. NULL-dollar ledger row fallback
+        led_intro = [{"client_session_id": "a", "ts_ms": t_intro, "model": "gemini-3.8-flash", "dollars": None,
+                      "tokens": ws.Tokens(input=10**6, output=10**6, cache_read=10**6), "region": "global"}]
+        usd, nl, nc = ws.gemini_cost([], led_intro, [])
+        self.assertAlmostEqual(usd, 0.75 + 3.75 + 0.075)
+        self.assertEqual((nl, nc), (1, 0))
+
+        led_std = [{"client_session_id": "a", "ts_ms": t_std, "model": "gemini-3.8-flash", "dollars": None,
+                    "tokens": ws.Tokens(input=10**6, output=10**6, cache_read=10**6), "region": "global"}]
+        usd, nl, nc = ws.gemini_cost([], led_std, [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.15)
+        self.assertEqual((nl, nc), (1, 0))
+
+    def test_gemini_helium_dated_phases(self):
+        t_before = int(dt.datetime(2027, 1, 11, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        t_after = int(dt.datetime(2027, 1, 12, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+        toks = ws.Tokens(input=10**6, output=10**6, cache_read=10**6, cache_write=10**6)
+
+        # 1. Card-only calls before vs after cache-write pricing
+        call_before = [ws.Call("a", t_before, "gemini-helium", toks)]
+        usd, nl, nc = ws.gemini_cost(call_before, [], [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.075 + 0.0)
+        self.assertEqual((nl, nc), (0, 1))
+
+        call_after = [ws.Call("a", t_after, "gemini-helium", toks)]
+        usd, nl, nc = ws.gemini_cost(call_after, [], [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.075 + 1.875)
+        self.assertEqual((nl, nc), (0, 1))
+
+        # 2. NULL-dollar ledger row fallback (global)
+        led_before_global = [{"client_session_id": "a", "ts_ms": t_before, "model": "gemini-helium", "dollars": None,
+                              "tokens": toks, "region": "global"}]
+        usd, nl, nc = ws.gemini_cost([], led_before_global, [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.075 + 0.0)
+        self.assertEqual((nl, nc), (1, 0))
+
+        led_after_global = [{"client_session_id": "a", "ts_ms": t_after, "model": "gemini-helium", "dollars": None,
+                             "tokens": toks, "region": "global"}]
+        usd, nl, nc = ws.gemini_cost([], led_after_global, [])
+        self.assertAlmostEqual(usd, 1.50 + 7.50 + 0.075 + 1.875)
+        self.assertEqual((nl, nc), (1, 0))
+
+        # 3. NULL-dollar ledger row fallback (non-global, +10%)
+        led_before_nonglobal = [{"client_session_id": "a", "ts_ms": t_before, "model": "gemini-helium", "dollars": None,
+                                 "tokens": toks, "region": "us-east5"}]
+        usd, nl, nc = ws.gemini_cost([], led_before_nonglobal, [])
+        self.assertAlmostEqual(usd, (1.50 + 7.50 + 0.075 + 0.0) * 1.1)
+        self.assertEqual((nl, nc), (1, 0))
+
+        led_after_nonglobal = [{"client_session_id": "a", "ts_ms": t_after, "model": "gemini-helium", "dollars": None,
+                                "tokens": toks, "region": "us-east5"}]
+        usd, nl, nc = ws.gemini_cost([], led_after_nonglobal, [])
+        self.assertAlmostEqual(usd, (1.50 + 7.50 + 0.075 + 1.875) * 1.1)
+        self.assertEqual((nl, nc), (1, 0))
+
+    def test_gemini_card_for_dated_resolution(self):
+        t_intro = int(dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        t_std = int(dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        card_intro = ws.gemini_card_for("gemini-3.8-flash", t_intro)
+        card_std = ws.gemini_card_for("gemini-3.8-flash", t_std)
+        self.assertIsNotNone(card_intro)
+        self.assertIsNotNone(card_std)
+        self.assertEqual((card_intro["input"], card_intro["output"], card_intro["cache_read"]), (0.75, 3.75, 0.075))
+        self.assertEqual((card_std["input"], card_std["output"], card_std["cache_read"]), (1.5, 7.5, 0.15))
+
+        t_before = int(dt.datetime(2027, 1, 11, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        t_after = int(dt.datetime(2027, 1, 12, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        card_before = ws.gemini_card_for("gemini-helium", t_before)
+        card_after = ws.gemini_card_for("gemini-helium", t_after)
+        self.assertIsNotNone(card_before)
+        self.assertIsNotNone(card_after)
+        self.assertEqual((card_before["input"], card_before["output"], card_before["cache_read"], card_before["cache_write"]),
+                         (1.5, 7.5, 0.075, 0.0))
+        self.assertEqual(card_after["cache_write"], 1.875)
+
+        # Strips @tag
+        card_tagged = ws.gemini_card_for("gemini-helium@default", t_after)
+        self.assertEqual(card_tagged, card_after)
+
+        # Undated dict model returns directly
+        card_neon = ws.gemini_card_for("gemini-4-neon", t_std)
+        self.assertEqual(card_neon, ws.GEMINI_CARD["gemini-4-neon"])
+
+        # Unknown model returns None
+        self.assertIsNone(ws.gemini_card_for("unknown-model", t_std))
+
 
 # --------------------------------------------------------------------------
 # attribution (port of eng-agent-platform shepherd/src/prAttribution.ts)
