@@ -9,6 +9,7 @@
 #   jsm-write.sh comment <KEY> --body-file FILE [--send]
 #   jsm-write.sh transitions <KEY>                    # moves the desk offers you (GET)
 #   jsm-write.sh transition  <KEY> --to NAME|ID [--comment-file FILE] [--send]
+#   jsm-write.sh participant <KEY> --add <accountId|email|name> [--send]
 #
 # <desk> is the service desk id (the N in /servicedesk/customer/portal/N);
 # <type> is a request type id from `types`. Without --send nothing is
@@ -16,22 +17,25 @@
 # of your open requests on <desk> already has the same summary, so re-running
 # after a lost response does not raise a duplicate. --field VALUE for an
 # option field is its label (as `fields` prints it) or its id. `transition`
-# (e.g. "Cancel request", "Resolve") refuses a request someone else raised
+# (e.g. "Cancel request", "Resolve") refuses a request someone else raised,
 # any move the desk does not offer you, and any move whose name is not a
 # close (cancel, close, resolve, withdraw, done); it never forces a status.
+# `participant` resolves an accountId, email or name (refusing ambiguous
+# matches), POSTs /participant with --send, and verifies with GET.
 #
 # Requires: curl, jq (the deployed copy is wrapped with both on PATH).
 # Environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN.
 # Credentials go to curl on stdin (--config -), never on argv.
 #
-# Exit: 0 ok (or dry run); 2 usage or bad field; 3 env missing; 4 HTTP 401;
-#       5 other HTTP, transport or bad JSON; 6 duplicate open request;
-#       7 HTTP 404; 8 HTTP 400 (the desk rejected the fields); 9 HTTP 403;
+# Exit: 0 ok (or dry run); 2 usage, bad field, or unmatched/ambiguous user;
+#       3 env missing; 4 HTTP 401; 5 other HTTP, transport or bad JSON;
+#       6 duplicate open request; 7 HTTP 404;
+#       8 HTTP 400 (the desk rejected the fields); 9 HTTP 403;
 #       10 not a request you raised; 11 that transition is not offered to you;
 #       12 that transition is not a close or cancel.
 set -o errexit -o nounset -o pipefail
 
-usage() { sed -n '6,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '6,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { local rc="$1"; shift; echo "jsm-write: $*" >&2; exit "$rc"; }
 
 [ $# -ge 2 ] || usage
@@ -60,7 +64,7 @@ call() {
     400) echo "jsm-write: HTTP 400 on $2: $(jq -r '.errorMessage // .' "$3" 2>/dev/null || cat "$3")" >&2; return 8 ;;
     401) echo "jsm-write: HTTP 401 on $2: the token was refused (expired or revoked)" >&2; return 4 ;;
     403) echo "jsm-write: HTTP 403 on $2: $(jq -r '.errorMessage // empty' "$3" 2>/dev/null)" >&2; return 9 ;;
-    404) echo "jsm-write: HTTP 404 on $2: no such service desk, request type or request" >&2; return 7 ;;
+    404) echo "jsm-write: HTTP 404 on $2: no such service desk, request type, request or user" >&2; return 7 ;;
     *) echo "jsm-write: HTTP $code on $2" >&2; return 5 ;;
   esac
 }
@@ -235,6 +239,85 @@ transition)
   fi
   [ "$cat" = DONE ] || echo "jsm-write: $key moved, but its status '$status' is not in the DONE category; it may still be open" >&2
   printf '%s\t%s\t%s\n' "$key" "$status" "$(jq -r '._links.web' "$tmp/r.json")"
+  ;;
+
+participant)
+  key="$1"; shift; who=""; send=0
+  [[ "$key" =~ ^[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]] || die 2 "'$key' is not a request key"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --add) [ $# -ge 2 ] || usage; [ -z "$who" ] || die 2 "--add given twice"; who="$2"; shift 2 ;;
+      --send) send=1; shift ;;
+      *) usage ;;
+    esac
+  done
+  who="${who#"${who%%[![:space:]]*}"}"; who="${who%"${who##*[![:space:]]}"}"
+  [ -n "$who" ] || die 2 "--add is required (an accountId, email or name)"
+  # Confirms the request exists and is visible before resolving or writing.
+  call GET "$API/request/$key" "$tmp/r.json" || exit $?
+  enc="$(jq -rn --arg q "$who" '$q | @uri')"
+  if [[ "$who" =~ ^[0-9]+:[0-9A-Za-z-]+$ || "$who" =~ ^qm:[0-9A-Za-z:-]+$ || "$who" =~ ^[0-9a-f]{24}$ ]]; then
+    call GET "https://$ATLASSIAN_SITE/rest/api/3/user?accountId=$enc" "$tmp/u.json" || exit $?
+    [ "$(jq -r '.active != false' "$tmp/u.json")" = true ] || die 2 "user '$who' is inactive"
+  else
+    call GET "https://$ATLASSIAN_SITE/rest/api/3/user/search?query=$enc" "$tmp/users.json" || exit $?
+    jq --arg q "$who" '
+      [.[] | select((.active != false) and ((.accountType // "atlassian") != "app"))] as $all
+      | {
+          all: $all,
+          exact: (
+            if ($q | contains("@")) then
+              [$all[] | select((.emailAddress // "" | ascii_downcase) == ($q | ascii_downcase))]
+            else
+              [$all[] | select((.displayName // "" | ascii_downcase) == ($q | ascii_downcase))]
+            end
+          )
+        }
+    ' "$tmp/users.json" > "$tmp/matches.json" || die 5 "could not parse user search results"
+    n="$(jq '.exact | length' "$tmp/matches.json")"
+    if [ "$n" -eq 0 ]; then
+      an="$(jq '.all | length' "$tmp/matches.json")"
+      [ "$an" -gt 0 ] || die 2 "no active user matched '$who'"
+      cands="$(jq -r '.all[:10][] | "\(.accountId)\t\(.displayName // "?")\t\(.emailAddress // "(no email)")"' "$tmp/matches.json")"
+      die 2 "no exact match for '$who' ($an partial match(es)); pass an accountId or exact email/name:"$'\n'"$cands"
+    fi
+    if [ "$n" -gt 1 ]; then
+      cands="$(jq -r '.exact[:10][] | "\(.accountId)\t\(.displayName // "?")\t\(.emailAddress // "(no email)")"' "$tmp/matches.json")"
+      die 2 "ambiguous user '$who' ($n exact matches); pass an accountId or email:"$'\n'"$cands"
+    fi
+    jq '.exact[0]' "$tmp/matches.json" > "$tmp/u.json"
+  fi
+  aid="$(jq -r '.accountId // empty' "$tmp/u.json")"
+  [ -n "$aid" ] || die 5 "resolved user had no accountId"
+  dname="$(jq -r '.displayName // "?"' "$tmp/u.json")"
+  email="$(jq -r '.emailAddress // empty' "$tmp/u.json")"
+  label="$dname (${email:+$email, }$aid)"
+  jq -n --arg id "$aid" '{accountIds: [$id]}' > "$tmp/payload.json"
+  if [ "$send" -eq 0 ]; then
+    jq . "$tmp/payload.json"
+    echo "jsm-write: dry run; would add $label to $key. Add --send to add them." >&2
+    exit 0
+  fi
+  rc=0; call POST "$API/request/$key/participant" "$tmp/p.json" "$tmp/payload.json" || rc=$?
+  [ "$rc" -ne 5 ] || echo "jsm-write: the participant may still have been added; check $key before retrying" >&2
+  [ "$rc" -eq 0 ] || exit "$rc"
+  # Verify with GET on the same path (paged).
+  start=0; found=0
+  while :; do
+    vrc=0; call GET "$API/request/$key/participant?start=$start&limit=50" "$tmp/pl.json" || vrc=$?
+    if [ "$vrc" -ne 0 ]; then
+      echo "jsm-write: POST succeeded, but verification GET /participant failed" >&2
+      exit "$vrc"
+    fi
+    if [ "$(jq --arg id "$aid" '[.values[] | select(.accountId == $id)] | length' "$tmp/pl.json")" -gt 0 ]; then
+      found=1; break
+    fi
+    [ "$(jq -r .isLastPage "$tmp/pl.json")" = true ] && break
+    size="$(jq .size "$tmp/pl.json")"; [ "$size" -gt 0 ] || die 5 "empty page before the last while verifying participants"
+    start=$((start + size)); [ "$start" -lt 1000 ] || die 5 "participant verification did not finish"
+  done
+  [ "$found" -eq 1 ] || die 5 "$key: POST /participant succeeded, but $aid was not listed by GET /participant"
+  printf '%s\t%s\t%s\t%s\n' "$key" "$aid" "$dname" "$(jq -r '._links.web' "$tmp/r.json")"
   ;;
 
 *) usage ;;

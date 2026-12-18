@@ -1,4 +1,4 @@
-# Raising, commenting on and closing portal requests
+# Raising, commenting on, sharing and closing portal requests
 
 Details for `jsm-write.sh`. When to use it at all is in [SKILL.md](SKILL.md).
 
@@ -6,6 +6,7 @@ Details for `jsm-write.sh`. When to use it at all is in [SKILL.md](SKILL.md).
 
 - Exit codes
 - What `create` checks before it writes
+- Adding a participant
 - Closing or cancelling a request
 - Measured API facts
 
@@ -14,14 +15,14 @@ Details for `jsm-write.sh`. When to use it at all is in [SKILL.md](SKILL.md).
 | Exit | Meaning |
 |---|---|
 | 0 | Sent, or a dry run (no `--send`): the JSON that would be sent is on stdout. |
-| 2 | Bad arguments, or a field the request type does not have, an option it does not offer, or a field type the helper does not shape (anything but text and options). Nothing was sent. |
+| 2 | Bad arguments, a field the request type does not have, an option it does not offer, a field type the helper does not shape (anything but text and options), or an unmatched, inactive or ambiguous user for `participant`. Nothing was sent. |
 | 3 | `ATLASSIAN_*` unset. |
 | 4 | Token refused (HTTP 401). |
-| 5 | Transport error, an unexpected HTTP status, or non-JSON. **After `--send` this does not prove nothing was sent.** Before retrying `create`, run `jsm-request.sh --list` (the duplicate guard may not see a request raised seconds ago); before retrying `comment`, read the request: nothing stops a second identical comment. |
+| 5 | Transport error, an unexpected HTTP status, non-JSON, or a `participant` verification failure. **After `--send` this does not prove nothing was sent.** Before retrying `create`, run `jsm-request.sh --list` (the duplicate guard may not see a request raised seconds ago); before retrying `comment`, read the request: nothing stops a second identical comment. |
 | 6 | One of the human's open requests on this desk already has exactly this summary. It prints the key; comment there instead. |
-| 7 | HTTP 404: no such desk, request type or request. |
+| 7 | HTTP 404: no such desk, request type, request or user. |
 | 8 | HTTP 400: the desk rejected the fields; its message is printed. |
-| 9 | HTTP 403: the human cannot raise this type on this desk, or comment on this request. |
+| 9 | HTTP 403: the human cannot raise this type on this desk, look up users, or comment or add a participant on this request. |
 | 10 | `transition`: the request's reporter is not the token's owner. Nothing was sent. |
 | 11 | `transition`: the desk does not offer that move to the human; the moves it does offer are printed (often "none"). Nothing was sent. |
 | 12 | `transition`: the move is offered but its name is not a close (cancel, close, resolve, withdraw, done), e.g. "Escalate". Nothing was sent. |
@@ -43,6 +44,26 @@ before commenting on one.
 
 Bodies are Jira wiki markup, read verbatim from a file: write the text with
 the file-writing tool, not an inline shell string.
+
+## Adding a participant
+
+Only when the human asked to share the request with that person.
+
+`$W participant KEY --add <accountId|email|name>` checks that `KEY` exists,
+then resolves the person: an `accountId` is looked up directly with
+`GET /rest/api/3/user?accountId=`; an email or name is searched with
+`GET /rest/api/3/user/search?query=` and must match a single active user by
+exact case-insensitive email or display name. Partial or ambiguous matches are
+refused with exit 2 and the candidates are listed so you can pass an
+`accountId` or exact email.
+
+Without `--send`, it prints the `{"accountIds":[...]}` payload and who
+resolved. With `--send`, it POSTs `/rest/servicedeskapi/request/KEY/participant`
+and verifies membership with a GET on the same path, then prints
+`KEY<TAB>accountId<TAB>displayName<TAB>portal link`. Adding a participant
+triggers Jira's notification email and grants them read access immediately;
+this helper does not remove participants, so a wrong add has to be removed by
+the human in the portal.
 
 ## Closing or cancelling a request
 
@@ -99,3 +120,10 @@ neither had been run live when this was written (no desk measured offered a
 close). Per Atlassian's API reference, the transition POST answers 204 with
 no body and takes `{"id": ..., "additionalComment": {"body": ...}}`; the first
 live use checks it (exit 8 or 9 means the desk refused it).
+
+Participants, measured on a live request as its customer (2026-12-18):
+
+| Fact | Consequence |
+|---|---|
+| `GET /rest/api/3/user/search?query=<full name>` tokenizes the query and can return many partial matches (e.g. 13 users sharing a first name) | Narrow by exact case-insensitive email or display name and refuse any remaining ambiguity (exit 2) rather than taking the first result. |
+| `POST /rest/servicedeskapi/request/KEY/participant` with `{"accountIds":[...]}` adds the participant and sends Jira's notification email; `GET` on the same path lists them | `--send` verifies the addition with `GET /participant` before reporting success. |
