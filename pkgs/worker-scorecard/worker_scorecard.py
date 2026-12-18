@@ -33,15 +33,32 @@ from typing import Callable, Iterable
 # leaves no ledger row, so the ledger alone silently drops Claude calls.
 CLAUDE_CARD = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0}
 
-# The gateway's own gemini-3.8-flash card (same derivation, flat across tiers).
+# The gateway's Gemini cards (flat across tiers).
 # Used ONLY for Gemini calls that have no ledger row with a session id: the
 # gateway started recording session ids at 2026-11-16 23:55Z.
 # Also used for ledger rows the gateway recorded with tokens but NULL dollars
-# (a model missing from the gateway's own price table, e.g. gemini-4-neon).
+# (a model missing from the gateway's own price table, e.g. gemini-4-neon or
+# gemini-helium).
+#
+# Gemini 3.8 Flash carries dated phases: introductory pricing through
+# 2026-12-31 ($0.75 in / $3.75 out / $0.075 cache read per 1M), standard
+# pricing from 2027-01-01 ($1.50 in / $7.50 out / $0.15 cache read per 1M).
+#
+# Gemini Helium (GA 2026-12-18): $1.50 in / $7.50 out / $0.075 cache read per 1M.
+# Cache writes are free until 2027-01-12, then $1.875/1M (implicit cache reports
+# none per request, carried for completeness).
+#
 # Gemini 4 Neon: global list price; cache writes are free until 2027-01-12 and
 # implicit caching reports none per request, so cache_write is 0 here.
 GEMINI_CARD = {
-    "gemini-3.8-flash": {"input": 0.75, "output": 3.75, "cache_read": 0.075, "cache_write": 0.0, "cache_write_1h": 0.0},
+    "gemini-3.8-flash": [
+        {"from": "0001-01-01", "input": 0.75, "output": 3.75, "cache_read": 0.075, "cache_write": 0.0, "cache_write_1h": 0.0},
+        {"from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15, "cache_write": 0.0, "cache_write_1h": 0.0},
+    ],
+    "gemini-helium": [
+        {"from": "0001-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 0.0, "cache_write_1h": 0.0},
+        {"from": "2027-01-12", "input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 1.875, "cache_write_1h": 0.0},
+    ],
     "gemini-4-neon": {"input": 3.0, "output": 15.0, "cache_read": 0.15, "cache_write": 0.0, "cache_write_1h": 0.0},
 }
 # Vertex non-global regions list Gemini at +10% over the global price.
@@ -256,9 +273,19 @@ def is_gemini(model: str | None) -> bool:
     return bool(model) and "gemini" in model.lower()
 
 
-def gemini_card_for(model: str) -> dict | None:
+def gemini_card_for(model: str, ts_ms: int | None = None) -> dict | None:
     base = model.split("@")[0]
-    return GEMINI_CARD.get(base)
+    entry = GEMINI_CARD.get(base)
+    if isinstance(entry, list):
+        if ts_ms is not None:
+            day = dt.datetime.fromtimestamp(ts_ms / 1000.0, tz=dt.timezone.utc).strftime("%Y-%m-%d")
+        else:
+            day = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        phases = [p for p in entry if p["from"] <= day]
+        return phases[-1] if phases else (entry[0] if entry else None)
+    if isinstance(entry, dict):
+        return entry
+    return None
 
 
 @dataclass
@@ -291,7 +318,7 @@ def gemini_cost(calls: list[Call], ledger: list[dict], warnings: list[str]) -> t
         cutoff = min((r["ts_ms"] for r in rows), default=None)
         for r in rows:
             if r.get("dollars") is None:
-                card = gemini_card_for(r.get("model") or "")
+                card = gemini_card_for(r.get("model") or "", r.get("ts_ms"))
                 toks = r.get("tokens")
                 if card is None or toks is None:
                     unpriced[r.get("model") or "?"] = unpriced.get(r.get("model") or "?", 0) + 1
@@ -307,7 +334,7 @@ def gemini_cost(calls: list[Call], ledger: list[dict], warnings: list[str]) -> t
             # 2s of slack: the harness stamps a call at completion, the ledger at start.
             if cutoff is not None and c.ts_ms >= cutoff - 2000:
                 continue
-            card = gemini_card_for(c.model)
+            card = gemini_card_for(c.model, c.ts_ms)
             if card is None:
                 unpriced[c.model] = unpriced.get(c.model, 0) + 1
                 continue
