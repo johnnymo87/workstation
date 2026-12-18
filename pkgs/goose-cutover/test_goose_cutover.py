@@ -877,6 +877,8 @@ class TestGooseCutover(unittest.TestCase):
         def git_handler(a, u, e, c):
             if "rev-parse" in a:
                 return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(0, "pkgs/goose/default.nix\n")
             if "fetch" in a or "worktree" in a:
                 return RunResult(0, "")
             raise AssertionError(f"unexpected git command: {a}")
@@ -902,6 +904,193 @@ class TestGooseCutover(unittest.TestCase):
 
         rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
         self.assertEqual(rc, 1)  # candidate changed is fatal exit 1
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "failed")
+        self.assertEqual(state["step"], "merged-mismatch")
+
+    def test_d3_reconcile_accepts_non_goose_candidate_drift_after_reprobe(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+        runner.links["/proc/555/exe"] = f"{new_cand}/bin/goose"
+        runner.links["/proc/777/exe"] = f"{new_cand}/bin/goose"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(0, "flake.lock\n")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, f"ExecStart={{ path={new_cand}/bin/goose ; argv_0=goose }}\n")
+            if "is-active" in a:
+                return RunResult(3, "inactive\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl", sys_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "deployed")
+        self.assertEqual(state["candidate"], new_cand)
+        self.assertEqual(state["built_from"], "newmainsha")
+
+        # Probe invoked with new_cand/bin/goose --old-bin /var/lib/goose/current/bin/goose
+        probe_calls = [c["argv"] for c in runner.calls if c["argv"] and "goose-upgrade-probe" in c["argv"][0]]
+        self.assertTrue(any(
+            c[1:] == [f"{new_cand}/bin/goose", "--old-bin", "/var/lib/goose/current/bin/goose"]
+            for c in probe_calls
+        ))
+
+        # goose-link set called with new_cand
+        goose_link_calls = [c["argv"] for c in runner.calls if c["argv"] and c["argv"][:2] == ["goose-link", "set"]]
+        self.assertTrue(any(a[2] == new_cand for a in goose_link_calls))
+        self.assertEqual(runner.current_link_target, new_cand)
+
+        # deployed.json has store_path == new_cand
+        deployed = json.loads(runner.files["/var/lib/goose-cutover/deployed.json"])
+        self.assertEqual(deployed["store_path"], new_cand)
+
+    def test_d3_reconcile_non_goose_drift_reprobe_failure_stays_prepared(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(0, "flake.lock\n")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        def probe_handler(a, u, e, c):
+            return RunResult(1, "", "probe check failed\n")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: "goose-upgrade-probe" in a[0], probe_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "prepared")
+        self.assertEqual(state["candidate"], old_cand)
+
+        goose_link_set_calls = [c["argv"] for c in runner.calls if c["argv"] and c["argv"][:2] == ["goose-link", "set"]]
+        self.assertEqual(len(goose_link_set_calls), 0)
+
+    def test_d3_reconcile_git_diff_failure_aborts_merged_mismatch(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(128, "", "fatal: bad revision\n")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 1)
         state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
         self.assertEqual(state["phase"], "failed")
         self.assertEqual(state["step"], "merged-mismatch")

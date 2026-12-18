@@ -1512,21 +1512,55 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, ski
                                         new_cand = runner.readlink(cand_link)
                                         new_top = runner.readlink(top_link)
                                         new_hm = runner.readlink(hm_link)
-                                        if new_cand != cand:
+                                    finally:
+                                        runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_main], user="dev", check=False)
+
+                                    if new_cand != cand:
+                                        non_goose_only = False
+                                        if built_from:
+                                            diff_res = runner.run([
+                                                "git",
+                                                "-C",
+                                                WORKSTATION_PATH,
+                                                "diff",
+                                                "--name-only",
+                                                f"{built_from}..{current_main}",
+                                            ], user="dev", check=False)
+                                            if diff_res.rc == 0:
+                                                changed_files = [f.strip() for f in diff_res.stdout.splitlines() if f.strip()]
+                                                non_goose_only = bool(built_from) and diff_res.rc == 0 and len(changed_files) > 0 and all(not f.startswith("pkgs/goose/") for f in changed_files)
+
+                                        if not non_goose_only:
                                             log("D3", f"origin/main candidate changed ({cand} -> {new_cand}); setting phase=failed step=merged-mismatch")
                                             state["phase"] = "failed"
                                             state["step"] = "merged-mismatch"
                                             runner.write_file(STATE_PATH, json.dumps(state))
                                             notify(runner, "error", f"goose-cutover: candidate changed on origin/main; deploy aborted (use prepare --resume-merged)", instance=notify_instance, event="merged-mismatch")
                                             return 1
-                                        state["toplevel"] = new_top
-                                        state["hm_package"] = new_hm
-                                        state["built_from"] = current_main
-                                        top = new_top
-                                        hm = new_hm
-                                        runner.write_file(STATE_PATH, json.dumps(state))
-                                    finally:
-                                        runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_main], user="dev", check=False)
+
+                                        log("D3", f"origin/main candidate changed ({cand} -> {new_cand}) with no pkgs/goose/** changes; re-running goose-upgrade-probe")
+                                        probe_bin = runner.get_env("GOOSE_UPGRADE_PROBE") or "/home/dev/.nix-profile/bin/goose-upgrade-probe"
+                                        if not runner.exists(probe_bin):
+                                            raise RuntimeError(f"goose-upgrade-probe missing at {probe_bin}")
+                                        res_probe = runner.run([
+                                            probe_bin,
+                                            f"{new_cand}/bin/goose",
+                                            "--old-bin",
+                                            "/var/lib/goose/current/bin/goose",
+                                        ], user="dev", check=False)
+                                        if res_probe.rc != 0:
+                                            lines = (res_probe.stdout + "\n" + res_probe.stderr).splitlines()[-40:]
+                                            log("D3", f"Re-probe failed (exit {res_probe.rc}):\n" + "\n".join(lines))
+                                            raise RuntimeError(f"D3 re-probe failed after non-goose main drift (exit {res_probe.rc})")
+                                        state["candidate"] = new_cand
+                                        cand = new_cand
+
+                                    state["toplevel"] = new_top
+                                    state["hm_package"] = new_hm
+                                    state["built_from"] = current_main
+                                    top = new_top
+                                    hm = new_hm
+                                    runner.write_file(STATE_PATH, json.dumps(state))
 
                                 if not skip_quiet:
                                     q, reason = check_quiet(runner, unit_start)
