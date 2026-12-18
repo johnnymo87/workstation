@@ -244,38 +244,39 @@ def compute_sdd_telemetry(
     if ledger_db is not None:
         ledger_db = os.path.expanduser(ledger_db)
     if ledger_db is not None and os.path.exists(ledger_db):
+        conn_ledger = None
         try:
             conn_ledger = _connect_ro(ledger_db)
+            dt_midnight = datetime.datetime.combine(start_date_obj, datetime.time.min, tzinfo=datetime.timezone.utc)
+            start_epoch_ms = int(dt_midnight.timestamp() * 1000)
+            for hr, ak, model, usd in conn_ledger.execute(
+                """
+                SELECT hour, attr_key, model, cost_usd FROM hourly
+                WHERE hour >= ?
+                """,
+                (start_epoch_ms,),
+            ):
+                wk = iso_week_from_ms(hr)
+                ak_str = ak or ""
+                if ak_str.startswith("ses_"):
+                    ledger_wk[wk]["oc"].add(ak_str)
+                    all_ledger_oc.add(ak_str)
+                elif ak_str.startswith("goose:"):
+                    ledger_wk[wk]["g"].add(ak_str)
+                    all_ledger_g.add(ak_str)
+                if "gemini-3.8-flash" in (model or "").lower():
+                    cost = usd or 0.0
+                    ledger_wk[wk]["flash_usd"] += cost
+                    total_flash_usd += cost
             ledger_available = True
-        except sqlite3.Error:
-            conn_ledger = None
+        except (sqlite3.Error, OSError):
             ledger_available = False
-
-        if conn_ledger is not None:
-            try:
-                dt_midnight = datetime.datetime.combine(start_date_obj, datetime.time.min, tzinfo=datetime.timezone.utc)
-                start_epoch_ms = int(dt_midnight.timestamp() * 1000)
-                for hr, ak, model, usd in conn_ledger.execute(
-                    """
-                    SELECT hour, attr_key, model, cost_usd FROM hourly
-                    WHERE hour >= ?
-                    """,
-                    (start_epoch_ms,),
-                ):
-                    wk = iso_week_from_ms(hr)
-                    ak_str = ak or ""
-                    if ak_str.startswith("ses_"):
-                        ledger_wk[wk]["oc"].add(ak_str)
-                        all_ledger_oc.add(ak_str)
-                    elif ak_str.startswith("goose:"):
-                        ledger_wk[wk]["g"].add(ak_str)
-                        all_ledger_g.add(ak_str)
-                    if "gemini-3.8-flash" in (model or "").lower():
-                        cost = usd or 0.0
-                        ledger_wk[wk]["flash_usd"] += cost
-                        total_flash_usd += cost
-            finally:
-                conn_ledger.close()
+        finally:
+            if conn_ledger is not None:
+                try:
+                    conn_ledger.close()
+                except (sqlite3.Error, OSError):
+                    pass
 
     active_by_week: dict[str, set[str]] = defaultdict(set)
     for sid, v in active.items():
@@ -310,7 +311,8 @@ def compute_sdd_telemetry(
 
         impl_parents = len(impl_p)
         spec_parents = len(spec_p)
-        spec_to_impl_parent_ratio = (spec_parents / impl_parents) if impl_parents else None
+        spec_and_impl_parents = len(spec_p & impl_p)
+        spec_to_impl_parent_ratio = (spec_and_impl_parents / impl_parents) if impl_parents else None
 
         w_impl_runs = impl_runs_by_week.get(wk, [])
         impl_runs = len(w_impl_runs)
@@ -350,6 +352,7 @@ def compute_sdd_telemetry(
             "adv_pr_pct": adv_pr_pct,
             "impl_parents": impl_parents,
             "spec_parents": spec_parents,
+            "spec_and_impl_parents": spec_and_impl_parents,
             "spec_to_impl_parent_ratio": spec_to_impl_parent_ratio,
             "impl_runs": impl_runs,
             "impl_median_asst_msgs": impl_median_asst_msgs,
@@ -369,12 +372,13 @@ def compute_sdd_telemetry(
     total_sdd_and_multic = sum(w["sdd_and_multic"] for w in week_rows)
     total_impl_parents = sum(w["impl_parents"] for w in week_rows)
     total_spec_parents = sum(w["spec_parents"] for w in week_rows)
+    total_spec_and_impl_parents = sum(w["spec_and_impl_parents"] for w in week_rows)
     total_impl_runs = sum(w["impl_runs"] for w in week_rows)
 
     summary_sdd_pr_pct = (100.0 * total_sdd_and_pr / total_pr_sessions) if total_pr_sessions else None
     summary_sdd_multic_pct = (100.0 * total_sdd_and_multic / total_multic_sessions) if total_multic_sessions else None
     summary_adv_pr_pct = (100.0 * total_adv_and_pr / total_pr_sessions) if total_pr_sessions else None
-    summary_spec_to_impl_ratio = (total_spec_parents / total_impl_parents) if total_impl_parents else None
+    summary_spec_to_impl_ratio = (total_spec_and_impl_parents / total_impl_parents) if total_impl_parents else None
 
     if all_impl_asst_msgs:
         summary_impl_median_asst_msgs = float(statistics.median(all_impl_asst_msgs))
@@ -401,6 +405,7 @@ def compute_sdd_telemetry(
         "adv_pr_pct": summary_adv_pr_pct,
         "impl_parents": total_impl_parents,
         "spec_parents": total_spec_parents,
+        "spec_and_impl_parents": total_spec_and_impl_parents,
         "spec_to_impl_parent_ratio": summary_spec_to_impl_ratio,
         "impl_runs": total_impl_runs,
         "impl_median_asst_msgs": summary_impl_median_asst_msgs,
@@ -492,6 +497,7 @@ def format_report(report: dict[str, Any]) -> str:
     lines.append(sep_line)
     sum_cells = _row_to_cells(report["summary"], "Total")
     lines.append(" ".join(f"{c:>{w}}" if i > 0 else f"{c:<{w}}" for i, (c, w) in enumerate(zip(sum_cells, widths))))
+    lines.append("Note: Total OC/Goose are distinct sessions across the window; Spec/Impl = (spec ∩ impl) / impl.")
 
     return "\n".join(lines)
 

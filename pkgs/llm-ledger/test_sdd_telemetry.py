@@ -377,9 +377,55 @@ class TestSddTelemetryPrOverlap(unittest.TestCase):
 
         self.assertEqual(w["impl_parents"], 1)
         self.assertEqual(w["spec_parents"], 1)
+        self.assertEqual(w["spec_and_impl_parents"], 1)
         self.assertEqual(w["spec_to_impl_parent_ratio"], 1.0)
         self.assertEqual(w["sdd_and_multic"], 1)
         self.assertEqual(w["sdd_multic_pct"], 100.0)
+
+    def test_standalone_spec_reviewer_does_not_inflate_ratio(self) -> None:
+        g = _create_goose_db(self.goose_db)
+        # s1: runs implementer only
+        _add_session(g, "s1", "2026-11-24 10:00:00", session_type="user")
+        _add_message(g, "s1", role="assistant", content_json="[]")
+        _add_session(g, "sub_impl1", "2026-11-24 10:05:00", session_type="sub_agent", parent_session_id="s1", recipe_title="implementer")
+        _add_message(g, "sub_impl1", role="assistant", content_json="[]")
+
+        # s2: runs implementer AND spec-reviewer
+        _add_session(g, "s2", "2026-11-24 10:10:00", session_type="user")
+        _add_message(g, "s2", role="assistant", content_json="[]")
+        _add_session(g, "sub_impl2", "2026-11-24 10:15:00", session_type="sub_agent", parent_session_id="s2", recipe_title="implementer")
+        _add_message(g, "sub_impl2", role="assistant", content_json="[]")
+        _add_session(g, "sub_spec2", "2026-11-24 10:20:00", session_type="sub_agent", parent_session_id="s2", recipe_title="spec-reviewer")
+        _add_message(g, "sub_spec2", role="assistant", content_json="[]")
+
+        # s3: standalone spec-reviewer probe session (never ran implementer)
+        _add_session(g, "s3", "2026-11-24 10:30:00", session_type="user")
+        _add_message(g, "s3", role="assistant", content_json="[]")
+        _add_session(g, "sub_spec3", "2026-11-24 10:35:00", session_type="sub_agent", parent_session_id="s3", recipe_title="spec-reviewer")
+        _add_message(g, "sub_spec3", role="assistant", content_json="[]")
+
+        # s4: another standalone spec-reviewer probe session
+        _add_session(g, "s4", "2026-11-24 10:40:00", session_type="user")
+        _add_message(g, "s4", role="assistant", content_json="[]")
+        _add_session(g, "sub_spec4", "2026-11-24 10:45:00", session_type="sub_agent", parent_session_id="s4", recipe_title="spec-reviewer")
+        _add_message(g, "sub_spec4", role="assistant", content_json="[]")
+
+        g.commit()
+        g.close()
+
+        rep = sdd_telemetry.compute_sdd_telemetry(self.goose_db, since="2026-11-23")
+        w = rep["weeks"][0]
+        self.assertEqual(w["impl_parents"], 2)
+        self.assertEqual(w["spec_parents"], 3)
+        self.assertEqual(w["spec_and_impl_parents"], 1)
+        # Ratio is (1 / 2) = 0.5 (50%), bounded in [0.0, 1.0], not inflated to (3 / 2) = 1.5
+        self.assertEqual(w["spec_to_impl_parent_ratio"], 0.5)
+
+        summary = rep["summary"]
+        self.assertEqual(summary["impl_parents"], 2)
+        self.assertEqual(summary["spec_parents"], 3)
+        self.assertEqual(summary["spec_and_impl_parents"], 1)
+        self.assertEqual(summary["spec_to_impl_parent_ratio"], 0.5)
 
     def test_subagent_created_next_week_attributed_to_root_week(self) -> None:
         g = _create_goose_db(self.goose_db)
@@ -640,6 +686,37 @@ class TestSddTelemetryLedgerAndEdgeCases(unittest.TestCase):
         rendered = sdd_telemetry.format_report(rep)
         self.assertIn("2026-W48", rendered)
 
+    def test_ledger_db_lacks_hourly_table_degrades_gracefully(self) -> None:
+        g = _create_goose_db(self.goose_db)
+        _add_session(g, "lead", "2026-11-24 10:00:00", session_type="user")
+        _add_message(g, "lead", role="assistant", content_json="[]")
+        g.commit()
+        g.close()
+
+        # Database exists on disk but has no hourly table
+        leg = sqlite3.connect(self.ledger_db)
+        leg.execute("CREATE TABLE other_table (id INT)")
+        leg.commit()
+        leg.close()
+
+        rep = sdd_telemetry.compute_sdd_telemetry(self.goose_db, ledger_db=self.ledger_db, since="2026-11-23")
+        self.assertFalse(rep["ledger_available"])
+        self.assertIsNone(rep["summary"]["oc_sessions"])
+        self.assertIsNone(rep["summary"]["goose_sessions"])
+        self.assertIsNone(rep["summary"]["flash_usd"])
+
+        w = rep["weeks"][0]
+        self.assertIsNone(w["oc_sessions"])
+        self.assertIsNone(w["goose_sessions"])
+        self.assertIsNone(w["flash_usd"])
+
+        rendered = sdd_telemetry.format_report(rep)
+        self.assertIn("Total", rendered)
+        self.assertIn(
+            "Note: Total OC/Goose are distinct sessions across the window; Spec/Impl = (spec ∩ impl) / impl.",
+            rendered,
+        )
+
     def test_present_ledger_db_and_window_distinct_sessions(self) -> None:
         g = _create_goose_db(self.goose_db)
         _add_session(g, "lead_w48", "2026-11-24 10:00:00", session_type="user")
@@ -718,6 +795,10 @@ class TestSddTelemetryCli(unittest.TestCase):
         out = buf_out.getvalue()
         self.assertIn("2026-W48", out)
         self.assertIn("Total", out)
+        self.assertIn(
+            "Note: Total OC/Goose are distinct sessions across the window; Spec/Impl = (spec ∩ impl) / impl.",
+            out,
+        )
 
     def test_cli_json_output(self) -> None:
         buf_out = io.StringIO()
