@@ -1288,7 +1288,7 @@ class TestGooseRateDrift(unittest.TestCase):
         spec.loader.exec_module(self.oc_cost)
 
     def test_every_goose_model_matches_oc_cost(self):
-        dates = ["2026-09-08", "2027-01-02"]
+        dates = ["2026-09-08", "2027-01-02", "2027-01-13"]
         for model in oc_tags.GOOSE_MODEL_RATES:
             for d in dates:
                 goose_rate = oc_tags.goose_rate_for(model, day=d)

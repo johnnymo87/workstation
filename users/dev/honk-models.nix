@@ -15,7 +15,10 @@
 # superseded ones. Bead honk-9qf.15.7. gemini-4-neon (GA 2026-11-18) is listed
 # for the goose fleet's move to Neon (bead eng-agent-platform-ul4.28.4); it
 # needs goose >= 1.60.2, whose registry knows its 1M context and 64K output;
-# it answered the same check through goose 1.60.2 on 2026-11-24.
+# it answered the same check through goose 1.60.2 on 2026-11-24. gemini-helium
+# (GA 2026-12-18) is listed ahead of the goose catalog patch
+# (workstation-aty9.2.1) and requires that patch for its 1M context and 65K
+# output limits.
 #
 # codex_lb models (goose custom provider, users/dev/goose-providers.nix): honk
 # switches a session's provider when the picked id belongs to another provider
