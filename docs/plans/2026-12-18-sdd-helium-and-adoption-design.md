@@ -1,8 +1,8 @@
 # Subagent-Driven Development: Gemini Helium Evaluation, Usage Baseline, and Adoption Proposal
 
 **Date:** 2026-12-18
-**Status:** Proposal — awaiting decision (no default model or workflow changes have been applied)
-**Bead:** `workstation-aty9.1` (epic `workstation-aty9`)
+**Status:** Accepted (2026-12-18) — executing under epic `workstation-aty9.2` (R1–R5 accepted; `agy`-first routing folded in below)
+**Bead:** `workstation-aty9.1` (design, closed) → `workstation-aty9.2` (implementation epic)
 
 ## Executive Summary
 
@@ -97,13 +97,17 @@ For `spec-reviewer` (N=7 bring-up runs, mean 105K in / 2.3K out) and `code-revie
 **Absolute spend & budget trade-offs (important context):**
 1. **Current Flash spend is modest:** `$9–$155/week` in `W49`–`W51`. Doubling it on Jan 1 is real but small (~$100–$300/wk), so 2027-01-01 is a nice target rather than an emergency deadline — and `gemini-4-hydrogen` already beats the Jan-1 cliff with zero `goose` patches.
 2. **Jan-12 cache-write risk:** If Vertex begins reporting and billing implicit cache-write tokens on 2027-01-12 (`$1.875/1M` on ~0.85M uncached tokens/run = `+$1.59/run`), Helium/Hydrogen without token savings would land near post-Jan-1 Flash (`$5.63` vs `$5.71`). Helium's real advantage in that scenario depends on its claimed 30–40% token/turn efficiency gain.
-3. **Seat-to-Vertex shift from R2/R3:** Today, `gemini-4-neon` leads often run on the flat-rate Enterprise seat (`agy`, marginal `$0` up to its budget). Lifting SDD adoption from 2.5% to 20–30% of PRs (~25–30 PR sessions/week × ~3 implementer tasks × ~$3/task) shifts roughly **$200–$300/week** of coding execution onto metered Vertex (GCP commitment). That is worthwhile only if SDD reduces lead context thrash, wall-clock time, or review fixup rounds.
+3. **Seat-to-Vertex shift from R2/R3 — largely eliminated once `agy` carries `gemini-helium`:** Today, `gemini-4-neon` leads run `agy`-first (flat-rate Enterprise seat up to `CFP_GEMINI_AGY_BUDGET_DOLLARS=$200/day`, Vertex spillover beyond that; on 2026-12-18 at 13:47 ET only `$53.21/$200` was used, leaving ~$147/day of unused flat-rate headroom). While SDD roles run straight on metered Vertex, lifting SDD adoption from 2.5% to 20–30% of PRs (~25–30 PR sessions/week × ~3 implementer tasks × ~$3/task) shifts roughly **$200–$300/week** onto metered Vertex. Once `agy` exposes `gemini-helium` and `cfp` routes it `agy`-first (`CFP_GEMINI_AGY_MODELS=gemini-4-neon,gemini-helium`), that $200–$300/week (~$30–$45/day) fits well inside the existing ~$147/day seat headroom, bringing marginal Vertex spend back near **$0** (Vertex spillover only on peak days). Note: `agy-breakglass models` **already** exposes `gemini-4-hydrogen` and `gemini-3.8-flash` today (2026-12-18), so Hydrogen can use the `agy`-first route immediately if chosen as a stopgap or winner.
 
 ### Availability, Routing & Goose Prerequisites
 
 - **Vertex AI availability (verified):** `GET https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-helium` with ADC + `x-goog-user-project` returned **HTTP 200** (`launchStage: "GA"`, `global` and `us`) on cloudbox on 2026-12-18.
-- **Cloudbox routing (`cfp` + `aigateway`):** `goose-serve` sets `GCP_VERTEX_GEMINI_HOST=http://127.0.0.1:8789` when `/var/lib/aigateway/enabled` exists (`hosts/cloudbox/configuration.nix:894-906`). `cfp` routes `gemini-4-neon` to `agy` and passes all other Gemini models through to `aigateway` (`127.0.0.1:8080`) -> Vertex. `gemini-helium` will flow through cleanly with tokens logged and `total_dollars = NULL` until `PriceTable.kt` adds a `gemini-helium` row.
-- **Mac routing:** `goose-serve` routes Gemini through `cfp` (`:8789`) when `teamclaude` is seeded (`users/dev/home.darwin.nix:686-690`), and directly to Vertex (`global`) otherwise.
+- **`agy` (Gemini Enterprise seat) availability (verified 2026-12-18 13:48 ET):**
+  - Probed via `agy-breakglass models` (read-only, zero inference cost). Available today: `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-4-hydrogen-{low,medium,high}`, `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`. **`gemini-helium` is NOT yet listed.**
+  - **Detection probe:** `agy-breakglass models | grep -i helium` (exits 0 once `agy` exposes it; cheap enough to run on a daily timer or scheduled wake).
+  - **`cfp` wiring once available:** `claude-failover-proxy` already supports multi-model `agy`-first / Vertex-spillover routing via `CFP_GEMINI_AGY_MODELS` (`src/config.ts:181-187`, default `['gemini-4-neon']`). Routing `gemini-helium` through `agy` requires two small changes: (1) add `'gemini-helium': flat(1.5, 7.5, 0.075, 0.0)` to `claude-failover-proxy/src/price.ts` (otherwise `cfp` warns that budget would never accrue) and bump the `cfp` pin; (2) set `CFP_GEMINI_AGY_MODELS=gemini-4-neon,gemini-helium` in `hosts/cloudbox/configuration.nix` and `users/dev/home.darwin.nix`.
+- **Cloudbox routing (`cfp` + `aigateway`):** `goose-serve` sets `GCP_VERTEX_GEMINI_HOST=http://127.0.0.1:8789` when `/var/lib/aigateway/enabled` exists (`hosts/cloudbox/configuration.nix:894-906`). `cfp` routes models listed in `CFP_GEMINI_AGY_MODELS` to `agy` (with Vertex spillover on budget exhaustion or pre-first-byte failure) and passes all other Gemini models through to `aigateway` (`127.0.0.1:8080`) -> Vertex. Until `agy` exposes `gemini-helium`, it flows cleanly through `aigateway` -> Vertex.
+- **Mac routing:** `goose-serve` routes Gemini through `cfp` (`:8789`) when `teamclaude` is seeded (`users/dev/home.darwin.nix:686-690`), and directly to Vertex (`global`) otherwise. Setting `CFP_GEMINI_AGY_MODELS` on the Mac gives it the same `agy`-first, Vertex-spillover behavior.
 - **Devbox:** Uses `provider = "anthropic"` (no GCP/Vertex). Keep devbox SDD roles on `claude-sonnet-5-5`.
 
 **Three `goose` 1.63.0 (`patched-1.63.0.0`) issues, ranked by actual severity (verified in source):**
@@ -332,7 +336,7 @@ PY
 - **Change:** In `eng-agent-platform` coordinator launch templates (where `adversarial-reviewer` is already mandated), add one line for implementation workers: *"For work with ≥3 independent tasks or a written plan, execute via SDD (`delegate` with `source: implementer` + `spec-reviewer` per task) rather than editing everything in the lead's context."*
 - **How we measure success (3 weeks post-deploy):**
   - `gemini-4-neon` PR-opening sessions using SDD rises from **1.1% (3/282) -> ≥20%** overall (and **≥30%** on multi-commit PRs).
-  - Track marginal Vertex spend delta (~$200–$300/wk expected at 20–30% SDD) alongside pre-PR `adversarial-reviewer` fixup rounds to verify quality pays for the metered Vertex shift.
+  - Track marginal Vertex spend delta (~$200–$300/wk while on metered Vertex; near-$0 marginal once `gemini-helium` routes `agy`-first via `cfp`) alongside pre-PR `adversarial-reviewer` fixup rounds to verify quality pays for the delegation overhead.
 
 #### R4: Weekly ISO-Week SDD Telemetry (Visibility, Not a Hard Gate)
 - **Change:** Add a compact weekly SDD summary (`SDD/PR %`, `SDD/MultiC %`, `Spec&PR`, median `implementer` assistant messages & duration) using the Part 2 ISO-week query to the existing weekly spend/scorecard report.
