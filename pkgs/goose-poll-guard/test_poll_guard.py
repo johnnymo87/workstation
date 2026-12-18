@@ -551,6 +551,80 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(res.matched)
         self.assertLess(elapsed, 0.5, f"loop scanner took {elapsed:.2f}s (expected linear)")
 
+    def test_infer_wait_kind_prioritizes_current_command_over_recent_context(self):
+        self.assertEqual(
+            pg.infer_wait_kind("kubectl rollout status deploy/web", recent_context="gh pr checks 42"),
+            "deploy_poll",
+        )
+        self.assertEqual(
+            pg.infer_wait_kind("curl -s https://slack.com/api/conversations.history", recent_context="gh pr checks 42"),
+            "slack_jira_poll",
+        )
+        self.assertEqual(
+            pg.infer_wait_kind("gh pr view 123", recent_context="kubectl rollout status deploy/web"),
+            "pr_poll",
+        )
+
+    def test_infer_wait_kind_falls_back_to_recent_context_for_generic_command(self):
+        self.assertEqual(pg.infer_wait_kind("sleep 120", recent_context="gh pr checks 42"), "pr_poll")
+        self.assertEqual(
+            pg.infer_wait_kind("sleep 120", recent_context="kubectl rollout status deploy/web"),
+            "deploy_poll",
+        )
+        self.assertEqual(
+            pg.infer_wait_kind("sleep 120", recent_context="curl -s https://slack.com/api/conversations.history"),
+            "slack_jira_poll",
+        )
+        self.assertEqual(pg.infer_wait_kind("sleep 120", recent_context="cat /tmp/bench.log"), "generic_sleep")
+        self.assertEqual(pg.infer_wait_kind("sleep 120", recent_context=""), "generic_sleep")
+
+    def test_no_jira_does_not_match_slack_jira_poll(self):
+        self.assertEqual(pg.infer_wait_kind('gh pr create --title "[NO-JIRA] foo"'), "pr_poll")
+        self.assertEqual(pg.infer_wait_kind('echo "[NO-JIRA] local build"'), "generic_sleep")
+        self.assertEqual(pg.infer_wait_kind('git commit -m "fix(NO-JIRA): something"'), "generic_sleep")
+        self.assertEqual(pg.infer_wait_kind("jira issue view PROJ-123"), "slack_jira_poll")
+        self.assertEqual(pg.infer_wait_kind("atlassian-cli get issue"), "slack_jira_poll")
+
+        res_generic = pg.classify_command('sleep 120; echo "[NO-JIRA] done"', allow_tmp_script_read=False)
+        self.assertEqual(res_generic.wait_kind, "generic_sleep")
+
+        res_pr = pg.classify_command('sleep 120; gh pr view 123 --title "[NO-JIRA] foo"', allow_tmp_script_read=False)
+        self.assertEqual(res_pr.wait_kind, "pr_poll")
+
+    def test_blocking_watch_redirect_message_content(self):
+        res = pg.classify_command("gh pr checks 42 --watch", allow_tmp_script_read=False)
+        self.assertTrue(res.matched)
+        self.assertEqual(res.rule, "blocking_watch")
+        self.assertIn("do not block your turn with gh pr checks --watch / gh run watch", res.redirect_message or "")
+        self.assertIn("agent-wait", res.redirect_message or "")
+        self.assertIn("swarm_schedule", res.redirect_message or "")
+
+    def test_redirect_message_sharpening(self):
+        # pr_poll includes standalone CI sentence
+        res_pr = pg.classify_command("sleep 120; gh pr view 42", allow_tmp_script_read=False)
+        self.assertIn("For a standalone CI/pipeline run (no PR)", res_pr.redirect_message or "")
+        self.assertIn("swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')", res_pr.redirect_message or "")
+
+        # generic_sleep uses 10m and mentions readiness loops and live test harnesses
+        res_generic = pg.classify_command("sleep 300", allow_tmp_script_read=False)
+        self.assertIn("swarm_schedule(after: '10m'", res_generic.redirect_message or "")
+        self.assertNotIn("after: '5m'", res_generic.redirect_message or "")
+        self.assertIn("<=5s/iter, <=3m", res_generic.redirect_message or "")
+        self.assertIn("<=5s/iter, <=8m", res_generic.redirect_message or "")
+
+    def test_heredoc_and_tmp_script_priority_over_outer_and_context(self):
+        # Heredoc body takes priority over outer and recent_context
+        cmd = "kubectl rollout status deploy/web && bash <<'EOF'\nsleep 120\nEOF"
+        res = pg.classify_command(cmd, allow_tmp_script_read=False, recent_context="gh pr checks 42")
+        self.assertTrue(res.matched)
+        self.assertEqual(res.wait_kind, "deploy_poll")
+
+        # When body has its own target, body takes priority over outer
+        cmd2 = "gh pr checks 42 && bash <<'EOF'\nkubectl rollout status deploy/web\nsleep 120\nEOF"
+        res2 = pg.classify_command(cmd2, allow_tmp_script_read=False)
+        self.assertTrue(res2.matched)
+        self.assertEqual(res2.wait_kind, "deploy_poll")
+
 
 class RuntimeAndHookContractTests(unittest.TestCase):
     def setUp(self):
@@ -754,6 +828,66 @@ class RuntimeAndHookContractTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["rule"], "sleep_streak")
         self.assertEqual(events[0]["wait_kind"], "pr_poll")
+
+    def _handle_payload(self, cmd: str, now_s: float, sid: str = "w1") -> tuple[int, str]:
+        old_env = dict(os.environ)
+        try:
+            os.environ.update(self.base_env)
+            os.environ["WORKER_GUARD"] = "1"
+            os.environ["POLL_GUARD_MODE"] = "log-only"
+            conn = sqlite3.connect(str(self.tags_db))
+            conn.execute(
+                "INSERT OR IGNORE INTO session_tag VALUES (?, ?, ?)",
+                (f"goose:{sid}", "my-program", 1000),
+            )
+            conn.commit()
+            conn.close()
+            return pg.handle_payload(self._payload(cmd, sid=sid), now_s=now_s)
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+    def test_last_cmd_ttl_expiration_and_sleep_non_extension(self):
+        # 1. Within 120s: gh pr checks 42 at t=1000, sleep 120 at t=1060 -> pr_poll
+        self._handle_payload("gh pr checks 42", now_s=1000.0, sid="w_ttl1")
+        self._handle_payload("sleep 120", now_s=1060.0, sid="w_ttl1")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["wait_kind"], "pr_poll")
+
+        # 2. Beyond 120s: gh pr checks 42 at t=1000, sleep 120 at t=1125 -> generic_sleep
+        self._handle_payload("gh pr checks 42", now_s=1000.0, sid="w_ttl2")
+        self._handle_payload("sleep 120", now_s=1125.0, sid="w_ttl2")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[1]["wait_kind"], "generic_sleep")
+
+        # 3. Sleep calls do NOT extend last_cmd_ts:
+        # gh pr checks 42 at t=1000, sleep 30 at t=1060, sleep 120 at t=1125 -> generic_sleep
+        self._handle_payload("gh pr checks 42", now_s=1000.0, sid="w_ttl3")
+        self._handle_payload("sleep 30", now_s=1060.0, sid="w_ttl3")
+        self._handle_payload("sleep 120", now_s=1125.0, sid="w_ttl3")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[2]["wait_kind"], "generic_sleep")
+
+    def test_last_cmd_overwritten_by_every_non_sleep_command(self):
+        # gh pr checks 42 at t=1000, cat /tmp/bench.log at t=1010, sleep 120 at t=1020 -> generic_sleep
+        self._handle_payload("gh pr checks 42", now_s=1000.0, sid="w_overwrite")
+        self._handle_payload("cat /tmp/bench.log", now_s=1010.0, sid="w_overwrite")
+        self._handle_payload("sleep 120", now_s=1020.0, sid="w_overwrite")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["wait_kind"], "generic_sleep")
+
+    def test_legacy_streak_json_missing_last_cmd_ts_expires(self):
+        streaks_dir = self.state_dir / "streaks"
+        streaks_dir.mkdir(parents=True, exist_ok=True)
+        (streaks_dir / "w_legacy.json").write_text(json.dumps({"sleeps": [], "last_cmd": "gh pr checks 42"}))
+        self._handle_payload("sleep 120", now_s=1000.0, sid="w_legacy")
+        events = [json.loads(l) for l in (self.state_dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["wait_kind"], "generic_sleep")
 
 
 if __name__ == "__main__":

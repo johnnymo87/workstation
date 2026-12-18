@@ -39,6 +39,7 @@ from typing import Any
 
 # ---- Tunable thresholds ----
 LONG_SLEEP_SEC = 60.0
+LAST_CMD_TTL_SEC = 120.0
 STREAK_MIN_SLEEP_SEC = 15.0
 STREAK_WINDOW_SEC = 600.0
 STREAK_MIN_COUNT = 3
@@ -73,7 +74,7 @@ _ARITH_BOUND_RE = re.compile(r"\(\([^)]*<[=]?\s*([0-9]+)")
 _FOR_WORDLIST_RE = re.compile(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+([^;\n]+?)(?:;|\n|\s+do\b)")
 
 _PR_TARGET_PAT = (
-    r"\b(?:gh\s+(?:pr\s+(?:view|checks|list|status|diff)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
+    r"\b(?:gh\s+(?:pr\s+(?:view|checks|list|status|diff|create)|run\s+(?:view|watch|list)|api\s+[^\n]*pulls/)|"
     r"az\s+pipelines|"
     r"mergeQueueEntry|statusCheckRollup|monitor-pr\.py|jenkins|buildbuddy)\b"
 )
@@ -87,7 +88,7 @@ _EXTRA_EXTERNAL_POLL_PAT = r"\b(?:gh\s+(?:pr|run|api)|gcloud\s+compute|journalct
 _PR_TARGET_RE = re.compile(_PR_TARGET_PAT, re.IGNORECASE)
 _DEPLOY_TARGET_RE = re.compile(_DEPLOY_TARGET_PAT, re.IGNORECASE)
 _SLACK_JIRA_TARGET_RE = re.compile(
-    r"\b(slack[-_ ]?api|conversations\.replies|conversations\.history|jira|atlassian|/rest/api/[23]/issue)\b",
+    r"\b(slack[-_ ]?api|conversations\.replies|conversations\.history|atlassian)\b|(?<!no-)\bjira\b|/rest/api/[23]/issue\b",
     re.IGNORECASE,
 )
 _EXTERNAL_POLL_TARGET_RE = re.compile(
@@ -579,15 +580,25 @@ def _extract_loop_bodies(code: str) -> list[tuple[str, int | None]]:
     return [(block, iters) for block, iters, _ in _extract_loop_bodies_with_prefix(code)]
 
 
+def _infer_wait_kind_single(text: str) -> str:
+    if not text:
+        return "generic_sleep"
+    if _PR_TARGET_RE.search(text):
+        return "pr_poll"
+    if _SLACK_JIRA_TARGET_RE.search(text):
+        return "slack_jira_poll"
+    if _DEPLOY_TARGET_RE.search(text):
+        return "deploy_poll"
+    return "generic_sleep"
+
+
 def infer_wait_kind(text: str, recent_context: str = "") -> str:
     """Infer what the worker is waiting on from command text (and optional recent context)."""
-    combined = f"{text}\n{recent_context}" if recent_context else text
-    if _PR_TARGET_RE.search(combined):
-        return "pr_poll"
-    if _SLACK_JIRA_TARGET_RE.search(combined):
-        return "slack_jira_poll"
-    if _DEPLOY_TARGET_RE.search(combined):
-        return "deploy_poll"
+    kind = _infer_wait_kind_single(text)
+    if kind != "generic_sleep":
+        return kind
+    if recent_context:
+        return _infer_wait_kind_single(recent_context)
     return "generic_sleep"
 
 
@@ -598,13 +609,20 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
         else (f"sleep {int(sleep_sec)}s" if sleep_sec > 0 else rule)
     )
     if wait_kind == "pr_poll":
+        action = (
+            "do not block your turn with gh pr checks --watch / gh run watch."
+            if rule == "blocking_watch"
+            else "do not sleep/poll or watch on a PR or CI."
+        )
         return (
-            f"poll-guard ({rule}, {detail}): do not sleep/poll or watch on a PR or CI. "
+            f"poll-guard ({rule}, {detail}): {action} "
             "For your OWN PR, register ownership once with `agent-wait add --pr <owner/repo#N> --watch` "
             "(if not already registered), arm auto-merge if permitted, and end your turn — lgtm-shepherd "
             "wakes you on CI failure, review feedback, or conflicts (`load_skill('shepherding-pull-requests')`). "
             "For SOMEONE ELSE's PR, run `agent-wait add --pr <owner/repo#N> --until merged` "
-            "(or `approved`/`feedback`) and end your turn (`load_skill('scheduling-wakes')`)."
+            "(or `approved`/`feedback`) and end your turn (`load_skill('scheduling-wakes')`). "
+            "For a standalone CI/pipeline run (no PR), call "
+            "`swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')` and end your turn."
         )
     if wait_kind == "slack_jira_poll":
         return (
@@ -627,8 +645,9 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
         "(it wastes context and blocks quiet windows). Use the right wait tool and end your turn: "
         "(1) own PR/CI -> `agent-wait add --pr <owner/repo#N> --watch` (lgtm-shepherd wakes you); "
         "(2) other PR / Slack / Jira / date -> `agent-wait add --pr|--slack|--jira|--at ...`; "
-        "(3) timed check back -> `swarm_schedule(after: '5m', ref: '<bead/PR>', message: '<self-contained>')`. "
-        "Short local readiness loops (<=5s/iter, <=3m total checking ss/localhost/systemctl) remain allowed."
+        "(3) timed check back -> `swarm_schedule(after: '10m', ref: '<bead/PR>', message: '<self-contained>')`. "
+        "Bounded local readiness loops (<=5s/iter, <=3m) and "
+        "self-contained ephemeral live-test harnesses (<=5s/iter, <=8m) remain allowed."
     )
 
 
@@ -882,10 +901,12 @@ def classify_command(
     if res.matched:
         return res
 
+    fallback_ctx = outer if _infer_wait_kind_single(outer) != "generic_sleep" else recent_context
+
     non_exec_heredoc_had_sleep = False
     for _hdr, body, executed in heredocs:
         if executed:
-            hres = _analyze_code_block(body, "exec_heredoc", f"{outer}\n{recent_context}", outer_prefix=outer)
+            hres = _analyze_code_block(body, "exec_heredoc", fallback_ctx, outer_prefix=outer)
             if hres.matched:
                 return hres
             if hres.has_any_sleep and not res.has_any_sleep:
@@ -900,7 +921,7 @@ def classify_command(
         for path_str, body in _read_invoked_tmp_scripts(outer):
             idx = outer.find(path_str)
             pre = outer[:idx] if idx != -1 else outer
-            sres = _analyze_code_block(body, "tmp_script", f"{outer}\n{recent_context}", outer_prefix=pre)
+            sres = _analyze_code_block(body, "tmp_script", fallback_ctx, outer_prefix=pre)
             if sres.matched:
                 return sres
             if sres.has_any_sleep and not res.has_any_sleep:
@@ -1029,18 +1050,24 @@ def check_session_exempt(
     return "tags_db_unavailable", None
 
 
-def _load_streak_state(state_dir: Path, session_id: str) -> tuple[list[tuple[float, float]], str]:
+def _load_streak_state(
+    state_dir: Path, session_id: str, now_s: float | None = None
+) -> tuple[list[tuple[float, float]], str, float]:
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
     p = state_dir / "streaks" / f"{safe_id}.json"
     if not p.is_file():
-        return [], ""
+        return [], "", 0.0
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         sleeps = [(float(x[0]), float(x[1])) for x in data.get("sleeps", []) if isinstance(x, list) and len(x) == 2]
         last_cmd = str(data.get("last_cmd", ""))[:400]
-        return sleeps, last_cmd
+        last_cmd_ts = float(data.get("last_cmd_ts", 0.0))
+        ts = now_s if now_s is not None else time.time()
+        if last_cmd_ts <= 0.0 or (ts - last_cmd_ts) > LAST_CMD_TTL_SEC:
+            return sleeps, "", 0.0
+        return sleeps, last_cmd, last_cmd_ts
     except Exception:
-        return [], ""
+        return [], "", 0.0
 
 
 def _save_streak_state(
@@ -1049,6 +1076,7 @@ def _save_streak_state(
     sleeps: list[tuple[float, float]],
     last_cmd: str,
     now_s: float,
+    last_cmd_ts: float = 0.0,
 ) -> None:
     try:
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
@@ -1056,7 +1084,11 @@ def _save_streak_state(
         sdir.mkdir(parents=True, exist_ok=True)
         cutoff = now_s - STREAK_WINDOW_SEC
         pruned = [[round(t, 2), round(s, 2)] for (t, s) in sleeps if t >= cutoff][-20:]
-        payload = json.dumps({"sleeps": pruned, "last_cmd": last_cmd[:400]})
+        payload = json.dumps({
+            "sleeps": pruned,
+            "last_cmd": last_cmd[:400],
+            "last_cmd_ts": round(last_cmd_ts, 2),
+        })
         fd, tmp = tempfile.mkstemp(prefix=f".{safe_id}.", dir=str(sdir))
         try:
             os.write(fd, payload.encode("utf-8"))
@@ -1107,7 +1139,7 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
     if skip_reason is not None:
         return 0, ""
 
-    sleeps_hist, last_cmd = _load_streak_state(state_dir, session_id)
+    sleeps_hist, last_cmd, last_cmd_ts = _load_streak_state(state_dir, session_id, now_s=ts)
     cls = classify_command(
         command,
         allow_tmp_script_read=True,
@@ -1118,10 +1150,10 @@ def handle_payload(payload: dict[str, Any], *, now_s: float | None = None) -> tu
 
     if cls.has_any_sleep and cls.sleep_sec >= STREAK_MIN_SLEEP_SEC:
         sleeps_hist.append((ts, cls.sleep_sec))
-        _save_streak_state(state_dir, session_id, sleeps_hist, last_cmd, ts)
+        _save_streak_state(state_dir, session_id, sleeps_hist, last_cmd, ts, last_cmd_ts=last_cmd_ts)
     elif not cls.has_any_sleep:
-        if _EXTERNAL_POLL_TARGET_RE.search(command) or _SLACK_JIRA_TARGET_RE.search(command):
-            _save_streak_state(state_dir, session_id, sleeps_hist, command[:400], ts)
+        clean_cmd = split_heredocs(command)[0][:400]
+        _save_streak_state(state_dir, session_id, sleeps_hist, clean_cmd, ts, last_cmd_ts=ts)
 
     if not cls.matched:
         return 0, ""
