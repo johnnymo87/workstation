@@ -2925,6 +2925,47 @@
         touch $out
       '';
 
+      # Devbox nightly eng-agent-platform fast-forwarder: unit tests + wiring
+      # check on devbox's nightly-restart-background.service (and non-wiring on
+      # cloudbox, where shepherd/src/deployMain.ts owns eap deploys).
+      ff-eap-root = devboxPkgs.runCommand "ff-eap-root-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.bash devboxPkgs.git devboxPkgs.coreutils
+          devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.util-linux
+        ];
+        DEVBOX_NIGHTLY_UNIT = "${self.nixosConfigurations.devbox.config.systemd.units."nightly-restart-background.service".unit}/nightly-restart-background.service";
+        CLOUDBOX_NIGHTLY_UNIT = "${self.nixosConfigurations.cloudbox.config.systemd.units."nightly-restart-background.service".unit}/nightly-restart-background.service";
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        bash assets/scripts/test-ff-eap-root.sh 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^ALL PASS$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: ff-eap-root suite did not reach ALL PASS." >&2
+          exit 1
+        }
+        devbox_exec="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$DEVBOX_NIGHTLY_UNIT" | head -n1)"
+        grep -q 'ff-eap-root' "$devbox_exec" || {
+          echo "GATE FAILURE: devbox nightly-restart-background does not invoke ff-eap-root." >&2
+          exit 1
+        }
+        grep -q 'WARNING: ff-eap-root failed' "$devbox_exec" || {
+          echo "GATE FAILURE: devbox nightly-restart-background does not guard ff-eap-root failure." >&2
+          exit 1
+        }
+        eap_line="$(grep -n 'ff-eap-root' "$devbox_exec" | head -n1 | cut -d: -f1)"
+        reset_line="$(grep -n 'reset-workspace --yes' "$devbox_exec" | head -n1 | cut -d: -f1)"
+        [ -n "$eap_line" ] && [ -n "$reset_line" ] && [ "$eap_line" -lt "$reset_line" ] || {
+          echo "GATE FAILURE: ff-eap-root must run before reset-workspace --yes in devbox nightly." >&2
+          exit 1
+        }
+        cloudbox_exec="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$CLOUDBOX_NIGHTLY_UNIT" | head -n1)"
+        if grep -q 'ff-eap-root' "$cloudbox_exec"; then
+          echo "GATE FAILURE: cloudbox nightly-restart-background must not invoke ff-eap-root." >&2
+          exit 1
+        fi
+        touch $out
+      '';
+
       # The lane dead-man watcher. Checked here because its whole job is to be the thing that
       # still speaks when the subject has gone quiet, and every one of its interesting cases is
       # a DATE case that cannot be exercised by waiting: the Monday false-positive (a Friday
