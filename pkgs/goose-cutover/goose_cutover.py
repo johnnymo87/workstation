@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """goose-cutover: safe cutover for goose pin updates (workstation-6w7i.27.3)."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import fcntl
 import json
 import re
@@ -123,6 +123,12 @@ class Runner:
     def readlink(self, path: str) -> str:
         raise NotImplementedError
 
+    def replace_link(self, src: str, dst: str) -> None:
+        raise NotImplementedError
+
+    def unlink(self, path: str) -> None:
+        raise NotImplementedError
+
     def listdir(self, path: str) -> list[str]:
         raise NotImplementedError
 
@@ -217,6 +223,15 @@ class RealRunner(Runner):
     def readlink(self, path: str) -> str:
         return os.readlink(path)
 
+    def replace_link(self, src: str, dst: str) -> None:
+        os.replace(src, dst)
+
+    def unlink(self, path: str) -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
     def listdir(self, path: str) -> list[str]:
         if not os.path.exists(path):
             return []
@@ -235,7 +250,17 @@ class RealRunner(Runner):
         flags = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         if nonblocking:
             flags |= fcntl.LOCK_NB
-        f = open(path, "r" if shared else "a+")
+        if shared:
+            try:
+                f = open(path, "r")
+            except FileNotFoundError:
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o644)
+                    f = os.fdopen(fd, "r")
+                except PermissionError:
+                    f = open(path, "r")
+        else:
+            f = open(path, "a+")
         try:
             fcntl.flock(f.fileno(), flags)
             yield f
@@ -1476,39 +1501,84 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, ski
                                     cand_link = f"{GCROOTS_DIR}/candidate-{pr_num}"
                                     top_link = f"{GCROOTS_DIR}/toplevel-{pr_num}"
                                     hm_link = f"{GCROOTS_DIR}/hm-{pr_num}"
+                                    cand_tmp = f"{cand_link}.reconcile"
+                                    top_tmp = f"{top_link}.reconcile"
+                                    hm_tmp = f"{hm_link}.reconcile"
                                     try:
-                                        runner.run([
-                                            "nix",
-                                            "build",
-                                            f"{wt_main}#nixosConfigurations.cloudbox.config.environment.etc.\"goose/pinned\".source",
-                                            "--out-link",
-                                            cand_link,
-                                        ], user="dev", check=True)
-                                        seed_cfp(runner, wt_main)
-                                        runner.run([
-                                            "nix",
-                                            "build",
-                                            f"{wt_main}#nixosConfigurations.cloudbox.config.system.build.toplevel",
-                                            "--out-link",
-                                            top_link,
-                                        ], user="dev", check=True)
-                                        runner.run([
-                                            "nix",
-                                            "build",
-                                            f"{wt_main}#homeConfigurations.cloudbox.activationPackage",
-                                            "--out-link",
-                                            hm_link,
-                                        ], user="dev", check=True)
-                                        new_cand = runner.readlink(cand_link)
-                                        new_top = runner.readlink(top_link)
-                                        new_hm = runner.readlink(hm_link)
+                                        try:
+                                            runner.run([
+                                                "nix",
+                                                "build",
+                                                f"{wt_main}#nixosConfigurations.cloudbox.config.environment.etc.\"goose/pinned\".source",
+                                                "--out-link",
+                                                cand_tmp,
+                                            ], user="dev", check=True)
+                                            seed_cfp(runner, wt_main)
+                                            runner.run([
+                                                "nix",
+                                                "build",
+                                                f"{wt_main}#nixosConfigurations.cloudbox.config.system.build.toplevel",
+                                                "--out-link",
+                                                top_tmp,
+                                            ], user="dev", check=True)
+                                            runner.run([
+                                                "nix",
+                                                "build",
+                                                f"{wt_main}#homeConfigurations.cloudbox.activationPackage",
+                                                "--out-link",
+                                                hm_tmp,
+                                            ], user="dev", check=True)
+                                            new_cand = runner.readlink(cand_tmp)
+                                            new_top = runner.readlink(top_tmp)
+                                            new_hm = runner.readlink(hm_tmp)
+                                        finally:
+                                            runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_main], user="dev", check=False)
+
                                         if new_cand != cand:
-                                            log("D3", f"origin/main candidate changed ({cand} -> {new_cand}); setting phase=failed step=merged-mismatch")
-                                            state["phase"] = "failed"
-                                            state["step"] = "merged-mismatch"
-                                            runner.write_file(STATE_PATH, json.dumps(state))
-                                            notify(runner, "error", f"goose-cutover: candidate changed on origin/main; deploy aborted (use prepare --resume-merged)", instance=notify_instance, event="merged-mismatch")
-                                            return 1
+                                            non_goose_only = False
+                                            if built_from:
+                                                diff_res = runner.run([
+                                                    "git",
+                                                    "-C",
+                                                    WORKSTATION_PATH,
+                                                    "diff",
+                                                    "--no-renames",
+                                                    "-z",
+                                                    "--name-only",
+                                                    f"{built_from}..{current_main}",
+                                                ], user="dev", check=False)
+                                                if diff_res.rc == 0:
+                                                    changed_files = [f for f in diff_res.stdout.split("\0") if f]
+                                                    non_goose_only = len(changed_files) > 0 and all(not f.startswith("pkgs/goose/") for f in changed_files)
+
+                                            if not non_goose_only:
+                                                log("D3", f"origin/main candidate changed ({cand} -> {new_cand}); setting phase=failed step=merged-mismatch")
+                                                state["phase"] = "failed"
+                                                state["step"] = "merged-mismatch"
+                                                runner.write_file(STATE_PATH, json.dumps(state))
+                                                notify(runner, "error", f"goose-cutover: candidate changed on origin/main; deploy aborted (use prepare --resume-merged)", instance=notify_instance, event="merged-mismatch")
+                                                return 1
+
+                                            log("D3", f"origin/main candidate changed ({cand} -> {new_cand}) with no pkgs/goose/** changes; re-running goose-upgrade-probe")
+                                            probe_bin = runner.get_env("GOOSE_UPGRADE_PROBE") or "/home/dev/.nix-profile/bin/goose-upgrade-probe"
+                                            if not runner.exists(probe_bin):
+                                                raise RuntimeError(f"goose-upgrade-probe missing at {probe_bin}")
+                                            res_probe = runner.run([
+                                                probe_bin,
+                                                f"{new_cand}/bin/goose",
+                                                "--old-bin",
+                                                "/var/lib/goose/current/bin/goose",
+                                            ], user="dev", check=False)
+                                            if res_probe.rc != 0:
+                                                lines = (res_probe.stdout + "\n" + res_probe.stderr).splitlines()[-40:]
+                                                log("D3", f"Re-probe failed (exit {res_probe.rc}):\n" + "\n".join(lines))
+                                                raise RuntimeError(f"D3 re-probe failed after non-goose main drift (exit {res_probe.rc})")
+                                            state["candidate"] = new_cand
+                                            cand = new_cand
+
+                                        runner.replace_link(cand_tmp, cand_link)
+                                        runner.replace_link(top_tmp, top_link)
+                                        runner.replace_link(hm_tmp, hm_link)
                                         state["toplevel"] = new_top
                                         state["hm_package"] = new_hm
                                         state["built_from"] = current_main
@@ -1516,7 +1586,8 @@ def run_deploy(runner: Runner, dry_run: bool = False, recover: bool = False, ski
                                         hm = new_hm
                                         runner.write_file(STATE_PATH, json.dumps(state))
                                     finally:
-                                        runner.run(["git", "-C", WORKSTATION_PATH, "worktree", "remove", "--force", wt_main], user="dev", check=False)
+                                        for tmp_link in (cand_tmp, top_tmp, hm_tmp):
+                                            runner.unlink(tmp_link)
 
                                 if not skip_quiet:
                                     q, reason = check_quiet(runner, unit_start)
@@ -2074,12 +2145,7 @@ def run_sync(
                 return 0
 
             try:
-                reset_lock_ctx = (
-                    runner.flock("/tmp/reset-workspace.lock", shared=True, nonblocking=True)
-                    if runner.exists("/tmp/reset-workspace.lock")
-                    else nullcontext()
-                )
-                with reset_lock_ctx:
+                with runner.flock("/tmp/reset-workspace.lock", shared=True, nonblocking=True):
                     try:
                         with runner.hold_dev_lock("/run/user/1000/pull-workstation.lock"):
                             try:

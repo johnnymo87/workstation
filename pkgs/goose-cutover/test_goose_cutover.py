@@ -1,11 +1,14 @@
 """Strict tests for goose-cutover (L3a, bead workstation-6w7i.27.3)."""
 
 from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from typing import Any, Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -109,6 +112,15 @@ class FakeRunner(goose_cutover.Runner):
         if path not in self.links:
             raise FileNotFoundError(f"No such link: {path}")
         return self.links[path]
+
+    def replace_link(self, src: str, dst: str) -> None:
+        if src not in self.links:
+            raise FileNotFoundError(f"No such link: {src}")
+        self.links[dst] = self.links.pop(src)
+
+    def unlink(self, path: str) -> None:
+        self.links.pop(path, None)
+        self.files.pop(path, None)
 
     def listdir(self, path: str) -> list[str]:
         prefix = path.rstrip("/") + "/"
@@ -874,6 +886,8 @@ class TestGooseCutover(unittest.TestCase):
         def git_handler(a, u, e, c):
             if "rev-parse" in a:
                 return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(0, "pkgs/goose/default.nix\0")
             if "fetch" in a or "worktree" in a:
                 return RunResult(0, "")
             raise AssertionError(f"unexpected git command: {a}")
@@ -899,6 +913,203 @@ class TestGooseCutover(unittest.TestCase):
 
         rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
         self.assertEqual(rc, 1)  # candidate changed is fatal exit 1
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "failed")
+        self.assertEqual(state["step"], "merged-mismatch")
+
+    def test_d3_reconcile_accepts_non_goose_candidate_drift_after_reprobe(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+        runner.links["/proc/555/exe"] = f"{new_cand}/bin/goose"
+        runner.links["/proc/777/exe"] = f"{new_cand}/bin/goose"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                self.assertIn("--no-renames", a)
+                self.assertIn("-z", a)
+                return RunResult(0, "flake.lock\0")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        ts_count = 1000
+        def sys_handler(a, u, e, c):
+            nonlocal ts_count
+            if "ExecMainStartTimestampMonotonic" in " ".join(a):
+                ts_count += 50
+                return RunResult(0, f"ExecMainStartTimestampMonotonic={ts_count}\n")
+            if "MainPID" in " ".join(a):
+                if "honkd" in " ".join(a):
+                    return RunResult(0, "MainPID=777\n")
+                return RunResult(0, "MainPID=555\n")
+            if "ExecStart" in " ".join(a):
+                return RunResult(0, f"ExecStart={{ path={new_cand}/bin/goose ; argv_0=goose }}\n")
+            if "is-active" in a:
+                return RunResult(3, "inactive\n")
+            return RunResult(0, "")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "systemctl", sys_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "deployed")
+        self.assertEqual(state["candidate"], new_cand)
+        self.assertEqual(state["built_from"], "newmainsha")
+
+        # Probe invoked with new_cand/bin/goose --old-bin /var/lib/goose/current/bin/goose
+        probe_calls = [c["argv"] for c in runner.calls if c["argv"] and "goose-upgrade-probe" in c["argv"][0]]
+        self.assertTrue(any(
+            c[1:] == [f"{new_cand}/bin/goose", "--old-bin", "/var/lib/goose/current/bin/goose"]
+            for c in probe_calls
+        ))
+
+        # goose-link set called with new_cand
+        goose_link_calls = [c["argv"] for c in runner.calls if c["argv"] and c["argv"][:2] == ["goose-link", "set"]]
+        self.assertTrue(any(a[2] == new_cand for a in goose_link_calls))
+        self.assertEqual(runner.current_link_target, new_cand)
+
+        # deployed.json has store_path == new_cand
+        deployed = json.loads(runner.files["/var/lib/goose-cutover/deployed.json"])
+        self.assertEqual(deployed["store_path"], new_cand)
+
+    def test_d3_reconcile_non_goose_drift_reprobe_failure_stays_prepared(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/candidate-902"] = old_cand
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/toplevel-902"] = "/nix/store/top-old"
+        runner.links[f"{goose_cutover.GCROOTS_DIR}/hm-902"] = "/nix/store/hm-old"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(0, "flake.lock\0")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        def probe_handler(a, u, e, c):
+            return RunResult(1, "", "probe check failed\n")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: "goose-upgrade-probe" in a[0], probe_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
+        self.assertEqual(state["phase"], "prepared")
+        self.assertEqual(state["candidate"], old_cand)
+        # Original GC roots preserved and temporary reconcile links cleaned up
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/candidate-902"], old_cand)
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/toplevel-902"], "/nix/store/top-old")
+        self.assertEqual(runner.links[f"{goose_cutover.GCROOTS_DIR}/hm-902"], "/nix/store/hm-old")
+        self.assertFalse(any(k.endswith(".reconcile") for k in runner.links))
+
+        goose_link_set_calls = [c["argv"] for c in runner.calls if c["argv"] and c["argv"][:2] == ["goose-link", "set"]]
+        self.assertEqual(len(goose_link_set_calls), 0)
+
+    def test_d3_reconcile_git_diff_failure_aborts_merged_mismatch(self):
+        runner = setup_standard_runner()
+        old_cand = "/nix/store/cand-goose-1.54.0-patched.19"
+        new_cand = "/nix/store/cand-goose-1.54.0-patched.20"
+        runner.files["/var/lib/goose-cutover/state.json"] = json.dumps({
+            "phase": "prepared", "pr": 902, "candidate": old_cand,
+            "toplevel": "/nix/store/top-old", "hm_package": "/nix/store/hm-old",
+            "old_target": "/nix/store/old-goose", "merge_sha": "mergesha123", "built_from": "oldmainsha", "head_sha": "hsha",
+        })
+        runner.files[old_cand] = "cand"
+        runner.files[new_cand] = "cand"
+        runner.files["/nix/store/top-old"] = "top"
+        runner.files["/nix/store/hm-old"] = "hm"
+
+        def git_handler(a, u, e, c):
+            if "rev-parse" in a:
+                return RunResult(0, "newmainsha\n")
+            if "diff" in a:
+                return RunResult(128, "", "fatal: bad revision\n")
+            if "fetch" in a or "worktree" in a:
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected git command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "git", git_handler))
+
+        def nix_handler(a, u, e, c):
+            if a[:2] == ["nix", "build"]:
+                for i, arg in enumerate(a):
+                    if arg == "--out-link":
+                        link = a[i + 1]
+                        if "candidate" in link:
+                            runner.links[link] = new_cand
+                        elif "toplevel" in link:
+                            runner.links[link] = "/nix/store/top-new"
+                        elif "hm" in link:
+                            runner.links[link] = "/nix/store/hm-new"
+                return RunResult(0, "")
+            raise AssertionError(f"unexpected nix command: {a}")
+        runner.cmd_handlers.insert(0, (lambda a, u, c: a[0] == "nix", nix_handler))
+
+        goose_cutover.check_quiet(runner)
+        runner.current_time += 650
+
+        rc = goose_cutover.main(["--run", "deploy-1"], runner=runner)
+        self.assertEqual(rc, 1)
         state = json.loads(runner.files["/var/lib/goose-cutover/state.json"])
         self.assertEqual(state["phase"], "failed")
         self.assertEqual(state["step"], "merged-mismatch")
@@ -1754,6 +1965,65 @@ class RealRunnerHoldDevLockTest(unittest.TestCase):
             self._hold(69, "flock: failed to execute sh: No such file or directory")
         self.assertNotIsInstance(cm.exception, BlockingIOError)
         self.assertIn("rc=69", str(cm.exception))
+
+
+class RealRunnerFlockTest(unittest.TestCase):
+    def test_real_runner_flock_shared_creates_missing_file(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = os.path.join(tmpdir, "missing.lock")
+            self.assertFalse(os.path.exists(missing_path))
+            with runner.flock(missing_path, shared=True, nonblocking=True) as f1:
+                self.assertTrue(os.path.exists(missing_path))
+                self.assertIsNotNone(f1)
+                with runner.flock(missing_path, shared=True, nonblocking=True) as f2:
+                    self.assertIsNotNone(f2)
+                with self.assertRaises(BlockingIOError):
+                    with runner.flock(missing_path, shared=False, nonblocking=True):
+                        pass
+            with runner.flock(missing_path, shared=False, nonblocking=True) as f3:
+                self.assertIsNotNone(f3)
+
+    def test_real_runner_flock_shared_existing_readonly_file(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "readonly.lock")
+            with open(path, "w") as f:
+                f.write("content")
+            os.chmod(path, 0o444)
+            with runner.flock(path, shared=True, nonblocking=True) as f:
+                self.assertIsNotNone(f)
+
+    def test_real_runner_flock_shared_race_permission_error_falls_back_to_read(self):
+        runner = goose_cutover.RealRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "race.lock")
+            with open(path, "w") as f:
+                f.write("content")
+
+            real_open = open
+            open_calls = 0
+
+            def fake_open(p, *args, **kwargs):
+                nonlocal open_calls
+                if p == path:
+                    open_calls += 1
+                    if open_calls == 1:
+                        raise FileNotFoundError("file does not exist yet")
+                return real_open(p, *args, **kwargs)
+
+            with patch("goose_cutover.open", side_effect=fake_open), \
+                 patch("goose_cutover.os.open", side_effect=PermissionError("fs.protected_regular=1")):
+                with runner.flock(path, shared=True, nonblocking=True) as f:
+                    self.assertIsNotNone(f)
+                    self.assertEqual(open_calls, 2)
+                    with open(path, "w") as f_ex:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(f_ex.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            with open(path, "w") as f_ex:
+                fcntl.flock(f_ex.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f_ex.fileno(), fcntl.LOCK_UN)
 
 
 class RetentionTest(unittest.TestCase):
