@@ -3337,13 +3337,15 @@ Forensics: $DUMP"
         # rather than "false" (unset is off without the startup warning).
         # Gemini through cfp (cfp >= v0.16.0, bead eng-agent-platform-ul4.28.9):
         # goose-serve's GCP_VERTEX_GEMINI_HOST points at cfp, which sends
-        # gemini-4-neon streamGenerateContent to the same seat, sticky per
-        # session+model for an hour, up to CFP_GEMINI_AGY_BUDGET_DOLLARS/day
-        # (default 200, list price, spend-agy-gemini.json), and forwards all
+        # gemini-4-neon and gemini-helium streamGenerateContent to the Gemini
+        # Enterprise seat (agy), sticky per session+model for an hour, up to
+        # CFP_GEMINI_AGY_BUDGET_DOLLARS/day (default 200, list price,
+        # spend-agy-gemini.json, with Vertex spillover), and forwards all
         # other Gemini traffic unchanged to CFP_AIGATEWAY_URL. Seat failures
         # before the first byte fall back to the gateway. Off = remove the line:
         # Gemini then passes straight through to the gateway.
         "CFP_GEMINI_AGY_ENABLED=true"
+        "CFP_GEMINI_AGY_MODELS=gemini-4-neon,gemini-helium"
         # Adaptive 1h prompt-cache TTL on the Vertex Claude leg (cfp >= v0.17.0,
         # mirroring teamclaude#9): observes all settled Claude responses across
         # backends and upgrades bare cache_control blocks to ttl:"1h" for
