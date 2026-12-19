@@ -40,6 +40,7 @@ M.READS = {
   "programs[].last_tick_activity",
   "programs[].top_fingerprint",
   "programs[].top_reason",
+  "programs[].needs_you_fps",
   "programs[].items[].fingerprint",
   "programs[].items[].top",
   "programs[].items[].kind",
@@ -238,6 +239,7 @@ function M.program_rows(doc, by_id)
         top_reason = nonempty(p.top_reason),
         coord = M.coord_of(p, by_id),
         brief = brief,
+        needs_you_fps = (type(p.needs_you_fps) == "table" and vim.islist(p.needs_you_fps)) and p.needs_you_fps or nil,
       })
     end
   end
@@ -298,6 +300,28 @@ function M.needs_you_items(prow)
   if #items == 0 then
     return {}
   end
+  if type(prow.needs_you_fps) == "table" and vim.islist(prow.needs_you_fps) then
+    local map = {}
+    for _, it in ipairs(items) do
+      if type(it) == "table" then
+        local fp = nonempty(it.fingerprint)
+        if fp and map[fp] == nil then
+          map[fp] = it
+        end
+      end
+    end
+    local out = {}
+    local emitted = {}
+    for _, fp in ipairs(prow.needs_you_fps) do
+      local s = nonempty(fp)
+      if s and map[s] and not emitted[s] then
+        emitted[s] = true
+        table.insert(out, map[s])
+      end
+    end
+    return out
+  end
+
   local top = prow.top
   if not vim.tbl_contains(items, top) then
     top = items[1]
@@ -405,22 +429,41 @@ function M.index_rows(rows)
       if not by_id[r.id] then
         by_id[r.id] = r
       end
+      local pid = nonempty(r.pigeon_session_id)
+      if pid and not by_id[pid] then
+        by_id[pid] = r
+      end
     end
   end
   return by_id
 end
 
---- Screen 2 flagged view: ITEM-DRIVEN rows.
+--- True iff row is demoted: missing directory (joined or unjoined) or legacy ses_ ID.
+function M.is_demoted_session(row)
+  if type(row) ~= "table" then
+    return false
+  end
+  if row.dir_missing == true then
+    return true
+  end
+  if type(row.id) == "string" and row.id:sub(1, 4) == "ses_" then
+    return true
+  end
+  return false
+end
+
+--- Screen 2 flagged / needs-you view: ITEM-DRIVEN rows for actionable items.
 ---
---- Built from items[].sessions and LEFT-JOINED to CLI rows by id (via index_rows).
+--- Built from M.needs_you_items(prow) and LEFT-JOINED to CLI rows by id
+--- (via index_rows, which maps matched_ids, id, and pigeon_session_id).
 --- If an item names a child session, index_rows maps it to its root row.
 --- A session the CLI did not return (archived, deleted, filtered) still gets
 --- a row from item data alone -- that is the whole reason the rows are item-driven.
 ---
---- Order: first appearance while walking items in contract order, which is
---- already most-urgent-first. Several item sessions resolving to the same root
---- appear ONCE as the root row, carrying the union of items naming it or any of
---- its matched children, with the most urgent kind as its badge.
+--- Order: first appearance while walking needs_you_items in contract order.
+--- Several item sessions resolving to the same root appear ONCE as the root row,
+--- carrying the union of needs_you_items naming it or any of its matched children,
+--- with the most urgent kind as its badge.
 ---
 --- Joined rows are a shallow copy of the CLI row (so act.decide and the jump
 --- dispatch see every field they normally do: id, dir_missing, directory,
@@ -430,13 +473,18 @@ end
 ---   dir_missing = (directory_exists == false)
 --- and carry no effective_state / lastActivity (rendered blank).
 ---
+--- Partitions resulting rows into pinned (where not is_demoted_session) and
+--- demoted (where is_demoted_session), preserving item order within each.
+--- Runs top_first ONLY on pinned rows so demoted sessions are never hoisted
+--- to row 1. Returns pinned followed by demoted.
+---
 --- @param prow table a row from M.program_rows
 --- @param by_id table from M.index_rows
 --- @return table[]
-function M.flagged_rows(prow, by_id)
+function M.needs_you_rows(prow, by_id)
   by_id = type(by_id) == "table" and by_id or {}
   local out, seen = {}, {}
-  for _, item in ipairs(list(type(prow) == "table" and prow.items)) do
+  for _, item in ipairs(M.needs_you_items(prow)) do
     if type(item) == "table" then
       for _, s in ipairs(list(item.sessions)) do
         local sid = type(s) == "table" and nonempty(s.id)
@@ -475,8 +523,20 @@ function M.flagged_rows(prow, by_id)
       end
     end
   end
-  return M.top_first(out)
+  local pinned, demoted = {}, {}
+  for _, row in ipairs(out) do
+    if M.is_demoted_session(row) then
+      table.insert(demoted, row)
+    else
+      table.insert(pinned, row)
+    end
+  end
+  M.top_first(pinned)
+  vim.list_extend(pinned, demoted)
+  return pinned
 end
+
+M.flagged_rows = M.needs_you_rows
 
 --- Move the row holding the program's top item to the front, so the
 --- picker's default selection -- and <CR> -- lands on it. The order of the
@@ -496,20 +556,25 @@ end
 
 --- Screen 2 all view: a STABLE PARTITION of the one CLI result.
 ---
---- flagged rows first, then the program's other tagged roots, each group in
---- oc-session-list order -- the CLI still owns ordering. Flagged rows the CLI
---- did not return are appended to the flagged group in item order, so
---- toggling views never makes a flagged session vanish.
+--- pinned needs_you rows first, then the program's other tagged roots, each
+--- group in oc-session-list order. Demoted needs_you rows (dir_missing or
+--- legacy ses_ id) are placed in demoted_tail after all healthy tagged CLI rows.
+--- Unplaced (unjoined) needs_you rows are appended to head (pinned) or
+--- demoted_tail (demoted) in item order.
 ---
---- @param flagged table[] from M.flagged_rows
+--- @param needs_you table[] from M.needs_you_rows
 --- @param cli_rows table[] snapshot rows, CLI order
 --- @param tagged_ids string[]|nil root ids carrying this program's tag
-function M.all_rows(flagged, cli_rows, tagged_ids)
-  local flagged_by_id = {}
-  for _, f in ipairs(list(flagged)) do
+function M.all_rows(needs_you, cli_rows, tagged_ids)
+  local pinned_by_id, demoted_by_id = {}, {}
+  for _, f in ipairs(list(needs_you)) do
     local fid = type(f) == "table" and nonempty(f.id)
     if fid then
-      flagged_by_id[fid] = f
+      if M.is_demoted_session(f) then
+        demoted_by_id[fid] = f
+      else
+        pinned_by_id[fid] = f
+      end
     end
   end
   local tagged = {}
@@ -519,27 +584,37 @@ function M.all_rows(flagged, cli_rows, tagged_ids)
       tagged[tsid] = true
     end
   end
-  local head, tail, placed = {}, {}, {}
+  local head, tail, demoted_tail, placed = {}, {}, {}, {}
   for _, r in ipairs(list(cli_rows)) do
     local sid = type(r) == "table" and nonempty(r.id)
-    if sid and flagged_by_id[sid] then
-      table.insert(head, flagged_by_id[sid])
-      placed[sid] = true
-    elseif sid and tagged[sid] then
-      local copy = vim.tbl_extend("force", {}, r)
-      copy.joined = true
-      copy.items = {}
-      table.insert(tail, copy)
+    if sid then
+      if pinned_by_id[sid] then
+        table.insert(head, pinned_by_id[sid])
+        placed[sid] = true
+      elseif demoted_by_id[sid] then
+        table.insert(demoted_tail, demoted_by_id[sid])
+        placed[sid] = true
+      elseif tagged[sid] then
+        local copy = vim.tbl_extend("force", {}, r)
+        copy.joined = true
+        copy.items = {}
+        table.insert(tail, copy)
+      end
     end
   end
-  for _, f in ipairs(list(flagged)) do
+  for _, f in ipairs(list(needs_you)) do
     local fid = type(f) == "table" and nonempty(f.id)
     if fid and not placed[fid] then
-      table.insert(head, f)
+      if M.is_demoted_session(f) then
+        table.insert(demoted_tail, f)
+      else
+        table.insert(head, f)
+      end
     end
   end
   M.top_first(head)
   vim.list_extend(head, tail)
+  vim.list_extend(head, demoted_tail)
   return head
 end
 
