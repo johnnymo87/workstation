@@ -59,11 +59,13 @@
       inherit (inputs) nixpkgs-cloudflared;
     };
 
+    antigravityCliOverlay = import ./overlays/antigravity-cli.nix;
+
     # Centralized pkgs definition to prevent drift
     pkgsFor = system: import nixpkgs {
       inherit system;
       config.allowUnfree = true;
-      overlays = [ cloudflaredOverlay ];
+      overlays = [ cloudflaredOverlay antigravityCliOverlay ];
     };
 
     devboxSystem = "aarch64-linux";
