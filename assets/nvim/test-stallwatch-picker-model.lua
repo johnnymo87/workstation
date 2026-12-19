@@ -2,7 +2,7 @@
 -- Driven via `nvim --clean -l assets/nvim/test-stallwatch-picker-model.lua`.
 --
 -- SYNTHETIC DATA ONLY. This repo is public and the stall-watcher is private:
--- programs are `alpha`/`beta`, text is invented, ids are ses_fixture_*.
+-- programs are `alpha`/`beta`, text is invented, ids are goose:*, gse_*, ses_*.
 
 local N = 0
 local function check(cond, msg) N = N + 1; assert(cond, msg) end
@@ -19,19 +19,19 @@ end
 
 local doc = read_fixture()
 
--- CLI rows, in oc-session-list order. ses_fixture_arch (archived) and
+-- CLI rows, in oc-session-list order. gse_fixture_arch (archived) and
 -- ses_fixture_gone (deleted) are ABSENT, exactly as the CLI drops them.
--- ses_fixture_a2 is automated (lgtm origin): it must still appear.
+-- goose:20990101_a2 is automated (lgtm origin): it must still appear.
 local CLI_ROWS = {
-  { id = "ses_fixture_t1", title = "Tagged one", directory = "/fixture/alpha/t1", effective_state = "idle", lastActivity = 1000, dir_missing = false, automated = false },
-  { id = "ses_fixture_a2", title = "A2 from CLI", directory = "/fixture/alpha/two", effective_state = "working", lastActivity = 2000, dir_missing = false, automated = true, anchor_msg_id = "msg_fixture1" },
-  { id = "ses_fixture_a1", title = "A1 from CLI", directory = "/fixture/alpha/one", effective_state = "blocked", lastActivity = 3000, dir_missing = true, automated = false },
-  { id = "ses_fixture_b1", title = "B1 from CLI", directory = "/fixture/beta/one", effective_state = "idle", lastActivity = 4000, dir_missing = false, automated = false },
-  { id = "ses_fixture_t2", title = "Tagged two", directory = "/fixture/alpha/t2", effective_state = "idle", lastActivity = 5000, dir_missing = false, automated = false },
+  { id = "goose:20990101_t1", title = "Tagged one", directory = "/fixture/alpha/t1", effective_state = "idle", lastActivity = 1000, dir_missing = false, automated = false },
+  { id = "goose:20990101_a2", pigeon_session_id = "gse_fixture_a2", title = "A2 from CLI", directory = "/fixture/alpha/two", effective_state = "working", lastActivity = 2000, dir_missing = false, automated = true, anchor_msg_id = "msg_fixture1" },
+  { id = "goose:20990101_a1", pigeon_session_id = "gse_fixture_a1", title = "A1 from CLI", directory = "/fixture/alpha/one", effective_state = "blocked", lastActivity = 3000, dir_missing = true, automated = false },
+  { id = "goose:20990101_b1", pigeon_session_id = "gse_fixture_b1", title = "B1 from CLI", directory = "/fixture/beta/one", effective_state = "idle", lastActivity = 4000, dir_missing = false, automated = false },
+  { id = "goose:20990101_t2", title = "Tagged two", directory = "/fixture/alpha/t2", effective_state = "idle", lastActivity = 5000, dir_missing = false, automated = false },
 }
 local TAGGED = {
-  alpha = { "ses_fixture_t1", "ses_fixture_a1", "ses_fixture_t2" },
-  beta = { "ses_fixture_b1" },
+  alpha = { "goose:20990101_t1", "goose:20990101_a1", "goose:20990101_t2" },
+  beta = { "goose:20990101_b1" },
 }
 
 local function ids(rows)
@@ -93,7 +93,7 @@ do
   check(model.iso_ms("2026-01-01T00:00:00trailing") == nil, "trailing garbage -> nil")
 end
 
--- 4. PROGRAM ROWS keep source order and carry counts.
+-- 4. PROGRAM ROWS keep source order and carry counts and needs_you_fps.
 local prows = model.program_rows(doc)
 do
   check(#prows == 2, "two programs")
@@ -109,6 +109,28 @@ do
   check(#model.program_rows(nil) == 0, "nil doc -> zero rows")
   local odd = model.program_rows({ programs = { { tag = "alpha" } } })
   check(#odd == 1 and odd[1].counts.total == 0 and #odd[1].items == 0, "missing items tolerated")
+
+  -- needs_you_fps parsed on prows
+  check(type(prows[1].needs_you_fps) == "table" and prows[1].needs_you_fps[1] == "fp-alpha-decision",
+    "alpha carries needs_you_fps")
+  check(type(prows[2].needs_you_fps) == "table" and prows[2].needs_you_fps[1] == "fp-beta-stalled",
+    "beta carries needs_you_fps")
+
+  -- needs_you_fps normalization in program_rows
+  local ny_test = model.program_rows({ programs = {
+    { tag = "p1", needs_you_fps = { "fp1" } },
+    { tag = "p2", needs_you_fps = {} },
+    { tag = "p3", needs_you_fps = vim.NIL },
+    { tag = "p4" },
+    { tag = "p5", needs_you_fps = "not a table" },
+    { tag = "p6", needs_you_fps = { key = "not a list" } },
+  } })
+  check(type(ny_test[1].needs_you_fps) == "table" and #ny_test[1].needs_you_fps == 1, "p1 needs_you_fps list preserved")
+  check(type(ny_test[2].needs_you_fps) == "table" and #ny_test[2].needs_you_fps == 0, "p2 empty needs_you_fps preserved as {}")
+  check(ny_test[3].needs_you_fps == nil, "p3 vim.NIL needs_you_fps -> nil")
+  check(ny_test[4].needs_you_fps == nil, "p4 absent needs_you_fps -> nil")
+  check(ny_test[5].needs_you_fps == nil, "p5 string needs_you_fps -> nil")
+  check(ny_test[6].needs_you_fps == nil, "p6 dict needs_you_fps -> nil")
 
   -- Non-boolean armed/enabled normalized to nil.
   local bool_test = model.program_rows({ programs = {
@@ -153,74 +175,119 @@ do
   check(wake_test[4].wake_pending == false, "non-boolean wake_pending -> false")
 end
 
--- 5. FLAGGED ROWS: item-driven, deduped, most urgent badge, left-join.
+-- 5. FLAGGED / NEEDS_YOU ROWS: item-driven, deduped, most urgent badge, left-join, demotion partition.
 local by_id = model.index_rows(CLI_ROWS)
 local flagged = model.flagged_rows(prows[1], by_id)
 do
-  check(ids(flagged) == "ses_fixture_a1,ses_fixture_a2,ses_fixture_arch,ses_fixture_gone",
-    "flagged order = first appearance in contract-ordered items, got " .. ids(flagged))
-  local a1 = flagged[1]
-  check(a1.badge_kind == "decision", "a1 named by decision+blocker -> decision badge")
-  check(#a1.items == 2, "a1 carries both items")
+  check(model.flagged_rows == model.needs_you_rows, "flagged_rows is alias of needs_you_rows")
+  -- In alpha, needs_you_fps is ["fp-alpha-decision"].
+  -- fp-alpha-decision names gse_fixture_a1 (dir_missing=true -> demoted) and gse_fixture_a2 (dir_missing=false -> pinned).
+  -- Pinned a2 sorts first; demoted a1 is partitioned to the end.
+  check(ids(flagged) == "goose:20990101_a2,goose:20990101_a1",
+    "flagged order: pinned a2, then demoted a1 (dir_missing=true), got " .. ids(flagged))
+  local a2 = flagged[1]
+  check(a2.badge_kind == "decision", "a2 carries decision badge")
+  check(#a2.items == 1, "a2 carries only the needs_you item")
+  check(a2.joined == true and a2.title == "A2 from CLI", "a2 joined: CLI title wins")
+  check(a2.effective_state == "working", "a2 joined: CLI state")
+  check(a2.dir_missing == false, "a2 joined: dir_missing false")
+  check(a2.automated == true, "automated (lgtm) session still appears in flagged view")
+  check(a2.anchor_msg_id == "msg_fixture1", "joined row keeps every CLI field (anchor for the jump)")
+
+  local a1 = flagged[2]
+  check(a1.badge_kind == "decision", "a1 carries decision badge")
+  check(#a1.items == 2 and a1.items[1].fingerprint == "fp-alpha-decision" and a1.items[2].fingerprint == "fp-alpha-blocker",
+    "a1 carries needs_you item first plus additional open items naming it for preview, got " .. #a1.items)
   check(a1.joined == true and a1.title == "A1 from CLI", "a1 joined: CLI title wins")
   check(a1.effective_state == "blocked", "a1 joined: CLI state")
   check(a1.dir_missing == true, "a1 joined: CLI dir_missing wins over directory_exists")
-  local a2 = flagged[2]
-  check(a2.automated == true, "automated (lgtm) session still appears in flagged view")
-  check(a2.anchor_msg_id == "msg_fixture1", "joined row keeps every CLI field (anchor for the jump)")
-  local arch = flagged[3]
+
+  -- Passive items (fp-alpha-follow, fp-alpha-info) not in needs_you_fps produce no rows in flagged
+  for _, r in ipairs(flagged) do
+    check(r.id ~= "gse_fixture_arch", "archived follow_up not in needs_you_rows")
+    check(r.id ~= "ses_fixture_gone", "deleted info item not in needs_you_rows")
+  end
+
+  -- Unjoined sessions in needs_you_items still render from item data alone
+  local unjoined_prow = {
+    needs_you_fps = { "fp-unjoined" },
+    items = {
+      {
+        fingerprint = "fp-unjoined",
+        kind = "follow_up",
+        sessions = {
+          { id = "gse_fixture_arch", title = "Fixture archived", directory = "/fixture/alpha/arch", directory_exists = true },
+          { id = "ses_fixture_gone", title = "", directory = "/fixture/alpha/gone", directory_exists = false },
+        },
+      },
+    },
+  }
+  local unjoined_rows = model.needs_you_rows(unjoined_prow, by_id)
+  check(ids(unjoined_rows) == "gse_fixture_arch,ses_fixture_gone", "unjoined: healthy pinned arch, then demoted gone")
+  local arch = unjoined_rows[1]
   check(arch.joined == false, "archived (CLI-dropped) session still rendered from item data")
   check(arch.title == "Fixture archived", "unjoined: item title")
   check(arch.dir_missing == false, "unjoined: directory_exists=true -> not missing")
-  local gone = flagged[4]
+  local gone = unjoined_rows[2]
   check(gone.title == "ses_fixture_gone", "unjoined + empty item title -> id")
   check(gone.dir_missing == true, "unjoined: directory_exists=false -> dir_missing")
   check(gone.effective_state == nil and gone.lastActivity == nil, "unjoined: no state/age invented")
+
   check(CLI_ROWS[3].items == nil and CLI_ROWS[3].badge_kind == nil, "join copies; CLI rows not mutated")
 
   -- Badge precedence regardless of item order.
-  local rev = model.flagged_rows({ items = {
-    { kind = "info", sessions = { { id = "ses_fixture_x" } } },
-    { kind = "error", sessions = { { id = "ses_fixture_x" } } },
-    { kind = "stalled", sessions = { { id = "ses_fixture_x" } } },
-  } }, {})
+  local rev = model.flagged_rows({
+    needs_you_fps = { "fp-i", "fp-e", "fp-s" },
+    items = {
+      { fingerprint = "fp-i", kind = "info", sessions = { { id = "goose:fixture_x" } } },
+      { fingerprint = "fp-e", kind = "error", sessions = { { id = "goose:fixture_x" } } },
+      { fingerprint = "fp-s", kind = "stalled", sessions = { { id = "goose:fixture_x" } } },
+    },
+  }, {})
   check(#rev == 1 and rev[1].badge_kind == "error", "error beats stalled beats info")
 
   -- A session tagged to ANOTHER program still appears if this program's item names it.
   local beta_flagged = model.flagged_rows(prows[2], by_id)
-  check(ids(beta_flagged) == "ses_fixture_b1,ses_fixture_a2", "beta flags a2 (tagged alpha)")
+  check(ids(beta_flagged) == "goose:20990101_b1,goose:20990101_a2", "beta flags b1 then a2 (tagged alpha)")
   check(#model.flagged_rows(prows[2], nil) == 2, "no CLI rows at all -> flagged view still built")
 
   -- Missing optional fields tolerated.
-  local sparse = model.flagged_rows({ items = { { sessions = { { id = "ses_fixture_s" }, {}, { id = "" } } } } }, {})
-  check(#sparse == 1 and sparse[1].title == "ses_fixture_s", "missing kind/title/directory tolerated; empty ids skipped")
+  local sparse = model.flagged_rows({
+    needs_you_fps = { "fp-s" },
+    items = { { fingerprint = "fp-s", sessions = { { id = "goose:s" }, {}, { id = "" } } } },
+  }, {})
+  check(#sparse == 1 and sparse[1].title == "goose:s", "missing kind/title/directory tolerated; empty ids skipped")
   check(sparse[1].dir_missing == false, "missing directory_exists is not treated as gone")
 
   -- Defensively tolerate vim.NIL and non-table values in flagged_rows.
-  local fl = model.flagged_rows({ items = {
-    vim.NIL,
-    "string",
-    { kind = vim.NIL, sessions = {
+  local fl = model.flagged_rows({
+    needs_you_fps = { "fp-nil" },
+    items = {
       vim.NIL,
-      "str",
-      { id = "ses_nil", directory = vim.NIL, title = vim.NIL },
-    } },
-  } }, { ses_nil = "not_a_table", other = vim.NIL })
+      "string",
+      { fingerprint = "fp-nil", kind = vim.NIL, sessions = {
+        vim.NIL,
+        "str",
+        { id = "goose:nil", directory = vim.NIL, title = vim.NIL },
+      } },
+    },
+  }, { ["goose:nil"] = "not_a_table", other = vim.NIL })
   check(#fl == 1, "flagged_rows skips non-tables")
-  check(fl[1].id == "ses_nil", "id preserved")
+  check(fl[1].id == "goose:nil", "id preserved")
   check(fl[1].directory == nil, "directory normalized to nil when vim.NIL")
   check(fl[1].badge_kind == nil, "badge_kind normalized to nil when vim.NIL")
   check(fl[1].joined == false, "invalid cli entry treated as unjoined")
-  check(fl[1].title == "ses_nil", "title falls back to id")
+  check(fl[1].title == "goose:nil", "title falls back to id")
 end
 
 -- 6. ALL VIEW: stable partition of the CLI result.
 do
   local all = model.all_rows(flagged, CLI_ROWS, TAGGED.alpha)
-  check(ids(all) == "ses_fixture_a2,ses_fixture_a1,ses_fixture_arch,ses_fixture_gone,ses_fixture_t1,ses_fixture_t2",
-    "flagged (CLI order, then unjoined) | rest (CLI order), got " .. ids(all))
-  check(all[5].badge_kind == nil and #all[5].items == 0, "unflagged rows carry no badge")
-  check(all[1] == flagged[2], "flagged rows are the same objects in both views")
+  check(ids(all) == "goose:20990101_a2,goose:20990101_t1,goose:20990101_t2,goose:20990101_a1",
+    "pinned flagged (CLI order) | rest (CLI order) | demoted flagged, got " .. ids(all))
+  check(all[2].badge_kind == nil and #all[2].items == 0, "unflagged rows carry no badge")
+  check(all[3].badge_kind == nil and #all[3].items == 0, "unflagged rows carry no badge")
+  check(all[1] == flagged[1], "flagged rows are the same objects in both views")
   local none = model.all_rows(flagged, {}, TAGGED.alpha)
   check(ids(none) == ids(flagged), "CLI failed -> all view degrades to the flagged rows")
 
@@ -237,7 +304,7 @@ end
 do
   local u = model.union_ids(doc, TAGGED)
   check(table.concat(u, ",") ==
-    "goose:20990101_1,ses_fixture_a1,ses_fixture_a2,ses_fixture_arch,ses_fixture_gone,ses_fixture_b1,ses_fixture_t1,ses_fixture_t2",
+    "goose:20990101_1,gse_fixture_a1,gse_fixture_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,goose:20990101_t1,goose:20990101_a1,goose:20990101_t2,goose:20990101_b1",
     "union: item ids then tagged ids, deduped, got " .. table.concat(u, ","))
   check(#model.union_ids(doc, nil) == 6, "no tagged map -> item ids only")
 end
@@ -245,39 +312,40 @@ end
 -- 8. SUBAGENT CHILD -> ROOT mapping via matched_ids.
 do
   local cli_root = {
-    id = "ses_root_1",
+    id = "goose:root_1",
     title = "Root Session",
     directory = "/proj/root",
     effective_state = "working",
-    matched_ids = { "ses_child_1", "ses_child_2" },
+    matched_ids = { "gse_child_1", "gse_child_2" },
   }
   local idx = model.index_rows({ cli_root })
-  check(idx["ses_child_1"] == cli_root, "child_1 maps to root row")
-  check(idx["ses_child_2"] == cli_root, "child_2 maps to root row")
-  check(idx["ses_root_1"] == cli_root, "fallback: root id maps to root row")
+  check(idx["gse_child_1"] == cli_root, "child_1 maps to root row")
+  check(idx["gse_child_2"] == cli_root, "child_2 maps to root row")
+  check(idx["goose:root_1"] == cli_root, "fallback: root id maps to root row")
 
   -- Fallback when matched_ids is missing or empty
-  local cli_plain = { id = "ses_plain_root", title = "Plain" }
-  local idx_plain = model.index_rows({ cli_plain, { id = "ses_empty_matched", matched_ids = {} } })
-  check(idx_plain["ses_plain_root"] == cli_plain, "missing matched_ids falls back to id")
-  check(idx_plain["ses_empty_matched"].id == "ses_empty_matched", "empty matched_ids falls back to id")
+  local cli_plain = { id = "goose:plain_root", title = "Plain" }
+  local idx_plain = model.index_rows({ cli_plain, { id = "goose:empty_matched", matched_ids = {} } })
+  check(idx_plain["goose:plain_root"] == cli_plain, "missing matched_ids falls back to id")
+  check(idx_plain["goose:empty_matched"].id == "goose:empty_matched", "empty matched_ids falls back to id")
 
   -- Flagged rows: items naming child sessions and/or root session map to root row,
   -- deduped to the single root row, id = root id, title/dir/state from CLI root row,
   -- badge = most urgent, items attached = union.
-  local item_info = { kind = "info", text = "Info for child 1", sessions = { { id = "ses_child_1", title = "Child 1 Title" } } }
-  local item_blocker = { kind = "blocker", text = "Blocker for child 2", sessions = { { id = "ses_child_2", title = "Child 2 Title" } } }
-  local item_multi = { kind = "decision", text = "Decision naming both", sessions = { { id = "ses_child_1" }, { id = "ses_root_1" } } }
-  local item_unjoined = { kind = "error", text = "Error for unjoined", sessions = { { id = "ses_unjoined_child", title = "Unjoined Child", directory_exists = false } } }
+  local item_info = { fingerprint = "fp_info", kind = "info", text = "Info for child 1", sessions = { { id = "gse_child_1", title = "Child 1 Title" } } }
+  local item_blocker = { fingerprint = "fp_blocker", kind = "blocker", text = "Blocker for child 2", sessions = { { id = "gse_child_2", title = "Child 2 Title" } } }
+  local item_multi = { fingerprint = "fp_multi", kind = "decision", text = "Decision naming both", sessions = { { id = "gse_child_1" }, { id = "goose:root_1" } } }
+  local item_unjoined = { fingerprint = "fp_unjoined", kind = "error", text = "Error for unjoined", sessions = { { id = "gse_unjoined_child", title = "Unjoined Child", directory_exists = false } } }
 
   local prog = {
+    needs_you_fps = { "fp_info", "fp_blocker", "fp_multi", "fp_unjoined" },
     items = { item_info, item_blocker, item_multi, item_unjoined },
   }
   local fl_sub = model.flagged_rows(prog, idx)
   check(#fl_sub == 2, "2 rows: 1 deduped joined root + 1 unjoined, got " .. #fl_sub)
 
   local root_row = fl_sub[1]
-  check(root_row.id == "ses_root_1", "row id is root id, got " .. tostring(root_row.id))
+  check(root_row.id == "goose:root_1", "row id is root id, got " .. tostring(root_row.id))
   check(root_row.title == "Root Session", "title comes from CLI root row")
   check(root_row.directory == "/proj/root", "directory comes from CLI root row")
   check(root_row.effective_state == "working", "state comes from CLI root row")
@@ -287,7 +355,7 @@ do
   check(root_row.items[1] == item_info and root_row.items[2] == item_blocker and root_row.items[3] == item_multi, "items in appearance order")
 
   local unjoined_row = fl_sub[2]
-  check(unjoined_row.id == "ses_unjoined_child", "unjoined row id preserved")
+  check(unjoined_row.id == "gse_unjoined_child", "unjoined row id preserved")
   check(unjoined_row.joined == false, "unjoined row joined is false")
   check(unjoined_row.title == "Unjoined Child", "unjoined row title from item")
   check(unjoined_row.dir_missing == true, "unjoined dir_missing preserved")
@@ -295,7 +363,7 @@ do
 
   -- All view partition and dedupe must use root ids:
   -- root_row is already in fl_sub, so cli_root in cli_rows must be deduped (placed in head, not duplicated in tail).
-  local all_sub = model.all_rows(fl_sub, { cli_root }, { "ses_root_1" })
+  local all_sub = model.all_rows(fl_sub, { cli_root }, { "goose:root_1" })
   check(#all_sub == 2, "all view has exactly 2 rows (flagged root + unjoined), got " .. #all_sub)
   check(all_sub[1] == root_row, "flagged root placed first")
   check(all_sub[2] == unjoined_row, "unjoined placed after")
@@ -303,9 +371,9 @@ end
 
 -- TOP ITEM: stall-watch's pick, with fallbacks for older snapshots.
 do
-  local i1 = { fingerprint = "fp-t1", kind = "decision", sessions = { { id = "ses_fixture_t_a" } } }
-  local i2 = { fingerprint = "fp-t2", kind = "info", top = true, sessions = { { id = "ses_fixture_t_b" } } }
-  local i3 = { fingerprint = "fp-t3", kind = "info", sessions = { { id = "ses_fixture_t_c" } } }
+  local i1 = { fingerprint = "fp-t1", kind = "decision", sessions = { { id = "goose:t_a" } } }
+  local i2 = { fingerprint = "fp-t2", kind = "info", top = true, sessions = { { id = "goose:t_b" } } }
+  local i3 = { fingerprint = "fp-t3", kind = "info", sessions = { { id = "goose:t_c" } } }
   check(model.top_item({ i1, i2, i3 }, "fp-t3") == i3, "top_fingerprint wins")
   check(model.top_item({ i1, i2, i3 }, nil) == i2, "no fingerprint -> item.top")
   check(model.top_item({ i1, i2, i3 }, "fp-missing") == i2, "unmatched fingerprint -> item.top")
@@ -314,23 +382,23 @@ do
   check(model.top_item({}, "fp-t1") == nil and model.top_item(vim.NIL) == nil, "no items -> nil")
 
   local prow = model.program_rows({ programs = { {
-    tag = "gamma", top_fingerprint = "fp-t3", top_reason = "because", items = { i1, i2, i3 } } } })[1]
+    tag = "gamma", top_fingerprint = "fp-t3", top_reason = "because", needs_you_fps = { "fp-t1", "fp-t3", "fp-t2" }, items = { i1, i2, i3 } } } })[1]
   check(prow.top == i3 and prow.top_reason == "because", "program row carries top + reason")
   check(model.program_rows({ programs = { { tag = "g", top_reason = vim.NIL, items = { i1 } } } })[1].top_reason == nil,
     "null top_reason -> nil")
 
   local fl = model.flagged_rows(prow, {})
-  check(ids(fl) == "ses_fixture_t_c,ses_fixture_t_a,ses_fixture_t_b", "top session sorted first, rest in item order, got " .. ids(fl))
+  check(ids(fl) == "goose:t_c,goose:t_a,goose:t_b", "top session sorted first, rest in item order, got " .. ids(fl))
   check(fl[1].has_top == true and fl[2].has_top == nil, "only the top row is marked")
   local cli = {
-    { id = "ses_fixture_t_a" }, { id = "ses_fixture_t_x" }, { id = "ses_fixture_t_b" }, { id = "ses_fixture_t_c" },
+    { id = "goose:t_a" }, { id = "goose:t_x" }, { id = "goose:t_b" }, { id = "goose:t_c" },
   }
   local fl2 = model.flagged_rows(prow, model.index_rows(cli))
-  local all = model.all_rows(fl2, cli, { "ses_fixture_t_x" })
-  check(ids(all) == "ses_fixture_t_c,ses_fixture_t_a,ses_fixture_t_b,ses_fixture_t_x",
+  local all = model.all_rows(fl2, cli, { "goose:t_x" })
+  check(ids(all) == "goose:t_c,goose:t_a,goose:t_b,goose:t_x",
     "all view: top first, flagged in CLI order, then tagged, got " .. ids(all))
-  local noprow = model.flagged_rows({ items = { i1, i3 } }, {})
-  check(ids(noprow) == "ses_fixture_t_a,ses_fixture_t_c", "no top on the row -> order untouched")
+  local noprow = model.flagged_rows({ needs_you_fps = { "fp-t1", "fp-t3" }, items = { i1, i3 } }, {})
+  check(ids(noprow) == "goose:t_a,goose:t_c", "no top on the row -> order untouched")
 end
 
 -- coord state: decided by what <C-o> will do (design §2).
@@ -381,9 +449,9 @@ do
 
   -- needs_you_items: urgent top with no top_reason -> top + non-stale unanswered urgent items (stale blocker excluded)
   local ny1 = model.needs_you_items(prows[1])
-  check(#ny1 == 1 and ny1[1].kind == "decision", "stale blocker not added as extra under urgent top")
+  check(#ny1 == 1 and ny1[1].kind == "decision", "alpha needs_you_items reads needs_you_fps [fp-alpha-decision]")
 
-  -- needs_you_items: non-stale unanswered urgent item IS added when no top_reason
+  -- needs_you_items: non-stale unanswered urgent item IS added when no top_reason (fallback path)
   local two_urgent = {
     items = {
       { fingerprint = "d1", kind = "decision", text = "Q1", stale = false },
@@ -455,6 +523,232 @@ do
     "working worker sorts first with nil end_kind")
   check(lw[2].row.id == "goose:w_stuck" and lw[2].active == false and lw[2].end_kind == "tool_only",
     "idle unfinished abnormal worker included with end_kind")
+end
+
+-- 13. NEEDS_YOU_ITEMS: reads prow.needs_you_fps when present.
+do
+  local it1 = { fingerprint = "fp1", kind = "decision", text = "Decision 1" }
+  local it2 = { fingerprint = "fp2", kind = "blocker", text = "Blocker 2" }
+  local it3 = { fingerprint = "fp3", kind = "error", text = "Error 3" }
+  local it2_dup = { fingerprint = "fp2", kind = "blocker", text = "Duplicate fp2" }
+
+  -- Preserves server order
+  local pr = {
+    needs_you_fps = { "fp3", "fp1" },
+    items = { it1, it2, it3 },
+  }
+  local ny = model.needs_you_items(pr)
+  check(#ny == 2 and ny[1] == it3 and ny[2] == it1, "needs_you_items preserves server order [fp3, fp1]")
+
+  -- Explicit empty {} returns {} even when urgent items exist
+  local pr_empty = {
+    needs_you_fps = {},
+    items = { it1, it2 },
+    top = it1,
+  }
+  local ny_empty = model.needs_you_items(pr_empty)
+  check(#ny_empty == 0, "explicit empty needs_you_fps returns {} even when urgent items exist")
+
+  -- Ignores unknown, duplicate, and empty fingerprints
+  local pr_dups = {
+    needs_you_fps = { "fp2", "unknown_fp", "fp2", "", "fp3", vim.NIL },
+    items = { it1, it2, it3 },
+  }
+  local ny_dups = model.needs_you_items(pr_dups)
+  check(#ny_dups == 2 and ny_dups[1] == it2 and ny_dups[2] == it3, "ignores unknown and duplicate fps")
+
+  -- Duplicate item fingerprints in items: first occurrence wins
+  local pr_fw = {
+    needs_you_fps = { "fp2" },
+    items = { it2, it2_dup },
+  }
+  local ny_fw = model.needs_you_items(pr_fw)
+  check(#ny_fw == 1 and ny_fw[1] == it2 and ny_fw[1].text == "Blocker 2", "first occurrence wins on duplicate item fingerprints")
+end
+
+-- 14. NEEDS_YOU_ITEMS: falls back to Lua logic when needs_you_fps is absent or vim.NIL.
+do
+  local d1 = { fingerprint = "d1", kind = "decision", text = "Q1", stale = false }
+  local d2 = { fingerprint = "d2", kind = "blocker", text = "Q2", stale = false }
+  local d3_stale = { fingerprint = "d3", kind = "blocker", text = "Q3", stale = true }
+  local w1 = { fingerprint = "w1", kind = "declared_wait", text = "Waiting", stale = false }
+
+  -- Absent (nil): urgent top -> top + non-stale urgent
+  local pr_absent = { items = { d1, d2, d3_stale } }
+  pr_absent.top = d1
+  local ny_absent = model.needs_you_items(pr_absent)
+  check(#ny_absent == 2 and ny_absent[1] == d1 and ny_absent[2] == d2, "absent needs_you_fps falls back to Lua logic")
+
+  -- vim.NIL: falls back to Lua logic
+  local pr_vim_nil = { needs_you_fps = vim.NIL, items = { d1, d2, d3_stale } }
+  pr_vim_nil.top = d1
+  local ny_vim_nil = model.needs_you_items(pr_vim_nil)
+  check(#ny_vim_nil == 2 and ny_vim_nil[1] == d1 and ny_vim_nil[2] == d2, "vim.NIL needs_you_fps falls back to Lua logic")
+
+  -- Non-list: falls back to Lua logic
+  local pr_str = { needs_you_fps = "not_a_list", items = { d1, d2 } }
+  pr_str.top = d1
+  local ny_str = model.needs_you_items(pr_str)
+  check(#ny_str == 2, "string needs_you_fps falls back to Lua logic")
+
+  -- Passive top with no top_reason returns {}
+  local pr_passive = { items = { w1 } }
+  pr_passive.top = w1
+  check(#model.needs_you_items(pr_passive) == 0, "passive top without top_reason falls back to empty {}")
+end
+
+-- 15. INDEX_ROWS: joins pigeon_session_id (gse_...) to goose:... CLI root row, deduplicating in all_rows.
+do
+  local cli_pigeon = {
+    id = "goose:20990101_p1",
+    pigeon_session_id = "gse_fixture_p1",
+    title = "Pigeon Worker",
+    directory = "/fixture/pigeon",
+    effective_state = "working",
+    dir_missing = false,
+  }
+  local by_id = model.index_rows({ cli_pigeon })
+  check(by_id["goose:20990101_p1"] == cli_pigeon, "index_rows indexes row.id")
+  check(by_id["gse_fixture_p1"] == cli_pigeon, "index_rows indexes row.pigeon_session_id")
+
+  local prog = {
+    needs_you_fps = { "fp_p1" },
+    items = {
+      { fingerprint = "fp_p1", kind = "decision", sessions = { { id = "gse_fixture_p1", title = "Item title" } } },
+    },
+  }
+  local ny_rows = model.needs_you_rows(prog, by_id)
+  check(#ny_rows == 1, "needs_you_rows resolves session via pigeon_session_id")
+  check(ny_rows[1].id == "goose:20990101_p1", "row id matches CLI root row id")
+  check(ny_rows[1].joined == true, "joined flag is true")
+  check(ny_rows[1].title == "Pigeon Worker", "title comes from CLI row")
+
+  -- Deduplicating in all_rows
+  local all = model.all_rows(ny_rows, { cli_pigeon }, { "goose:20990101_p1" })
+  check(#all == 1, "all_rows deduplicates joined pigeon session, got " .. #all)
+  check(all[1].id == "goose:20990101_p1", "deduplicated row is the pinned row")
+  check(all[1].badge_kind == "decision", "row retains its badge")
+end
+
+-- 16. NEEDS_YOU_ROWS: includes ONLY sessions from needs_you_items (no ghost unjoined rows from passive/stale items).
+do
+  local it_act = { fingerprint = "fp_act", kind = "decision", sessions = { { id = "goose:s_act", title = "Actionable" } } }
+  local it_info = { fingerprint = "fp_info", kind = "info", sessions = { { id = "goose:ghost_info", title = "Ghost Info", directory_exists = false } } }
+  local it_wait = { fingerprint = "fp_wait", kind = "declared_wait", sessions = { { id = "goose:ghost_wait", title = "Ghost Wait", directory_exists = true } } }
+  local it_stale = { fingerprint = "fp_stale", kind = "blocker", stale = true, sessions = { { id = "goose:ghost_stale", title = "Ghost Stale", directory_exists = false } } }
+
+  local prog = {
+    needs_you_fps = { "fp_act" },
+    items = { it_act, it_info, it_wait, it_stale },
+  }
+  local by_id = model.index_rows({
+    { id = "goose:s_act", title = "Actionable CLI", dir_missing = false },
+  })
+  local ny_rows = model.needs_you_rows(prog, by_id)
+  check(#ny_rows == 1 and ny_rows[1].id == "goose:s_act", "needs_you_rows includes ONLY sessions from needs_you_items")
+
+  -- Passive and stale sessions never produce unjoined ghost rows
+  for _, r in ipairs(ny_rows) do
+    check(r.id ~= "goose:ghost_info", "ghost info not in needs_you_rows")
+    check(r.id ~= "goose:ghost_wait", "ghost wait not in needs_you_rows")
+    check(r.id ~= "goose:ghost_stale", "ghost stale not in needs_you_rows")
+  end
+
+  local all = model.all_rows(ny_rows, { { id = "goose:s_act" } }, { "goose:s_act" })
+  check(#all == 1 and all[1].id == "goose:s_act", "all_rows carries no ghost rows")
+end
+
+-- 17. DEMOTION: dir_missing = true and legacy ses_ IDs are demoted after healthy pinned rows and tagged rows.
+do
+  -- is_demoted_session tests
+  check(model.is_demoted_session({ dir_missing = true }) == true, "dir_missing true -> demoted")
+  check(model.is_demoted_session({ id = "ses_legacy_1", dir_missing = false }) == true, "ses_ id -> demoted even with dir_missing false")
+  check(model.is_demoted_session({ id = "ses_legacy_2", dir_missing = true }) == true, "ses_ id + dir_missing true -> demoted")
+  check(model.is_demoted_session({ id = "goose:healthy", dir_missing = false }) == false, "goose: id + dir_missing false -> not demoted")
+  check(model.is_demoted_session({ id = "goose:missing", dir_missing = true }) == true, "goose: id + dir_missing true -> demoted")
+  check(model.is_demoted_session(nil) == false, "nil row -> false")
+  check(model.is_demoted_session("string") == false, "string row -> false")
+  check(model.is_demoted_session({}) == false, "empty table without dir_missing/ses_ -> false")
+
+  -- Demoted rows in needs_you_rows:
+  -- Item 1: goose:healthy_1 (pinned)
+  -- Item 2: goose:joined_gone (joined, dir_missing = true, TOP ITEM!)
+  -- Item 3: ses_legacy_alive (joined, dir_missing = false, ses_ prefix)
+  -- Item 4: goose:unjoined_gone (unjoined, directory_exists = false)
+  -- Item 5: goose:healthy_2 (pinned)
+  local i_h1 = { fingerprint = "fp_h1", kind = "decision", sessions = { { id = "goose:healthy_1" } } }
+  local i_jg = { fingerprint = "fp_jg", kind = "decision", top = true, sessions = { { id = "goose:joined_gone" } } }
+  local i_leg = { fingerprint = "fp_leg", kind = "blocker", sessions = { { id = "ses_legacy_alive" } } }
+  local i_ug = { fingerprint = "fp_ug", kind = "error", sessions = { { id = "goose:unjoined_gone", directory_exists = false } } }
+  local i_h2 = { fingerprint = "fp_h2", kind = "stalled", sessions = { { id = "goose:healthy_2" } } }
+
+  local prog = {
+    top = i_jg, -- top item is the demoted row!
+    needs_you_fps = { "fp_h1", "fp_jg", "fp_leg", "fp_ug", "fp_h2" },
+    items = { i_h1, i_jg, i_leg, i_ug, i_h2 },
+  }
+  local cli_rows = {
+    { id = "goose:healthy_1", dir_missing = false },
+    { id = "goose:tagged_cli_1", dir_missing = false },
+    { id = "goose:joined_gone", dir_missing = true },
+    { id = "ses_legacy_alive", dir_missing = false },
+    { id = "goose:tagged_cli_2", dir_missing = false },
+    { id = "goose:healthy_2", dir_missing = false },
+  }
+  local by_id = model.index_rows(cli_rows)
+  local ny_rows = model.needs_you_rows(prog, by_id)
+
+  -- In needs_you_rows:
+  -- pinned: goose:healthy_1, goose:healthy_2
+  -- demoted: goose:joined_gone, ses_legacy_alive, goose:unjoined_gone
+  -- top_first ran ONLY on pinned, so goose:joined_gone is NEVER hoisted to row 1!
+  check(ids(ny_rows) == "goose:healthy_1,goose:healthy_2,goose:joined_gone,ses_legacy_alive,goose:unjoined_gone",
+    "needs_you_rows: pinned first, demoted after; demoted top NEVER hoisted to row 1, got " .. ids(ny_rows))
+  check(ny_rows[3].has_top == true, "demoted row retains has_top flag")
+  check(ny_rows[1].has_top == nil and ny_rows[2].has_top == nil, "pinned rows do not have has_top")
+
+  -- In all_rows:
+  -- head (pinned): goose:healthy_1, goose:healthy_2 (in CLI recency order)
+  -- tail (tagged CLI): goose:tagged_cli_1, goose:tagged_cli_2
+  -- demoted_tail: goose:joined_gone, ses_legacy_alive (CLI order), goose:unjoined_gone (unjoined)
+  local tagged = { "goose:healthy_1", "goose:tagged_cli_1", "goose:joined_gone", "ses_legacy_alive", "goose:tagged_cli_2", "goose:healthy_2" }
+  local all = model.all_rows(ny_rows, cli_rows, tagged)
+  check(ids(all) == "goose:healthy_1,goose:healthy_2,goose:tagged_cli_1,goose:tagged_cli_2,goose:joined_gone,ses_legacy_alive,goose:unjoined_gone",
+    "all_rows: healthy pinned -> healthy tagged CLI -> demoted rows, got " .. ids(all))
+end
+
+-- 18. PASSIVE ITEMS TAGGED IN CLI_ROWS: appear in all_rows tail with no [kind] badge.
+do
+  local it_passive = {
+    fingerprint = "fp_pass",
+    kind = "info",
+    text = "Just an info note",
+    sessions = { { id = "goose:passive_session", title = "Passive Worker", directory_exists = true } },
+  }
+  local prog = {
+    needs_you_fps = {}, -- empty needs_you_fps: passive item is not in needs_you
+    items = { it_passive },
+  }
+  local cli_rows = {
+    { id = "goose:passive_session", title = "Passive Worker CLI", directory = "/proj/pass", effective_state = "idle", dir_missing = false },
+  }
+  local by_id = model.index_rows(cli_rows)
+  local ny_rows = model.needs_you_rows(prog, by_id)
+  check(#ny_rows == 0, "passive item not in needs_you_fps yields 0 needs_you_rows")
+
+  local all = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" }, prog, by_id)
+  check(#all == 1, "tagged passive session appears in all_rows tail")
+  local r = all[1]
+  check(r.id == "goose:passive_session", "row id matches")
+  check(r.badge_kind == nil, "no badge_kind on unflagged row")
+  check(type(r.items) == "table" and #r.items == 1 and r.items[1] == it_passive,
+    "tail row carries non-needs_you items for preview while remaining unbadged/unpinned")
+  check(r.joined == true, "joined is true")
+  check(r.title == "Passive Worker CLI", "title from CLI")
+
+  -- 3-arg call without prow still returns empty items on tail rows (backwards compatible)
+  local all_no_prow = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" })
+  check(#all_no_prow == 1 and #all_no_prow[1].items == 0, "3-arg all_rows without prow keeps empty items")
 end
 
 print("LUA_TEST_OK " .. N)

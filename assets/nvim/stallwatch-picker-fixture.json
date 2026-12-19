@@ -9,6 +9,9 @@
       "armed": true,
       "enabled": true,
       "last_tick_activity": "2026-01-01T11:48:00.000000+00:00",
+      "needs_you_fps": [
+        "fp-alpha-decision"
+      ],
       "brief": {
         "last_update": {
           "text": "Synthetic coordinator update for alpha.",
@@ -55,8 +58,8 @@
           "shadow_last_sent": "2026-01-01T11:00:00.000000+00:00",
           "answered_at": null,
           "sessions": [
-            { "id": "ses_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true },
-            { "id": "ses_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true },
+            { "id": "gse_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
           ]
         },
         {
@@ -72,7 +75,7 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "ses_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true }
           ]
         },
         {
@@ -88,7 +91,7 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "ses_fixture_arch", "directory": "/fixture/alpha/arch", "title": "Fixture archived", "directory_exists": true }
+            { "id": "gse_fixture_arch", "directory": "/fixture/alpha/arch", "title": "Fixture archived", "directory_exists": true }
           ]
         },
         {
@@ -115,6 +118,9 @@
       "coordinator": { "goose_id": null },
       "top_fingerprint": "fp-beta-stalled",
       "top_reason": "Synthetic reason: oldest ask in the program.",
+      "needs_you_fps": [
+        "fp-beta-stalled"
+      ],
       "armed": false,
       "enabled": false,
       "last_tick_activity": null,
@@ -133,8 +139,8 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "ses_fixture_b1", "directory": "/fixture/beta/one", "title": "Fixture B1 (item title)", "directory_exists": true },
-            { "id": "ses_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_b1", "directory": "/fixture/beta/one", "title": "Fixture B1 (item title)", "directory_exists": true },
+            { "id": "gse_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
           ]
         }
       ]

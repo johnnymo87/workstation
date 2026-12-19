@@ -27,7 +27,7 @@ f:close()
 local ITEMS = "/fixture/bin/items.sh"
 local ENV = { [source and source.ENV or "STALLWATCH_ITEMS_CMD"] = ITEMS }
 local ROWS = vim.json.encode({
-  { id = "ses_fixture_a1", title = "A1", directory = "/fixture/alpha/one", effective_state = "idle", dir_missing = false },
+  { id = "gse_fixture_a1", title = "A1", directory = "/fixture/alpha/one", effective_state = "idle", dir_missing = false },
   { id = "ses_fixture_t1", title = "T1", directory = "/fixture/alpha/t1", effective_state = "idle", dir_missing = false },
 })
 
@@ -66,7 +66,7 @@ end
 
 local HAPPY = {
   [ITEMS] = { 0, FIXTURE },
-  ["oc-tags:alpha"] = { 0, "ses_fixture_t1\nses_fixture_a1\n" },
+  ["oc-tags:alpha"] = { 0, "ses_fixture_t1\ngse_fixture_a1\n" },
   ["oc-tags:beta"] = { 0, "" },
   ["oc-session-list"] = { 0, ROWS },
 }
@@ -84,7 +84,7 @@ do
   local snap, err, calls = collect(HAPPY)
   check(err == nil and snap ~= nil, "happy path -> snapshot")
   check(snap.doc.version == 1 and #snap.doc.programs == 2, "doc carried")
-  check(table.concat(snap.tagged.alpha, ",") == "ses_fixture_t1,ses_fixture_a1", "tagged ids per program")
+  check(table.concat(snap.tagged.alpha, ",") == "ses_fixture_t1,gse_fixture_a1", "tagged ids per program")
   check(#snap.tagged.beta == 0, "empty oc-tags output -> empty list")
   check(#snap.rows == 2, "CLI rows carried")
   check(#snap.warnings == 0, "no warnings")
@@ -99,7 +99,7 @@ do
   check(not vim.tbl_contains(list_argv, "--limit"), "ids mode sends no --limit")
   local i = vim.fn.index(list_argv, "--ids")
   check(i >= 0, "--ids present")
-  check(list_argv[i + 2] == "goose:20990101_1,ses_fixture_a1,ses_fixture_a2,ses_fixture_arch,ses_fixture_gone,ses_fixture_b1,ses_fixture_t1",
+  check(list_argv[i + 2] == "goose:20990101_1,gse_fixture_a1,gse_fixture_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,ses_fixture_t1",
     "--ids is the deduped union of item and tagged ids, got " .. tostring(list_argv[i + 2]))
 end
 
