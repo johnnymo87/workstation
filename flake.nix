@@ -3679,7 +3679,7 @@
     darwinConfigurations.${mac.hostname} = nix-darwin.lib.darwinSystem {
       specialArgs = { inherit inputs mac; };
       modules = [
-        { nixpkgs.overlays = [ cloudflaredOverlay ]; }
+        { nixpkgs.overlays = [ cloudflaredOverlay antigravityCliOverlay ]; }
         ./hosts/Y0FMQX93RR-2/configuration.nix
       ];
     };
