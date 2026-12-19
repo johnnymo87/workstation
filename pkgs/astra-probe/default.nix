@@ -105,7 +105,7 @@ writeShellApplication {
       else .[0] |
         if (type != "object") or ((.data|type) != "array") then
           "UNKNOWN\tunsupported /v1/models shape (expected an object with a .data array)"
-        elif ([.data[] | select((.id? // null) == "gpt-6-astra")] | length) > 0 then
+        elif ([.data[] | select(((.id? // null) | type) == "string" and (.id | test("^gpt-6(\\.[0-9]+)?-astra$")))] | length) > 0 then
           "PRESENT\t"
         else
           "DOWN\tgpt-6-astra absent from the codex-lb model catalog (catalog refresh unhealthy, or it was cleared while no account was active -- it repopulates on the 300s refresh)"

@@ -240,6 +240,15 @@ class ProbeCase(unittest.TestCase):
         self.assertIn("?", out)
         self.assertOneLine(out)
 
+    def test_versioned_gpt_6_astra_model_is_up(self):
+        """gpt-6.3-astra alone satisfies the astra catalog check."""
+        rc, out = self.run_probe(
+            {"accounts": [account()]},
+            models={"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-5.6-sol"}]},
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith("astra UP:"), out)
+
 
 if __name__ == "__main__":
     print(f"astra-probe under test: {PROBE}", file=sys.stderr)

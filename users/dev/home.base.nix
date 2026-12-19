@@ -170,6 +170,9 @@ in
     # status, refresh age. Cross-host (codex-lb runs on devbox, cloudbox and
     # macOS, each opt-in); says "not enabled on this host" where it is not.
     localPkgs.codex-lb-status
+    # Re-authenticate local codex-lb through Mac Chrome CDP (9222) without
+    # requiring SSH LocalForward for 2455 or 1455 (bead workstation-eidz).
+    localPkgs.codex-lb-reauth
 
 
     # mcp-remote (pkgs/mcp-remote): honkd's --mcp-remote-bin, which gives goose

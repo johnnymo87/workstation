@@ -454,8 +454,9 @@ GOOSE_MODEL_RATES: dict[str, object] = {
     "gemini-4-hydrogen": GEMINI_4_HYDROGEN_PHASES,
     "gemini-4-neon":     GEMINI_4_NEON_PHASES,
     "gemini-helium":     GEMINI_HELIUM_PHASES,
-    # OpenAI / codex-lb subscription models (users/dev/opencode-config.nix lines 850-884)
+    # OpenAI / codex-lb subscription models (users/dev/codex-lb-models.nix)
     "gpt-6-astra":       {"input": 10.0, "output": 50.0, "cache_read": 1.00, "cache_write": 12.5},
+    "gpt-6.3-astra":     {"input": 8.0,  "output": 40.0, "cache_read": 0.40, "cache_write": 10.0},
     "gpt-6.1-sol":       {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
     "gpt-6-luna":        {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
     "gpt-5.6-sol":       {"input": 4.0, "output": 20.0, "cache_read": 0.40, "cache_write": 5.0},
