@@ -1409,13 +1409,15 @@ lib.mkIf isDarwin {
 
           # Gemini through cfp (cfp >= v0.16.0, bead eng-agent-platform-ul4.28.16):
           # goose-serve's GCP_VERTEX_GEMINI_HOST points at cfp, which sends
-          # gemini-4-neon streamGenerateContent to the Gemini Enterprise seat
-          # (agy) under CFP_GEMINI_AGY_BUDGET_DOLLARS (default $200/day, list
-          # price, spend-agy-gemini.json), and forwards everything else
-          # unchanged to Vertex (CFP_AIGATEWAY_URL). Seat turns emit `agy`
-          # usage events into CFP_EVENTS_PATH, exported hourly by
-          # quota-telemetry-export into cloudbox's fleet Neon ledger and cap.
+          # gemini-4-neon and gemini-helium streamGenerateContent to the Gemini
+          # Enterprise seat (agy) under CFP_GEMINI_AGY_BUDGET_DOLLARS (default
+          # $200/day, list price, spend-agy-gemini.json, with Vertex
+          # spillover), and forwards everything else unchanged to Vertex
+          # (CFP_AIGATEWAY_URL). Seat turns emit `agy` usage events into
+          # CFP_EVENTS_PATH, exported hourly by quota-telemetry-export into
+          # cloudbox's fleet Neon ledger and cap.
           CFP_GEMINI_AGY_ENABLED = "true";
+          CFP_GEMINI_AGY_MODELS = "gemini-4-neon,gemini-helium";
 
           CFP_BUDGET_DOLLARS = "100";
           CFP_IDLE_MIGRATE_SECONDS = "300";

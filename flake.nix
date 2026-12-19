@@ -59,11 +59,13 @@
       inherit (inputs) nixpkgs-cloudflared;
     };
 
+    antigravityCliOverlay = import ./overlays/antigravity-cli.nix;
+
     # Centralized pkgs definition to prevent drift
     pkgsFor = system: import nixpkgs {
       inherit system;
       config.allowUnfree = true;
-      overlays = [ cloudflaredOverlay ];
+      overlays = [ cloudflaredOverlay antigravityCliOverlay ];
     };
 
     devboxSystem = "aarch64-linux";
@@ -3677,7 +3679,7 @@
     darwinConfigurations.${mac.hostname} = nix-darwin.lib.darwinSystem {
       specialArgs = { inherit inputs mac; };
       modules = [
-        { nixpkgs.overlays = [ cloudflaredOverlay ]; }
+        { nixpkgs.overlays = [ cloudflaredOverlay antigravityCliOverlay ]; }
         ./hosts/Y0FMQX93RR-2/configuration.nix
       ];
     };
