@@ -14,6 +14,7 @@ strings, or callback URLs.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -22,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+HTTP_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 
 def parse_port(raw: str, label: str) -> int:
@@ -51,8 +54,24 @@ def http_json(
         return json.loads(resp.read().decode("utf-8"))
 
 
-def callback_matches(tab_url: str, expected_callback: str) -> bool:
-    """Return True if tab_url is a redirect to the expected OAuth callback with a code."""
+def extract_oauth_state(authorization_url: str) -> str | None:
+    """Extract the OAuth `state` query parameter from an authorization URL."""
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(authorization_url).query)
+    vals = qs.get("state")
+    return vals[0] if vals else None
+
+
+def callback_matches(
+    tab_url: str,
+    expected_callback: str,
+    expected_state: str | None = None,
+) -> bool:
+    """Return True if tab_url is a redirect to the expected OAuth callback with a code.
+
+    When expected_state is provided, the callback's `state` query parameter must
+    match it exactly so stale callback tabs from previous or concurrent runs are
+    never submitted to this flow.
+    """
     if not tab_url:
         return False
     exp = urllib.parse.urlparse(expected_callback)
@@ -65,7 +84,13 @@ def callback_matches(tab_url: str, expected_callback: str) -> bool:
     if got.hostname not in exp_hosts or got.port != exp.port:
         return False
     qs = urllib.parse.parse_qs(got.query)
-    return bool(qs.get("code"))
+    if not qs.get("code"):
+        return False
+    if expected_state is not None:
+        got_state = qs.get("state")
+        if not got_state or got_state[0] != expected_state:
+            return False
+    return True
 
 
 def select_account(
@@ -88,7 +113,8 @@ def select_account(
         chosen = stale[0]
         aid = chosen.get("accountId")
         label = chosen.get("email") or chosen.get("displayName") or aid or "<unknown>"
-        return aid, f"re-authenticating {label} (status=reauth_required)"
+        extra = f" ({len(stale) - 1} more need reauth)" if len(stale) > 1 else ""
+        return aid, f"re-authenticating {label} (status=reauth_required){extra}"
     raise ValueError(
         "all configured codex-lb accounts are already active "
         "(pass --account-id <id> or --new to force OAuth)"
@@ -150,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Inspect accounts on codex-lb
     try:
         acct_resp = http_json(f"{codex_base}/api/accounts")
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except HTTP_ERRORS as exc:
         print(f"codex-lb-reauth: cannot reach codex-lb at {codex_base}: {exc}", file=sys.stderr)
         return 1
 
@@ -173,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         start_body["accountId"] = target_account_id
     try:
         oauth = http_json(f"{codex_base}/api/oauth/start", payload=start_body)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except HTTP_ERRORS as exc:
         print(f"codex-lb-reauth: /api/oauth/start failed: {exc}", file=sys.stderr)
         return 1
 
@@ -187,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     if not auth_url or not flow_id:
         print("codex-lb-reauth: /api/oauth/start returned no authorizationUrl/flowId", file=sys.stderr)
         return 1
+    expected_state = extract_oauth_state(auth_url)
 
     # 3. Open and raise the sign-in tab via cdp-focus-proxy
     try:
@@ -198,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                 "reason": "codex-lb OAuth re-authentication",
             },
         )
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except HTTP_ERRORS as exc:
         print(f"codex-lb-reauth: cannot open tab via {cdp_base}/_proxy/raise: {exc}", file=sys.stderr)
         return 1
 
@@ -232,22 +259,23 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                     return 1
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except HTTP_ERRORS:
             pass
 
         try:
             tabs = http_json(f"{cdp_base}/json/list", timeout=10.0)
             if isinstance(tabs, list):
-                for tab in tabs:
-                    if not isinstance(tab, dict) or tab.get("type") != "page":
-                        continue
+                page_tabs = [t for t in tabs if isinstance(t, dict) and t.get("type") == "page"]
+                # Prefer the tab we opened so it is checked before any other tab.
+                page_tabs.sort(key=lambda t: 0 if t.get("id") == target_id else 1)
+                for tab in page_tabs:
                     tab_url = tab.get("url") or ""
                     if tab.get("id") == target_id:
                         progress = (urllib.parse.urlparse(tab_url).netloc, tab.get("title") or "")
                         if progress != last_progress:
                             print(f"codex-lb-reauth: tab at {progress[0]} ({progress[1]})", flush=True)
                             last_progress = progress
-                    if callback_matches(tab_url, expected_cb):
+                    if callback_matches(tab_url, expected_cb, expected_state):
                         cb_res = http_json(
                             f"{codex_base}/api/oauth/manual-callback",
                             payload={"callbackUrl": tab_url, "flowId": flow_id},
@@ -268,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
                         cb_err = cb_res.get("errorMessage") if isinstance(cb_res, dict) else "unknown"
                         print(f"codex-lb-reauth: manual-callback failed ({cb_status}): {cb_err}", file=sys.stderr)
                         return 1
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except HTTP_ERRORS:
             pass
 
         if time.monotonic() >= deadline:

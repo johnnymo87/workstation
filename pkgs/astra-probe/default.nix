@@ -31,13 +31,16 @@
 # its JSON, a probe that folds that into UP is a false green in front of the
 # reviewer, and one that folds it into DOWN blocks work for a schema change.
 # Neither is honest, so drift gets its own exit code and says so out loud.
-{ lib, writeShellApplication, curl, jq }:
+{ lib, writeShellApplication, curl, jq
+, astraModel ? (import ../../users/dev/agent-twin-models.nix).astra.model
+}:
 
 writeShellApplication {
   name = "astra-probe";
   runtimeInputs = [ curl jq ];
   text = ''
     base="''${CODEX_LB_URL:-http://127.0.0.1:2455}"
+    model="''${ASTRA_MODEL:-${astraModel}}"
 
     # fetch <path> <body-file> -> body written to the file, nothing on stdout.
     # On failure it prints the DIAGNOSTIC on stdout and returns 1, so the caller
@@ -105,17 +108,17 @@ writeShellApplication {
       else .[0] |
         if (type != "object") or ((.data|type) != "array") then
           "UNKNOWN\tunsupported /v1/models shape (expected an object with a .data array)"
-        elif ([.data[] | select(((.id? // null) | type) == "string" and (.id | test("^gpt-6(\\.[0-9]+)?-astra$")))] | length) > 0 then
+        elif ([.data[] | select((.id? // null) == $model)] | length) > 0 then
           "PRESENT\t"
         else
-          "DOWN\tgpt-6-astra absent from the codex-lb model catalog (catalog refresh unhealthy, or it was cleared while no account was active -- it repopulates on the 300s refresh)"
+          "DOWN\t\($model) absent from the codex-lb model catalog (catalog refresh unhealthy, or it was cleared while no account was active -- it repopulates on the 300s refresh)"
         end
       end'
 
     # classify <json> <program> -> "<CODE>\t<message>"; UNKNOWN if jq itself fails.
     classify() {
       local out
-      if out="$(jq -rs "$2" <<<"$1" 2>/dev/null)" && [ -n "$out" ]; then
+      if out="$(jq -rs --arg model "$model" "$2" <<<"$1" 2>/dev/null)" && [ -n "$out" ]; then
         printf '%s\n' "$out"
       else
         printf 'UNKNOWN\tcould not parse the codex-lb response as JSON\n'

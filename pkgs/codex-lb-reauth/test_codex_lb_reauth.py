@@ -79,6 +79,10 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
             })
         elif self.path == "/api/oauth/manual-callback":
             self.state.manual_callbacks.append(body)
+            cb_url = body.get("callbackUrl", "")
+            if "state=SECRET_STATE" not in cb_url:
+                self._send_json({"status": "error", "errorMessage": "Invalid OAuth callback: state mismatch"})
+                return
             self.state.oauth_status = "success"
             self._send_json({"status": "success", "errorMessage": None})
         elif self.path == "/_proxy/raise":
@@ -151,12 +155,29 @@ class CodexLbReauthTests(unittest.TestCase):
     def test_matches_127_0_0_1_callback_variant(self) -> None:
         self.state.accounts = []
         self.state.tabs_sequence = [
-            [{"id": "TAB-2", "type": "page", "title": "127.0.0.1", "url": "http://127.0.0.1:1455/auth/callback?code=CODE2&state=S2"}],
+            [{"id": "TAB-2", "type": "page", "title": "127.0.0.1", "url": "http://127.0.0.1:1455/auth/callback?code=CODE2&state=SECRET_STATE"}],
         ]
         proc = self.run_cli()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.state.oauth_start_requests, [{"forceMethod": "browser"}])
         self.assertEqual(self.state.closed_tabs, ["TAB-2"])
+
+    def test_ignores_stale_callback_tab_with_wrong_state(self) -> None:
+        self.state.accounts = [
+            {"accountId": "acct-1", "email": "user@example.com", "status": "reauth_required"},
+            {"accountId": "acct-2", "email": "second@example.com", "status": "reauth_required"},
+        ]
+        stale = {"id": "STALE-TAB", "type": "page", "title": "localhost", "url": "http://localhost:1455/auth/callback?code=OLD&state=OLD_STATE"}
+        self.state.tabs_sequence = [
+            [stale, {"id": "TAB-1", "type": "page", "title": "Sign in", "url": "https://auth.openai.com/login"}],
+            [stale, {"id": "TAB-1", "type": "page", "title": "localhost", "url": "http://localhost:1455/auth/callback?code=FRESH&state=SECRET_STATE"}],
+        ]
+        proc = self.run_cli()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("1 more need reauth", proc.stdout)
+        self.assertEqual(len(self.state.manual_callbacks), 1)
+        self.assertIn("FRESH", self.state.manual_callbacks[0]["callbackUrl"])
+        self.assertEqual(self.state.closed_tabs, ["TAB-1"])
 
     def test_timeout_exits_nonzero(self) -> None:
         self.state.accounts = [

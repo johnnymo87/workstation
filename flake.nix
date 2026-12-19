@@ -376,6 +376,7 @@
       astra-probe-tests = devboxPkgs.runCommand "astra-probe-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
         ASTRA_PROBE_BIN = "${devboxPkgs.callPackage ./pkgs/astra-probe { }}/bin/astra-probe";
+        EXPECTED_ASTRA_MODEL = (import ./users/dev/agent-twin-models.nix).astra.model;
       } ''
         cd ${self}
         python3 pkgs/astra-probe/test_astra_probe.py 2>&1 | tee "$TMPDIR/astra.txt"
@@ -423,8 +424,8 @@
           echo "GATE FAILURE: codex-lb-reauth suite did not pass." >&2
           exit 1
         }
-        grep -q '^Ran 5 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 5 tests; a suite that stops asserting still prints OK." >&2
+        grep -q '^Ran 6 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 6 tests; a suite that stops asserting still prints OK." >&2
           exit 1
         }
         touch $out
