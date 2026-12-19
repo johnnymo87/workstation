@@ -67,12 +67,17 @@
 #   gh api repos/actions/runner/releases --jq '.[0].tag_name'
 #   nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-cfp.config.services.github-runners.pci.package.version
 #
-# CREDENTIAL. tokenFile is a PAT the runner's root-only ExecStartPre passes to
-# config.sh (--pat), which mints a registration token. The file is bind-mounted
+# CREDENTIAL. Each repo gets its own fine-grained PAT (single-repo access,
+# Administration read/write for runner registration, Metadata read-only for the
+# visibility guard; never the all-repos github_api_token). tokenFile is passed
+# by the runner's root-only ExecStartPre to config.sh (--pat), which mints a
+# registration token. Because these runners are ephemeral, both the visibility
+# guard and registration read the PAT before every job. The file is bind-mounted
 # read-only into the container and is root-0400 there, and the upstream module
-# also puts it in the runner's InaccessiblePaths; the job user cannot read it. Only needed at (re-)registration; afterwards the runner uses its own
-# stored credential. ROTATION: a new value reaches a container only when the
-# container restarts (restartUnits below does that on the next switch).
+# also puts it in the runner's InaccessiblePaths; the job user cannot read it.
+# ROTATION: a new value reaches a container only when the container restarts
+# (restartUnits below restarts only the containers sharing that repo's secret on
+# the next switch).
 #
 # VERIFY after a deploy:
 #   for r in eng-agent-platform claude-failover-proxy; do
@@ -93,14 +98,27 @@ let
 
   tokenInContainer = "/run/pci/token";
 
-  # Refuses unless GitHub says the repo is private. Runs as root in the
-  # container (it reads the token). Fails closed: no answer is a refusal.
+  # Refuses unless the token is a fine-grained PAT (github_pat_*) and GitHub
+  # says the repo is private. Runs as root in the container (it reads the
+  # token). Fails closed: a classic PAT or missing/non-true answer is a refusal.
+  # Defense in depth (upstream already sets ProtectProc=invisible on the runner):
+  # Authorization goes via curl's stdin config (`-K -`, printf builtin) so the
+  # PAT never appears in /proc/<pid>/cmdline.
   visibilityGuard = r: pkgs.writeShellScript "pci-visibility-guard" ''
     set -euo pipefail
-    tok=$(cat ${tokenInContainer})
-    priv=$(${pkgs.curl}/bin/curl -fsS --max-time 20 \
-      -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
-      https://api.github.com/repos/${r.repo} | ${pkgs.jq}/bin/jq -r .private)
+    tok=$(<${tokenInContainer})
+    case "$tok" in
+      github_pat_*) ;;
+      *)
+        echo "pci: ${r.repo} token is not a fine-grained PAT (expected github_pat_*); refusing to run" >&2
+        exit 1
+        ;;
+    esac
+    priv=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" |
+      ${pkgs.curl}/bin/curl -fsS --max-time 20 -K - \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        https://api.github.com/repos/${r.repo} | ${pkgs.jq}/bin/jq -r .private)
     if [ "$priv" != true ]; then
       echo "pci: ${r.repo} is not private (private=$priv); refusing to run its CI here" >&2
       exit 1
@@ -259,12 +277,16 @@ in
             type = types.str;
             description = "owner/name of the repo this runner registers to. Must be in allowedRepos.";
           };
+          tokenSecret = mkOption {
+            type = types.str;
+            description = "sops.secrets entry holding the repo-scoped fine-grained registration PAT (Administration read/write, Metadata read). Distinct repos must not share a tokenSecret.";
+          };
           hostAddress = mkOption { type = types.str; description = "Host side of the veth pair."; };
           localAddress = mkOption { type = types.str; description = "Container side of the veth pair."; };
           allowedCPUs = mkOption { type = types.str; description = "cpuset for this container (AllowedCPUs), within sliceAllowedCPUs."; };
         };
       });
-      description = "Container name -> repo and addressing. Names must match pci-* (egress fence) and be <= 11 chars (ve-<name>).";
+      description = "Container name -> repo, tokenSecret and addressing. Names must match pci-* (egress fence) and be <= 11 chars (ve-<name>).";
     };
     allowedRepos = mkOption {
       type = types.listOf types.str;
@@ -286,10 +308,6 @@ in
       default = [ "1.1.1.1" "9.9.9.9" "1.0.0.1" ];
       description = "DNS servers inside each container.";
     };
-    tokenSecret = mkOption {
-      type = types.str;
-      description = "sops.secrets entry holding the registration PAT.";
-    };
     externalInterface = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -302,7 +320,11 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
+  config = mkIf cfg.enable (let
+    runnersBySecret = lib.foldlAttrs (acc: name: r:
+      acc // { ${r.tokenSecret} = (acc.${r.tokenSecret} or [ ]) ++ [ name ]; }
+    ) { } cfg.runners;
+  in {
     assertions = [
       {
         assertion = cfg.runners != { };
@@ -315,18 +337,26 @@ in
       ++ lib.mapAttrsToList (name: _: {
       assertion = lib.hasPrefix "pci-" name && builtins.stringLength name <= 11;
       message = "services.private-ci-runners.runners.${name}: name must start with pci- (egress fence) and be <= 11 chars.";
-    }) cfg.runners;
+    }) cfg.runners
+      ++ lib.mapAttrsToList (secretName: runnerNames: let
+        repos = lib.unique (map (n: cfg.runners.${n}.repo) runnerNames);
+      in {
+        assertion = builtins.length repos == 1;
+        message = "services.private-ci-runners: tokenSecret '${secretName}' is shared across multiple repos (${lib.concatStringsSep ", " repos}); each repo must have its own fine-grained PAT.";
+      }) runnersBySecret
+      ++ lib.mapAttrsToList (secretName: _: {
+        assertion = secretName != "github_api_token" && (config.sops.secrets.${secretName}.key or secretName) != "github_api_token";
+        message = "services.private-ci-runners: tokenSecret '${secretName}' must not reuse github_api_token; use a repo-scoped fine-grained PAT.";
+      }) runnersBySecret;
 
-    # The registration credential, root-only. sops-nix writes one file per
-    # secret NAME, so a host reusing a dev-owned value (github_api_token) does
-    # it with a second name and `key = "github_api_token"` on the host side,
-    # which gives a separate root-0400 file.
-    sops.secrets.${cfg.tokenSecret} = {
+    # Per-repo registration credentials, root-only. Runners sharing a repo
+    # share its secret; rotating one repo's PAT restarts only its containers.
+    sops.secrets = lib.mapAttrs (_secretName: runnerNames: {
       owner = "root";
       group = "root";
       mode = "0400";
-      restartUnits = map (name: "container@${name}.service") (lib.attrNames cfg.runners);
-    };
+      restartUnits = map (name: "container@${name}.service") runnerNames;
+    }) runnersBySecret;
 
     networking.nat = {
       enable = true;
@@ -339,7 +369,7 @@ in
       privateNetwork = true;
       inherit (r) hostAddress localAddress;
       bindMounts.${tokenInContainer} = {
-        hostPath = config.sops.secrets.${cfg.tokenSecret}.path;
+        hostPath = config.sops.secrets.${r.tokenSecret}.path;
         isReadOnly = true;
       };
       config = containerConfig name r;
@@ -436,5 +466,5 @@ in
         OnUnitActiveSec = "5min";
       };
     };
-  };
+  });
 }
