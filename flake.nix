@@ -2883,8 +2883,8 @@
           echo "GATE FAILURE: session_switcher.spec did not report expected 785 assertions." >&2
           exit 1
         }
-        grep -q '^PASS  stallwatch_picker\.model unit tests (245 assertions via nvim -l)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: stallwatch_picker.model did not report expected 245 assertions." >&2
+        grep -q '^PASS  stallwatch_picker\.model unit tests (246 assertions via nvim -l)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: stallwatch_picker.model did not report expected 246 assertions." >&2
           exit 1
         }
         grep -q '^PASS  stallwatch_picker\.spec unit tests (165 assertions via nvim -l)' "$TMPDIR/out.txt" || {

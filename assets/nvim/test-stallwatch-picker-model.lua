@@ -196,7 +196,8 @@ do
 
   local a1 = flagged[2]
   check(a1.badge_kind == "decision", "a1 carries decision badge")
-  check(#a1.items == 1, "a1 carries only the needs_you item")
+  check(#a1.items == 2 and a1.items[1].fingerprint == "fp-alpha-decision" and a1.items[2].fingerprint == "fp-alpha-blocker",
+    "a1 carries needs_you item first plus additional open items naming it for preview, got " .. #a1.items)
   check(a1.joined == true and a1.title == "A1 from CLI", "a1 joined: CLI title wins")
   check(a1.effective_state == "blocked", "a1 joined: CLI state")
   check(a1.dir_missing == true, "a1 joined: CLI dir_missing wins over directory_exists")
@@ -735,14 +736,19 @@ do
   local ny_rows = model.needs_you_rows(prog, by_id)
   check(#ny_rows == 0, "passive item not in needs_you_fps yields 0 needs_you_rows")
 
-  local all = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" })
+  local all = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" }, prog, by_id)
   check(#all == 1, "tagged passive session appears in all_rows tail")
   local r = all[1]
   check(r.id == "goose:passive_session", "row id matches")
   check(r.badge_kind == nil, "no badge_kind on unflagged row")
-  check(type(r.items) == "table" and #r.items == 0, "empty items table on unflagged row")
+  check(type(r.items) == "table" and #r.items == 1 and r.items[1] == it_passive,
+    "tail row carries non-needs_you items for preview while remaining unbadged/unpinned")
   check(r.joined == true, "joined is true")
   check(r.title == "Passive Worker CLI", "title from CLI")
+
+  -- 3-arg call without prow still returns empty items on tail rows (backwards compatible)
+  local all_no_prow = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" })
+  check(#all_no_prow == 1 and #all_no_prow[1].items == 0, "3-arg all_rows without prow keeps empty items")
 end
 
 print("LUA_TEST_OK " .. N)

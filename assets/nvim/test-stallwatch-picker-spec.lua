@@ -181,15 +181,9 @@ do
   local solo = spec.program_preview_lines({ items = { { kind = "info", text = "Only." } } })
   check(#solo == 1 and solo[1] == "[info] Only.", "single item -> no more line")
 
-  local multi_item_row = {
-    id = "gse_fixture_a1",
-    title = "A1 from CLI",
-    items = {
-      prows[1].items[1],
-      prows[1].items[2],
-    },
-  }
-  local s0 = spec.session_preview_lines(multi_item_row)
+  -- Real model-produced row for a1 carries BOTH its needs_you decision AND
+  -- its stale blocker for the previewer, even though pinning/badge used needs_you_fps.
+  local s0 = spec.session_preview_lines(flagged[1])
   local stext = table.concat(s0, "\n")
   check(stext:find("[blocker] Waiting on a credential for the gadget. (changed: text reworded) (stale)", 1, true) ~= nil,
     "changed + what_changed + stale marks")
@@ -197,7 +191,7 @@ do
     "multi-line text split and indented; marks on the last line")
   check(spec.program_preview_lines({ items = {} })[1] == "(no open items)", "empty program preview")
 
-  local s = spec.session_preview_lines(multi_item_row)
+  local s = spec.session_preview_lines(flagged[1])
   check(#s == 3 and s[1]:find("^%[decision%]") and s[3]:find("^%[blocker%]"), "session preview: every item naming it")
   check(not table.concat(s, "\n"):find("    - ", 1, true), "session preview does not list sessions")
   check(spec.session_preview_lines({ items = {} })[1]:find("no open items", 1, true) ~= nil, "unflagged session preview")

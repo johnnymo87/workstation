@@ -473,6 +473,41 @@ end
 ---   dir_missing = (directory_exists == false)
 --- and carry no effective_state / lastActivity (rendered blank).
 ---
+--- Map resolved session key -> list of ALL open items in prow.items naming it
+--- (in contract order, deduped). Separates preview items (every open item
+--- citing a session) from pinning and `[kind]` badges (needs_you_fps only).
+local function items_by_session(prow, by_id)
+  local map = {}
+  if type(prow) ~= "table" then
+    return map
+  end
+  by_id = type(by_id) == "table" and by_id or {}
+  for _, item in ipairs(list(prow.items)) do
+    if type(item) == "table" then
+      for _, s in ipairs(list(item.sessions)) do
+        local sid = type(s) == "table" and nonempty(s.id)
+        if sid then
+          local cli = type(by_id[sid]) == "table" and by_id[sid] or nil
+          local key = cli and nonempty(cli.id) or sid
+          map[key] = map[key] or {}
+          if not vim.tbl_contains(map[key], item) then
+            table.insert(map[key], item)
+          end
+        end
+      end
+    end
+  end
+  return map
+end
+
+--- Screen 2 needs-you view: ITEM-DRIVEN rows from M.needs_you_items(prow).
+---
+--- Built from M.needs_you_items(prow) sessions and LEFT-JOINED to CLI rows by
+--- id (via index_rows). Pinning and `[kind]` badge come strictly from
+--- needs_you_items; row.items carries needs_you items first followed by any
+--- additional open items in prow.items naming that session so the previewer
+--- never hides parked or passive items citing it.
+---
 --- Partitions resulting rows into pinned (where not is_demoted_session) and
 --- demoted (where is_demoted_session), preserving item order within each.
 --- Runs top_first ONLY on pinned rows so demoted sessions are never hoisted
@@ -483,6 +518,7 @@ end
 --- @return table[]
 function M.needs_you_rows(prow, by_id)
   by_id = type(by_id) == "table" and by_id or {}
+  local all_by_key = items_by_session(prow, by_id)
   local out, seen = {}, {}
   for _, item in ipairs(M.needs_you_items(prow)) do
     if type(item) == "table" then
@@ -520,6 +556,13 @@ function M.needs_you_rows(prow, by_id)
             row.has_top = true
           end
         end
+      end
+    end
+  end
+  for _, row in ipairs(out) do
+    for _, extra in ipairs(all_by_key[row.id] or {}) do
+      if not vim.tbl_contains(row.items, extra) then
+        table.insert(row.items, extra)
       end
     end
   end
@@ -562,10 +605,16 @@ end
 --- Unplaced (unjoined) needs_you rows are appended to head (pinned) or
 --- demoted_tail (demoted) in item order.
 ---
+--- When `prow` is passed, tail rows also carry any non-needs_you open items
+--- naming them in `row.items` (for the previewer), while keeping `badge_kind`
+--- nil so passive/parked items never pin or badge them.
+---
 --- @param needs_you table[] from M.needs_you_rows
 --- @param cli_rows table[] snapshot rows, CLI order
 --- @param tagged_ids string[]|nil root ids carrying this program's tag
-function M.all_rows(needs_you, cli_rows, tagged_ids)
+--- @param prow table|nil optional program row to attach preview items on tail rows
+--- @param by_id table|nil optional index from M.index_rows
+function M.all_rows(needs_you, cli_rows, tagged_ids, prow, by_id)
   local pinned_by_id, demoted_by_id = {}, {}
   for _, f in ipairs(list(needs_you)) do
     local fid = type(f) == "table" and nonempty(f.id)
@@ -584,6 +633,9 @@ function M.all_rows(needs_you, cli_rows, tagged_ids)
       tagged[tsid] = true
     end
   end
+  local all_by_key = type(prow) == "table"
+    and items_by_session(prow, type(by_id) == "table" and by_id or M.index_rows(cli_rows))
+    or {}
   local head, tail, demoted_tail, placed = {}, {}, {}, {}
   for _, r in ipairs(list(cli_rows)) do
     local sid = type(r) == "table" and nonempty(r.id)
@@ -597,7 +649,7 @@ function M.all_rows(needs_you, cli_rows, tagged_ids)
       elseif tagged[sid] then
         local copy = vim.tbl_extend("force", {}, r)
         copy.joined = true
-        copy.items = {}
+        copy.items = all_by_key[sid] and vim.list_extend({}, all_by_key[sid]) or {}
         table.insert(tail, copy)
       end
     end

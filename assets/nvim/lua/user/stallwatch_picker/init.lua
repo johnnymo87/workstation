@@ -243,7 +243,7 @@ end
 local function session_rows(state, prow, view)
   local needs_you = model.needs_you_rows(prow, state.by_id)
   if view == "all" then
-    return model.all_rows(needs_you, state.snap.rows, state.snap.tagged[prow.tag])
+    return model.all_rows(needs_you, state.snap.rows, state.snap.tagged[prow.tag], prow, state.by_id)
   end
   return needs_you
 end
