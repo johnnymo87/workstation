@@ -569,10 +569,10 @@ function M.program_brief_lines(prow, now_ms, live_workers)
   return lines
 end
 
---- @param view "flagged"|"all"
+--- @param view "all"|"needs-you"
 function M.sessions_title(tag, view, warnings)
   local name = nonempty(tag) or "(unnamed)"
-  local view_text = view == "all" and "all tagged" or "flagged"
+  local view_text = view == "all" and "all tagged" or "needs-you"
   return string.format("%s · %s", name, view_text) .. warn_suffix(warnings)
 end
 

@@ -9,7 +9,7 @@
 -- Keys:
 --   Screen 1: <CR> drill into a program, <C-d> latest digest, <C-g> wake program,
 --             <C-o> coordinator.
---   Screen 2: <CR> jump, <C-f> flagged/all, <C-b> back (cursor restored).
+--   Screen 2: <CR> jump, <C-f> all/needs-you, <C-b> back (cursor restored).
 -- <C-d> (Screen 1) and <C-f> (Screen 2) shadow telescope's
 -- preview_scrolling_down/_left defaults in those pickers only; the session
 -- switcher already shadows <C-f> the same way. <C-g> and <C-o> are free in
@@ -226,7 +226,7 @@ function M.programs(state, select_tag)
           return
         end
         vim.schedule(function()
-          M.sessions(state, entry.value, "flagged")
+          M.sessions(state, entry.value, "all")
         end)
       end)
       map({ "i", "n" }, "<C-d>", digest_mapping(state, prompt_bufnr))
@@ -241,11 +241,11 @@ function M.programs(state, select_tag)
 end
 
 local function session_rows(state, prow, view)
-  local flagged = model.flagged_rows(prow, state.by_id)
+  local needs_you = model.needs_you_rows(prow, state.by_id)
   if view == "all" then
-    return model.all_rows(flagged, state.snap.rows, state.snap.tagged[prow.tag])
+    return model.all_rows(needs_you, state.snap.rows, state.snap.tagged[prow.tag])
   end
-  return flagged
+  return needs_you
 end
 
 local function session_finder(rows)
@@ -259,7 +259,7 @@ local function session_finder(rows)
 end
 
 --- Screen 2.
---- @param view "flagged"|"all"
+--- @param view "all"|"needs-you"
 function M.sessions(state, prow, view)
   local picker_opts = vim.tbl_extend("force", spec.sessions_picker_opts(), {
     prompt_title = spec.sessions_title(prow.tag, view, state.snap.warnings),
@@ -287,7 +287,7 @@ function M.sessions(state, prow, view)
       end)
 
       map({ "i", "n" }, "<C-f>", function()
-        view = (view == "all") and "flagged" or "all"
+        view = (view == "all") and "needs-you" or "all"
         local picker = action_state.get_current_picker(prompt_bufnr)
         if picker then
           local title = spec.sessions_title(prow.tag, view, state.snap.warnings)

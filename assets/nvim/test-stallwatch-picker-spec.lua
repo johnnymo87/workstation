@@ -89,13 +89,22 @@ end
 
 -- 2. SESSION ROW TEXT: badge, reused glyph, title, dir, age, dir-gone mark.
 local by_id = model.index_rows({
-  { id = "ses_fixture_a1", title = "A1 from CLI", directory = "/fixture/alpha/one", effective_state = "blocked", lastActivity = NOW - 180000, dir_missing = false },
+  { id = "goose:20990101_11", pigeon_session_id = "gse_fixture_a1", title = "A1 from CLI", directory = "/fixture/alpha/one", effective_state = "blocked", lastActivity = NOW - 180000, dir_missing = false },
 })
 local flagged = model.flagged_rows(prows[1], by_id)
+local gone_row = {
+  id = "ses_fixture_gone",
+  title = "ses_fixture_gone",
+  directory = "/fixture/gone",
+  badge_kind = "info",
+  joined = false,
+  dir_missing = true,
+  items = { prows[1].items[4] },
+}
 do
   local a1 = spec.session_display(flagged[1], NOW)
   check(a1 == "[decision] · " .. ss_spec.GLYPHS.blocked .. " A1 from CLI │ one │ 3m", "joined flagged row, got: " .. a1)
-  local gone = spec.session_display(flagged[4], NOW)
+  local gone = spec.session_display(gone_row, NOW)
   check(gone == "[info] ·   ses_fixture_gone │ gone │ " .. ss_spec.DIR_MISSING_MARK,
     "unjoined row: blank glyph and age, dir-gone mark, got: " .. gone)
   check(not gone:find(ss_spec.GLYPHS.unknown, 1, true), "unjoined row does NOT claim the unknown glyph")
@@ -172,17 +181,23 @@ do
   local solo = spec.program_preview_lines({ items = { { kind = "info", text = "Only." } } })
   check(#solo == 1 and solo[1] == "[info] Only.", "single item -> no more line")
 
-  local s0 = spec.session_preview_lines(flagged[1])
+  local multi_item_row = {
+    id = "gse_fixture_a1",
+    title = "A1 from CLI",
+    items = {
+      prows[1].items[1],
+      prows[1].items[2],
+    },
+  }
+  local s0 = spec.session_preview_lines(multi_item_row)
   local stext = table.concat(s0, "\n")
   check(stext:find("[blocker] Waiting on a credential for the gadget. (changed: text reworded) (stale)", 1, true) ~= nil,
     "changed + what_changed + stale marks")
-  local gone_row
-  for _, r in ipairs(flagged) do if r.id == "ses_fixture_gone" then gone_row = r end end
   check(table.concat(spec.session_preview_lines(gone_row), "\n"):find("[info] A deleted session was mentioned.\n       Second line of the note. (new)", 1, true) ~= nil,
     "multi-line text split and indented; marks on the last line")
   check(spec.program_preview_lines({ items = {} })[1] == "(no open items)", "empty program preview")
 
-  local s = spec.session_preview_lines(flagged[1])
+  local s = spec.session_preview_lines(multi_item_row)
   check(#s == 3 and s[1]:find("^%[decision%]") and s[3]:find("^%[blocker%]"), "session preview: every item naming it")
   check(not table.concat(s, "\n"):find("    - ", 1, true), "session preview does not list sessions")
   check(spec.session_preview_lines({ items = {} })[1]:find("no open items", 1, true) ~= nil, "unflagged session preview")
@@ -236,7 +251,7 @@ end
 do
   check(spec.programs_title({}) == "Stall-watch programs  <C-o> coordinator", "programs title")
   check(spec.programs_title({ "x", "y" }) == "Stall-watch programs  <C-o> coordinator [⚠ 2]", "programs title warns")
-  check(spec.sessions_title("alpha", "flagged", {}) == "alpha · flagged", "flagged title")
+  check(spec.sessions_title("alpha", "needs-you", {}) == "alpha · needs-you", "needs-you title")
   check(spec.sessions_title("alpha", "all", { "x" }) == "alpha · all tagged [⚠ 1]", "all title warns")
   check(spec.digest_title(NOW - 3600000, NOW) == "stall-watch digest · 1h old", "digest title age")
   check(spec.digest_title(nil, NOW) == "stall-watch digest", "digest title without mtime")
@@ -244,8 +259,8 @@ do
   -- Hardening: vim.NIL and nil title handling.
   check(spec.programs_title(nil) == "Stall-watch programs  <C-o> coordinator", "nil warnings")
   check(spec.programs_title(vim.NIL) == "Stall-watch programs  <C-o> coordinator", "vim.NIL warnings")
-  check(spec.sessions_title(nil, nil, nil) == "(unnamed) · flagged", "nil sessions_title")
-  check(spec.sessions_title(vim.NIL, vim.NIL, vim.NIL) == "(unnamed) · flagged", "vim.NIL sessions_title")
+  check(spec.sessions_title(nil, nil, nil) == "(unnamed) · needs-you", "nil sessions_title")
+  check(spec.sessions_title(vim.NIL, vim.NIL, vim.NIL) == "(unnamed) · needs-you", "vim.NIL sessions_title")
   check(spec.digest_title(vim.NIL, NOW) == "stall-watch digest", "vim.NIL mtime")
   check(spec.digest_title(NOW, vim.NIL) == "stall-watch digest · ? old", "vim.NIL now_ms")
 end

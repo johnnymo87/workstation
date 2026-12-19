@@ -108,10 +108,10 @@ local doc = vim.json.decode(f:read("*a"), { luanil = { object = true } })
 f:close()
 local SNAP = {
   doc = doc,
-  tagged = { alpha = { "ses_fixture_t1" }, beta = {} },
+  tagged = { alpha = { "goose:20990101_10" }, beta = {} },
   rows = {
-    { id = "ses_fixture_t1", title = "T1", directory = "/fixture/alpha/t1", effective_state = "idle", dir_missing = false },
-    { id = "ses_fixture_a1", title = "A1", directory = "/fixture/alpha/one", effective_state = "blocked", dir_missing = false },
+    { id = "goose:20990101_11", pigeon_session_id = "gse_fixture_a1", title = "A1", directory = "/fixture/alpha/one", effective_state = "blocked", dir_missing = false },
+    { id = "goose:20990101_10", title = "T1", directory = "/fixture/alpha/t1", effective_state = "idle", dir_missing = false },
   },
   warnings = { "oc-tags sessions exited 1: fixture" },
 }
@@ -172,7 +172,7 @@ do
   vim.api.nvim_win_close(win, true)
 end
 
--- 2. <CR> on a program -> close, then (scheduled) Screen 2 flagged view.
+-- 2. <CR> on a program -> close, then (scheduled) Screen 2 all view.
 local m1 = mappings_of(s1, 11)
 check(m1["<C-d>"] ~= nil, "Screen 1 maps <C-d>")
 check(m1["<C-g>"] ~= nil, "Screen 1 maps <C-g>")
@@ -184,9 +184,9 @@ check(closed[#closed] == 11, "Screen 1 closed on <CR>")
 vim.wait(200, function() return #new_calls == 2 end)
 local s2 = new_calls[2]
 check(s2 ~= nil, "Screen 2 opened after the close")
-check(s2.defaults.prompt_title == "beta · flagged [⚠ 1]", "Screen 2 title names program + view")
+check(s2.defaults.prompt_title == "beta · all tagged [⚠ 1]", "Screen 2 title names program + view")
 local rows = s2.defaults.finder.results
-check(#rows == 2 and rows[1].id == "ses_fixture_b1" and rows[2].id == "ses_fixture_a2", "flagged rows item-driven")
+check(#rows == 2 and rows[1].id == "gse_fixture_b1" and rows[2].id == "gse_fixture_a2", "all rows item-driven")
 
 -- 3. <C-b> -> close, reopen Screen 1 with the cursor on beta, and pin the
 --    interaction with sorting_strategy = "descending".
@@ -203,7 +203,7 @@ check(back.defaults.sorting_strategy == "descending", "under descending, index p
 check(back.defaults.selection_strategy == "closest", "restore applies only on an empty prompt")
 check(tmux_calls == 1 and fetch_calls == 1, "back-navigation does no I/O")
 
--- 4. <C-f> toggles flagged <-> all in place, CLI order partition.
+-- 4. <C-f> toggles all <-> needs-you in place, CLI order partition.
 do
   -- Drill into alpha for a richer all view.
   mappings_of(back, 33) -- registers Screen 1's <CR> handler
@@ -212,26 +212,53 @@ do
   vim.wait(200, function() return #new_calls == 4 end)
   local sa = new_calls[4]
   current_picker = sa
+  check(sa.prompt_title == "alpha · all tagged [⚠ 1]", "Screen 1 <CR> opens Screen 2 in all view")
+
+  local res = sa.defaults.finder.results
+  check(#res == 3, "alpha all view has 3 rows (2 pinned needs_you + 1 remaining tagged)")
+  check(res[1].id == "goose:20990101_11" and res[1].badge_kind == "decision" and res[1].joined == true,
+    "first row is pinned needs_you gse_fixture_a1 joined to goose:20990101_11 with [decision] badge")
+  check(spec.badge(res[1]) == "[decision]", "first row badge is [decision]")
+  check(res[2].id == "gse_fixture_a2" and res[2].badge_kind == "decision",
+    "second row is pinned needs_you gse_fixture_a2 with [decision] badge")
+  check(spec.badge(res[2]) == "[decision]", "second row badge is [decision]")
+  check(res[3].id == "goose:20990101_10" and res[3].badge_kind == nil and res[3].joined == true,
+    "third row is remaining tagged session goose:20990101_10 without badge")
+  check(spec.badge(res[3]) == "", "third row badge is empty")
+  for _, r in ipairs(res) do
+    check(r.id ~= "ses_fixture_gone", "passive fp-alpha-info (ses_fixture_gone) is NOT pinned")
+  end
+
   local ma = mappings_of(sa, 44)
+  -- Toggle "all" -> "needs-you"
   ma["<C-f>"].fn()
-  local ids = {}
-  for _, r in ipairs(sa.refreshed.results) do table.insert(ids, r.id) end
-  check(table.concat(ids, ",") == "ses_fixture_a1,ses_fixture_a2,ses_fixture_arch,ses_fixture_gone,ses_fixture_t1",
-    "all view = flagged (CLI order, then CLI-absent) | rest, got " .. table.concat(ids, ","))
+  check(sa.prompt_title == "alpha · needs-you [⚠ 1]", "title toggles to needs-you")
   check(sa.refresh_opts.reset_prompt == false, "toggle keeps the prompt")
-  check(sa.prompt_title == "alpha · all tagged [⚠ 1]", "title follows the view")
+  local ny_ids = {}
+  for _, r in ipairs(sa.refreshed.results) do table.insert(ny_ids, r.id) end
+  check(table.concat(ny_ids, ",") == "goose:20990101_11,gse_fixture_a2",
+    "needs-you view contains only needs_you rows: " .. table.concat(ny_ids, ","))
+  check(#sa.refreshed.results == 2, "needs-you view has 2 rows")
+
+  -- Toggle "needs-you" -> "all"
   ma["<C-f>"].fn()
-  check(#sa.refreshed.results == 4, "toggle back to flagged")
+  check(sa.prompt_title == "alpha · all tagged [⚠ 1]", "title toggles back to all")
+  check(sa.refresh_opts.reset_prompt == false, "toggle back keeps the prompt")
+  local all_ids = {}
+  for _, r in ipairs(sa.refreshed.results) do table.insert(all_ids, r.id) end
+  check(table.concat(all_ids, ",") == "goose:20990101_11,gse_fixture_a2,goose:20990101_10",
+    "all view contains pinned needs_you rows then tagged rows: " .. table.concat(all_ids, ","))
+  check(#sa.refreshed.results == 3, "all view has 3 rows")
 
   -- 5. <CR> on a session -> flow:accept -> switcher.dispatch with the client
   --    captured at OPEN.
   selected_entry = { value = sa.refreshed.results[1] }
   select_default_fn()
   check(closed[#closed] == 44, "Screen 2 closed on <CR>")
-  check(#accepted == 1 and accepted[1].id == "ses_fixture_a1", "flow:accept got the row")
+  check(#accepted == 1 and accepted[1].id == "goose:20990101_11", "flow:accept got the row")
   check(#dispatched == 1 and dispatched[1].desc.kind == "attach", "dispatch got the descriptor")
   check(dispatched[1].client == "client_fixture", "dispatch got the client captured at open")
-  check(dispatched[1].row.id == "ses_fixture_a1", "dispatch got the row")
+  check(dispatched[1].row.id == "goose:20990101_11", "dispatch got the row")
 end
 
 -- 6. Fetch error -> notification, no picker.
@@ -700,7 +727,7 @@ do
     directory = "/fixture/coord", effective_state = "idle", dir_missing = false })
   table.insert(snap.rows, { id = "goose:20990101_9", pigeon_session_id = WGSE, title = "goose worker",
     directory = "/fixture/alpha/gw", effective_state = "idle", dir_missing = false })
-  snap.tagged.alpha = { "ses_fixture_t1", "goose:20990101_9" }
+  snap.tagged.alpha = { "goose:20990101_10", "goose:20990101_9" }
 
   local before = #new_calls
   init.open({ flow = ctrl, fetch = function(_o, cb) cb(snap, nil) end,
@@ -729,7 +756,7 @@ do
   local gw_e, a1_e
   for _, r in ipairs(p2.defaults.finder.results) do
     local e = p2.defaults.finder.entry_maker(r)
-    if r.id == "goose:20990101_9" then gw_e = e elseif r.id == "ses_fixture_a1" then a1_e = e end
+    if r.id == "goose:20990101_9" then gw_e = e elseif r.id == "goose:20990101_11" then a1_e = e end
   end
   check(gw_e ~= nil and a1_e ~= nil, "Screen 2 all view lists the goose worker and an opencode worker")
   local function sc2(prompt, e) return s2.scoring_function(s2, prompt, e.ordinal, e) end
