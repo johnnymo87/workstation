@@ -143,6 +143,7 @@
       # instead of fetching an unpinned branch tip from GitHub on every run.
       home-manager = home-manager.packages.${system}.home-manager;
       codex-lb-status = p.callPackage ./pkgs/codex-lb-status { };
+      codex-lb-reauth = p.callPackage ./pkgs/codex-lb-reauth { };
       # Server half of EM's sandboxed history shell; deployed by hosts/devbox/em-history-shell.nix.
       em-history-shell = p.callPackage ./pkgs/em-history-shell { };
       # DevCycle CLI. Provides BOTH `dvc` (CLI, on PATH via home.base.nix) and
@@ -375,6 +376,7 @@
       astra-probe-tests = devboxPkgs.runCommand "astra-probe-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
         ASTRA_PROBE_BIN = "${devboxPkgs.callPackage ./pkgs/astra-probe { }}/bin/astra-probe";
+        EXPECTED_ASTRA_MODEL = (import ./users/dev/agent-twin-models.nix).astra.model;
       } ''
         cd ${self}
         python3 pkgs/astra-probe/test_astra_probe.py 2>&1 | tee "$TMPDIR/astra.txt"
@@ -382,8 +384,8 @@
           echo "GATE FAILURE: astra-probe suite did not pass." >&2
           exit 1
         }
-        grep -q '^Ran 19 tests' "$TMPDIR/astra.txt" || {
-          echo "GATE FAILURE: expected 19 tests; a suite that stops asserting still prints OK." >&2
+        grep -q '^Ran 20 tests' "$TMPDIR/astra.txt" || {
+          echo "GATE FAILURE: expected 20 tests; a suite that stops asserting still prints OK." >&2
           exit 1
         }
         touch $out
@@ -407,6 +409,23 @@
         }
         grep -q '^Ran 22 tests' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: expected 22 tests; a suite that stops asserting still prints OK." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      codex-lb-reauth-tests = devboxPkgs.runCommand "codex-lb-reauth-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+        CODEX_LB_REAUTH_BIN = "${devboxPkgs.callPackage ./pkgs/codex-lb-reauth { }}/bin/codex-lb-reauth";
+      } ''
+        cd ${self}
+        python3 pkgs/codex-lb-reauth/test_codex_lb_reauth.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^OK' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: codex-lb-reauth suite did not pass." >&2
+          exit 1
+        }
+        grep -q '^Ran 6 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 6 tests; a suite that stops asserting still prints OK." >&2
           exit 1
         }
         touch $out

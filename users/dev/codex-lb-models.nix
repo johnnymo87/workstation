@@ -13,6 +13,11 @@ rec {
       effort = "high";
       cost = { input = 10; output = 50; cache_read = 1; cache_write = 12.5; };
     };
+    "gpt-6.3-astra" = {
+      name = "GPT-6.3 Astra";
+      effort = "high";
+      cost = { input = 8; output = 40; cache_read = 0.4; cache_write = 10; };
+    };
     # codex-lb advertises ctx=500000 for this slug, but mkCodexLbModel's 272000
     # limit is kept on purpose: above 272k the whole request bills at the higher
     # tier (4/15/0.2), which opencode's cost merge cannot represent.
@@ -46,6 +51,7 @@ rec {
   # Ordered list of catalog entries, gpt-6-astra FIRST.
   models = map (id: { inherit id; } // catalog.${id}) [
     "gpt-6-astra"
+    "gpt-6.3-astra"
     "gpt-6.1-sol"
     "gpt-6-luna"
     "gpt-5.6-sol"

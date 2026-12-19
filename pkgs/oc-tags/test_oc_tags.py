@@ -2447,6 +2447,7 @@ class TestEmSpendLedger(unittest.TestCase):
 
         for mod, inp, out, cread, cwrite in [
             ("gpt-6-astra", 10.0, 50.0, 1.0, 12.5),
+            ("gpt-6.3-astra", 8.0, 40.0, 0.40, 10.0),
             ("gpt-6.1-sol", 2.0, 10.0, 0.1, 2.5),
             ("gpt-6-luna", 0.10, 0.50, 0.01, 0.125),
             ("gpt-5.6-sol", 4.0, 20.0, 0.40, 5.0),

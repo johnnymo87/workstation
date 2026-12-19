@@ -25,8 +25,9 @@ import threading
 import unittest
 
 PROBE = os.environ.get("ASTRA_PROBE_BIN", "astra-probe")
+EXPECTED_MODEL = os.environ.get("EXPECTED_ASTRA_MODEL", "gpt-6-astra")
 
-ASTRA_CATALOG = {"data": [{"id": "gpt-6-astra"}, {"id": "gpt-5.6-sol"}]}
+ASTRA_CATALOG = {"data": [{"id": EXPECTED_MODEL}, {"id": "gpt-5.6-sol"}]}
 NO_ASTRA_CATALOG = {"data": [{"id": "gpt-5.6-sol"}]}
 
 
@@ -239,6 +240,16 @@ class ProbeCase(unittest.TestCase):
         self.assertIn("paused", out)
         self.assertIn("?", out)
         self.assertOneLine(out)
+
+    def test_versioned_gpt_6_astra_model_requires_exact_match(self):
+        """A different astra version does not satisfy the pinned model check."""
+        other = "gpt-6.3-astra" if EXPECTED_MODEL != "gpt-6.3-astra" else "gpt-6-astra"
+        rc, out = self.run_probe(
+            {"accounts": [account()]},
+            models={"data": [{"id": other}, {"id": "gpt-5.6-sol"}]},
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{EXPECTED_MODEL} absent", out)
 
 
 if __name__ == "__main__":
