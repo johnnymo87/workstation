@@ -31,7 +31,7 @@ in
 {
   astra = {
     provider = codexLb.provider;
-    model = "gpt-6-astra";
+    model = "gpt-6.3-astra";
     modelPattern = "gpt-[a-z0-9.-]+";
     watch = {
       source = "codex_lb";
