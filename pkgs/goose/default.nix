@@ -111,6 +111,21 @@
 #  28. goose serve glibc arena cap + periodic malloc_trim on Linux: caps
 #      MALLOC_ARENA_MAX (when unset) and periodically trims freed heap pages on
 #      Linux to bound goose-serve RSS (johnnymo87/goose#57, patched-1.62.0.2+).
+#  30. search_session_history built-in tool + rolling-memory compaction receipt:
+#      ephemeral in-memory SQLite FTS5/BM25 search (with pure-Rust BM25 fallback,
+#      zero schema changes to sessions.db) scoped to the current session's
+#      folded/compacted rows (agent_visible = false, user_visible = true,
+#      audience-filtered), gated on a positive compaction/fold marker so
+#      unfolded sessions see zero tool-schema/cache/rendered-surface diff;
+#      appends a one-line searchable-history receipt to rolling::fold_rows
+#      recall prompts (johnnymo87/goose#66, patched-1.64.0.2+, workstation-6w7i.27.26).
+#  31. OversizedMessageGuardOperation: head+tail-clamps runaway single message
+#      parts (Text, ToolResponse text/error/structured_content, answered
+#      ToolRequest args) in place before rolling memory, compaction, or
+#      inference using (context_limit / 4).clamp(4_000, 100_000) tokens (* 4
+#      chars; GOOSE_OVERSIZED_MESSAGE_MAX_TOKENS override, 0 disables), sitting
+#      above developer/shell.rs's 50KB limit so it never duplicates shell
+#      truncation (johnnymo87/goose#67, #69, patched-1.64.0.2+, workstation-6w7i.27.26).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
@@ -218,23 +233,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.64.0-patched.1";
-  tag = "patched-1.64.0.1";
+  version = "1.64.0-patched.2";
+  tag = "patched-1.64.0.2";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-n8MJlSF1lt3JMz0yWS7JDq1XrpL9obkHWPMDuDeJ0wQ=";
+      hash = "sha256-gCWycm2WmBAgN2zRc2Q6eCuBFrd8EqYR+s9BQWNYHzc=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-SVX7MzPC/GXgaUbNb7wysIPzxklOJ6Mzx536dJOScIQ=";
+      hash = "sha256-7j6tYOLKhMxXt32NIzg6z+LqLi+CHA5gNJcX1eEdbcg=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-pcDitcMsy9ZkhcMUlY+grvTN4KZ9kL9QXJ/K/2YTwx4=";
+      hash = "sha256-8y97GHRr3I+7j+RQE3xYWYLlCORmBEie1FuRbV7F+2s=";
     };
   };
 
