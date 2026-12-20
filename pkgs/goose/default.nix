@@ -218,23 +218,23 @@ let
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.
-  version = "1.64.0-patched.1";
-  tag = "patched-1.64.0.1";
+  version = "1.64.0-patched.2";
+  tag = "patched-1.64.0.2";
 
   # An entry carrying its own version/tag is held back (update-goose.yml leaves it alone);
   # the rest follow the top-level pin.
   platforms = {
     "aarch64-linux" = {
       asset = "goose-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-n8MJlSF1lt3JMz0yWS7JDq1XrpL9obkHWPMDuDeJ0wQ=";
+      hash = "sha256-gCWycm2WmBAgN2zRc2Q6eCuBFrd8EqYR+s9BQWNYHzc=";
     };
     "x86_64-linux" = {
       asset = "goose-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-SVX7MzPC/GXgaUbNb7wysIPzxklOJ6Mzx536dJOScIQ=";
+      hash = "sha256-7j6tYOLKhMxXt32NIzg6z+LqLi+CHA5gNJcX1eEdbcg=";
     };
     "aarch64-darwin" = {
       asset = "goose-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-pcDitcMsy9ZkhcMUlY+grvTN4KZ9kL9QXJ/K/2YTwx4=";
+      hash = "sha256-8y97GHRr3I+7j+RQE3xYWYLlCORmBEie1FuRbV7F+2s=";
     };
   };
 
