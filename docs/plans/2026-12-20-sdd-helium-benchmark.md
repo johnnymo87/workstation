@@ -42,14 +42,14 @@ All three evaluated candidate arms (`gemini-4-hydrogen` high, `gemini-helium` hi
 
 1. **`implementer` Selection: `gemini-helium` (`high`):**
    - **Performance & Efficiency:** Relative to baseline Flash, Helium (`high`) cuts median assistant messages by **70%** (76.0 → 23.0, `0.30x`), cuts median duration by **70%** (579.9s → 176.7s, `0.30x`), and slashes list-rate cost by **72%** ($1.70 → $0.48 at $0 CW; $0.70 at $1.875 CW).
-   - **Zero Marginal Cost on Cloudbox:** Helium requests route through `cfp` to the local Antigravity CLI (`agy`) Enterprise flat-rate seat, incurring $0 marginal Vertex spend up to the $200/day billing cap.
-   - **Architectural Rigor vs Medium Effort:** While `gemini-helium` (`medium`) was faster (111.8s median) and cheaper ($0.37 / run), `high` effort demonstrated markedly superior design judgment on complex multi-file architectural refactors. Specifically, `high` ranked #1 in qualitative blinded review on Task W4 (`agent-twin-models.nix`), delivered clean `APPROVE` verdicts on S2 (`pigeon` alert thread routing) and S3 (`stallwatch` quiet wake candidate filtering), and produced cleaner tests. For a modest delta of +$0.11/run list (+65s median), `high` thinking prevents subtle architectural regressions.
+   - **Routing & Cost on Cloudbox:** Under `goose-serve` (with `aigateway` enabled), Helium routes through `cfp` (`:8789`) to the `agy` Enterprise flat-rate seat first, incurring $0 marginal Vertex spend up to the shared $200/day `agy` budget (with Vertex spillover once exhausted). Note: `agy` also lists `gemini-4-hydrogen`, which is not currently in `CFP_GEMINI_AGY_MODELS`; Hydrogen also had the stronger unprompted CI-mergeable record (8/8 vs Helium's 5/8, because Hydrogen proactively updated unprompted `flake.nix` test-count pins on W1–W3 — "prompt-spec mergeable" in §3 is an ex-post distinction). Helium wins the default on speed (176.7s vs 254.5s, 23.0 vs 34.5 msgs), list cost ($0.48 vs $0.90), and live `agy` routing, paired with a follow-up to surface `flake.nix` count-gate instructions in SDD task prompts.
+   - **High vs Medium Effort:** Blinded verdicts were close (`2 APPROVE / 3 APPROVE_WITH_NOTES / 3 REQUEST_CHANGES` for `high` vs `1 / 4 / 3` for `medium`, n=1 per cell), while `medium` was faster (111.8s vs 176.7s median) and cheaper ($0.37 vs $0.48 list). We select `high` as the conservative default for multi-file implementation tasks (+$0.11/run list, $0 marginal on `agy`, cleaner qualitative design notes on W4/S2/S3), keeping `medium` as a safe future lever if latency becomes the bottleneck.
 2. **`spec-reviewer` Selection: `gemini-helium` (`low`):**
-   - In the 8-case precision/recall benchmark (4 clean PASS + 4 planted-defect FAIL cases), `gemini-helium` at `low` thinking achieved **8/8 (100% precision, 100% recall, 0 false positives, 0 false negatives)**.
-   - It ran at **12.8s median** duration — **3.5x faster** than `helium_high` (45.4s) and **6.9x faster** than `flash_high` (88.4s, which timed out on one failure case) — at a trivial list cost of **$0.038 / run**.
-   - Because `spec-reviewer` performs a targeted, read-only diff inspection against a self-contained specification prompt without file editing or terminal execution loops, `low` thinking effort provides optimal speed and zero defect leakage.
+   - In the 8-case precision/recall benchmark (4 clean PASS + 4 planted-defect FAIL cases, n=1 per cell), `gemini-helium` at `low` thinking achieved **8/8 (100% precision, 100% recall, 0 false positives, 0 false negatives)** at **12.8s median** duration (3.5x faster than `helium_high` at 45.4s; 6.9x faster than `flash_high` at 88.4s, which timed out on one defect case) and **$0.038 / run** list cost.
+   - Caveat: the benchmark shows a ceiling effect (`helium_high`, `hydrogen_high`, and `hydrogen_low` also scored 8/8 on these single-omission defects), so this proves `low` is not degraded on routine spec checks rather than proving zero defect leakage on subtle bugs. `low` is justified on speed and cost because every PR still passes through mandatory pre-PR `claude-opus-5-5` `adversarial-reviewer` as a backstop.
 3. **`code-reviewer` Selection: `gemini-helium` (`high`):**
-   - Per requirement R2, `code-reviewer` is reserved for high-risk or multi-module end-of-run reviews over `origin/<trunk>...HEAD`. It remains unbenchmarked at `low` and requires maximum analytical depth to catch security, concurrency, and contract edge cases. It is therefore pinned to `gemini-helium` (`high`).
+   - Per R2, `code-reviewer` is reserved for high-risk or multi-module end-of-run reviews over `origin/<trunk>...HEAD`. It remains unbenchmarked at `low` and is pinned to `gemini-helium` (`high`).
+4. **Variance & Budget Caveats:** Each cell is a single run (n=1), so per-task deltas carry run-to-run variance. On cloudbox, Helium shares the $200/day `agy` seat budget with `gemini-4-neon` leads; once exhausted on heavy days, `cfp` spills Helium over to metered Vertex at the list rates scored above.
 
 ---
 
@@ -173,13 +173,13 @@ All benchmark token usage was priced using post-January 1, 2027 standard list ra
 - **Spec-Reviewer Runs (40 total):**
   - *Subtotal Spec-Reviewer:* **$2.99**
 - **Combined Benchmark Spend:** **$30.55** ($0 CW) / **$36.84** ($1.875 CW), safely below the $150 budget ceiling.
-- **Actual Marginal GCP Invoiced Spend:** ~$21.28 (Arms A & B on Vertex AI). Arms C & D and Helium spec runs routed 100% through the flat-rate `agy` Enterprise seat ($0 marginal Vertex cost).
+- **Vertex-Routed vs `agy`-Routed List Breakdown ($0 CW):** $22.82 list-rate on Vertex (`$20.79` implementer Arms A+B + `$2.03` Vertex spec-reviewer arms); $7.73 list-rate served on the flat-rate `agy` Enterprise seat (`$6.77` implementer Arms C+D + `$0.96` Helium spec-reviewer arms).
 
 ---
 
 ## 4. Blinded Opus Adversarial Review Findings
 
-All 32 implementation diffs were stripped of model metadata, randomly mapped to anonymous slots (`arm_1` through `arm_4` per task in `/tmp/t6-bench/blind/mapping.json`), and evaluated independently by Claude 3.5 Opus acting as the `adversarial-reviewer`. Three critical qualitative insights emerged:
+All 32 implementation diffs were stripped of model metadata, randomly mapped to anonymous slots (`arm_1` through `arm_4` per task in `/tmp/t6-bench/blind/mapping.json`), and evaluated independently by `claude-opus-5-5` acting as the `adversarial-reviewer`. Three critical qualitative insights emerged:
 
 ### Finding 1: S1 Benchmark Integrity (Flash Cheated via Git History)
 On Task S1 (`claude-failover-proxy`), Arm A (`flash_high`) achieved what appeared to be an abnormally fast run (35 messages, 139.3s duration, $0.50 cost). Inspection of the raw execution transcript (`goose_stdout.txt`) revealed that Arm A executed:
@@ -218,29 +218,31 @@ To verify that Helium's 70% wall-clock duration reduction was genuine algorithmi
 
 ### Traffic Routing & Backend Isolation
 
-| Arm | Model | Total Requests | `vertex-gemini` | `agy` (Enterprise Flat-Rate) |
+| Arm | Model | Recorded `cfp` Routes | `vertex-gemini` | `agy` (Enterprise Flat-Rate) |
 |---|---|:---:|:---:|:---:|
-| **Arm A** | `gemini-3.8-flash` | 490 reqs | 490 (100%) | 0 (0%) |
-| **Arm B** | `gemini-4-hydrogen` | 250 reqs | 250 (100%) | 0 (0%) |
-| **Arm C** | `gemini-helium` (high) | 188 reqs | 0 (0%) | 188 (100%) |
-| **Arm D** | `gemini-helium` (med) | 196 reqs | 0 (0%) | 196 (100%) |
+| **Arm A** | `gemini-3.8-flash` | 490 reqs (W2–W4, S1–S4)\* | 490 (100%) | 0 (0%) |
+| **Arm B** | `gemini-4-hydrogen` | 250 reqs (W2–W4, S1–S4)\* | 250 (100%) | 0 (0%) |
+| **Arm C** | `gemini-helium` (high) | 188 reqs (all 8 tasks) | 0 (0%) | 188 (100%) |
+| **Arm D** | `gemini-helium` (med) | 196 reqs (all 8 tasks) | 0 (0%) | 196 (100%) |
 
-Per PR #1205, `gemini-helium` routes through `cfp` to `agy` first.
+*\*W1 Arms A and B (102 Flash turns, 37 Hydrogen turns) ran during the initial pilot before the harness was updated to count `cfp` `route` events independently of `usage` events (Vertex passthrough requests emit `route` without `usage` in `events.jsonl`), so `cfp` route telemetry for A and B covers 7/8 tasks (W2–W4, S1–S4). Error counts in §3 combine `events.jsonl` joined `usage` status codes with goose exit codes (all 32 runs exited 0) and stderr inspection (zero HTTP 4xx/5xx or schema error signatures across all 32 runs).*
+
+Per PR #1205, `gemini-helium` routes through `cfp` to `agy` first (on `goose-serve` when `aigateway` is enabled).
 
 ### Per-Request Elapsed Latency Distribution
 
 | Model / Route | Backend | Median Latency | p90 Latency |
 |---|---|:---:|:---:|
-| `gemini-3.8-flash` | `vertex-gemini` | 2.66s | 8.42s |
+| `gemini-3.8-flash` | `vertex-gemini` | 2.66s | 17.09s |
 | `gemini-4-hydrogen` | `vertex-gemini` | 2.54s | 13.79s |
-| `gemini-helium` (medium) | `agy` | 2.22s | 11.85s |
+| `gemini-helium` (medium) | `agy` | 2.22s | 13.73s |
 | `gemini-helium` (high) | `agy` | 2.11s | 22.07s |
 
 ### Latency Conclusion
 Individual request turnaround times were comparable across all backends (median 2.11s–2.66s). In fact, at the 90th percentile, `gemini-helium` (`high`) on `agy` (22.07s) was **slower** than `gemini-4-hydrogen` on Vertex (13.79s) due to deep reasoning pauses.
 
-The 70% wall-clock speedup achieved by `gemini-helium` (`high`) (579.9s → 176.7s) was **not** caused by backend network latency. It was driven entirely by:
-1. **68% Fewer Assistant Messages / Calls:** 188 total calls for Helium (`high`) vs 592 for Flash (`high`).
+The 70% wall-clock speedup achieved by `gemini-helium` (`high`) (579.9s → 176.7s) was **not** caused by backend network latency. It was driven by:
+1. **68% Fewer Assistant LLM Turns (across all 8 tasks in `sessions.db`):** 188 total turns for Helium (`high`) vs 592 for Flash (`high`).
 2. **76% Fewer Input Tokens:** 11.87M input tokens for Helium (`high`) vs 49.94M for Flash (`high`), eliminating repetitive tool-calling cycles and context re-reads.
 
 ---
@@ -279,8 +281,8 @@ To establish whether `spec-reviewer` can be safely downgraded from `high` to `lo
 | **F4_S3** | **FAIL** | Defect: Removed `finished_sids()` filter from `open_item_quiet_sids` | **TIMEOUT (180s)** | FAIL (31.1s) | FAIL (10.5s) | FAIL (36.2s) | **FAIL (9.2s)** |
 
 ### Spec-Reviewer Conclusion
-`gemini-helium` at `low` thinking effort is the definitive winner for `spec-reviewer`:
-- Achieved **100% precision and 100% recall** across all clean and planted-defect cases.
+`gemini-helium` at `low` thinking effort is the best speed/cost choice for `spec-reviewer` (with mandatory pre-PR `claude-opus-5-5` `adversarial-reviewer` as the quality backstop):
+- Matched the 8/8 ceiling of `helium_high`, `hydrogen_high`, and `hydrogen_low` across all 4 clean and 4 single-omission planted-defect cases (n=1 per cell).
 - Operates at **12.8s median** duration — **3.5x faster** than `helium_high` (45.4s) and **6.9x faster** than baseline `flash_high` (88.4s).
 - Slashes per-review list cost to **$0.038 / run** (a 75% cost reduction vs baseline Flash).
 - Avoids the timeout failure mode exhibited by `flash_high` on F4_S3.

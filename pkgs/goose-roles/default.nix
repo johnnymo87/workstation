@@ -4,8 +4,10 @@
 # recipe files with O_NOFOLLOW, so per-file home-manager symlinks are skipped.
 #
 # sonnetModel: the sonnet-tier roles (implementer, code-reviewer, spec-reviewer)
-# run gemini-helium on gcp_vertex_ai (routed agy-first via cfp, with Vertex
-# spillover; T6 benchmark winner, bead workstation-aty9.2.6). On the anthropic
+# run gemini-helium on gcp_vertex_ai (under goose-serve with aigateway enabled,
+# routed agy-first via cfp :8789 with Vertex spillover; CLI/sandbox goose
+# reads GCP_VERTEX_GEMINI_HOST=:8080 from goose-config.nix -> aigateway ->
+# Vertex; T6 benchmark winner, bead workstation-aty9.2.6). On the anthropic
 # provider (devbox) there is no Gemini; those roles run claude-sonnet-5-5,
 # served by cfp-shaper -> TeamClaude. Jonathan 2026-11-23, workstation-6w7i.29:
 # "devbox goose SDD agents should run Sonnet too". (Sonnet 404s on Vertex,
