@@ -49,13 +49,43 @@ Your final message is your whole report to the caller."""
 IMPLEMENTER_MAX_TURNS = 250
 READ_ONLY_MAX_TURNS = 80
 
+DEFAULT_THINKING_EFFORT = "high"
+
 # settings.thinking_effort (goose fork patch, workstation-6w7i.20) overrides the
 # effort a delegate would otherwise inherit from its lead (INHERITED_SESSION_PARAM_KEYS).
-# Every role runs high, as opencode's SDD roles (variant high) and reviewers do, so
-# a worker lead launched at medium (`honk launch --effort medium`) does not drag its
-# roles down. An older goose ignores the unknown key silently, so default.nix
-# probes that the pinned goose knows it (a bogus value must fail validation).
-ROLE_THINKING_EFFORT = "high"
+#
+# Per T6 benchmark (docs/plans/2026-12-20-sdd-helium-benchmark.md § 1 & § 6):
+# spec-reviewer achieved 8/8 (100% precision/recall) at low thinking effort in 12.8s
+# (3.5x faster than high at 45.4s, 6.9x faster than Flash at 88.4s) at $0.038/run.
+# All other SDD roles (implementer, code-reviewer, oracle, adversarial-reviewer)
+# run high thinking effort for maximum architectural depth, reasoning pauses, and
+# edge-case detection. Twin roles (oracle-*, adversarial-reviewer-*) inherit their
+# base role's high thinking effort.
+#
+# Scope fence (R5): spec-reviewer runs at "low" ONLY for Gemini models on
+# gcp_vertex_ai. On the anthropic provider (devbox, claude-sonnet-5-5), all roles
+# remain at "high" so devbox has zero diff in its generated role YAML files.
+ROLE_THINKING_EFFORT = {
+    "oracle": "high",
+    "adversarial-reviewer": "high",
+    "code-reviewer": "high",
+    "implementer": "high",
+    "spec-reviewer": "low",
+}
+
+
+def resolve_thinking_effort(role, role_model, role_provider):
+    base_role = role
+    for base in TWIN_BASES:
+        if role.startswith(f"{base}-"):
+            base_role = base
+            break
+    effort = ROLE_THINKING_EFFORT.get(base_role, DEFAULT_THINKING_EFFORT)
+    # R5 scope fence: anthropic / non-Gemini models (e.g. devbox claude-sonnet-5-5)
+    # remain at high so devbox has zero diff in generated role YAMLs.
+    if effort == "low" and not role_model.startswith("gemini-"):
+        return "high"
+    return effort
 
 
 class GenError(Exception):
@@ -209,7 +239,7 @@ def build_role(role, text, *, ro_shell_cmd, provider, opus_model, sonnet_model,
         "settings": {"goose_provider": role_provider,
                      "goose_model": role_model,
                      "max_turns": READ_ONLY_MAX_TURNS if ro else IMPLEMENTER_MAX_TURNS,
-                     "thinking_effort": ROLE_THINKING_EFFORT},
+                     "thinking_effort": resolve_thinking_effort(role, role_model, role_provider)},
     }
 
 
