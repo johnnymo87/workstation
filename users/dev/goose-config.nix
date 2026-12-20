@@ -108,8 +108,8 @@ let
   } // lib.optionalAttrs isCloudbox {
     # Every goose here that is NOT goose-serve (the interactive CLI, honk's
     # sandbox serve) reads these from config.yaml. Without the Gemini host the
-    # sonnet-tier roles (gemini-3.8-flash, pkgs/goose-roles) would follow
-    # GCP_VERTEX_HOST into cfp, which is Claude-only. goose-serve sets the same
+    # sonnet-tier roles (gemini-helium, pkgs/goose-roles) would follow
+    # GCP_VERTEX_HOST into cfp. goose-serve sets the same
     # three by env (hosts/cloudbox, where env outranks this file), deriving the
     # Gemini host from the aigateway intent flag; this file has no such gate, so
     # with the gateway disabled a CLI Gemini delegate fails loudly rather than

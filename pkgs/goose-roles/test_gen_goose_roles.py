@@ -38,7 +38,7 @@ permission:
 Review.
 """
 KW = dict(ro_shell_cmd="/nix/store/x-ro-shell/bin/ro-shell", provider="gcp_vertex_ai",
-          opus_model="claude-opus-5-5", sonnet_model="claude-opus-5-5")
+          opus_model="claude-opus-5-5", sonnet_model="gemini-helium")
 
 DEFAULT_TWINS = {
     "astra": {
@@ -202,14 +202,14 @@ class GenTest(unittest.TestCase):
 
     def test_gemini_worker_model(self):
         # cloudbox: sonnet-tier roles run Gemini on gcp_vertex_ai.
-        kw = dict(KW, sonnet_model="gemini-3.8-flash")
-        self.assertEqual(g.build_role("implementer", RW, **kw)["settings"]["goose_model"], "gemini-3.8-flash")
+        kw = dict(KW, sonnet_model="gemini-helium")
+        self.assertEqual(g.build_role("implementer", RW, **kw)["settings"]["goose_model"], "gemini-helium")
         self.assertEqual(g.build_role("oracle", RO, **kw)["settings"]["goose_model"], "claude-opus-5-5")
 
     def test_gemini_needs_vertex_provider(self):
         # The anthropic provider (devbox) cannot serve Gemini; the role would fail every delegate.
         with self.assertRaises(g.GenError):
-            g.build_role("implementer", RW, **dict(KW, provider="anthropic", sonnet_model="gemini-3.8-flash"))
+            g.build_role("implementer", RW, **dict(KW, provider="anthropic", sonnet_model="gemini-helium"))
 
     def test_unscoped_recipe_is_read_only_set(self):
         u = g.build_unscoped(KW["ro_shell_cmd"])
@@ -235,7 +235,8 @@ class GenTest(unittest.TestCase):
             ro = "ro-shell" in [e["name"] for e in r["extensions"]]
             self.assertEqual(ro, role != "implementer", role)
             self.assertEqual(r["settings"]["max_turns"], 80 if ro else 250, role)
-            self.assertEqual(r["settings"]["thinking_effort"], "high", role)
+            expected_effort = "low" if role == "spec-reviewer" else "high"
+            self.assertEqual(r["settings"]["thinking_effort"], expected_effort, role)
         self.assertTrue(os.path.isfile(os.path.join(out, "unscoped.yaml")))
 
     def test_unreachable_provider_rejected(self):
@@ -256,6 +257,33 @@ class GenTest(unittest.TestCase):
             self.skipTest("set DEPLOYED_TWINS_JSON")
         return json.loads(raw)
 
+    def test_role_thinking_effort(self):
+        # Per T6 benchmark (docs/plans/2026-12-20-sdd-helium-benchmark.md):
+        # spec-reviewer on gcp_vertex_ai (gemini-helium) gets low thinking effort;
+        # implementer, code-reviewer, oracle, adversarial-reviewer (and twins) get high.
+        # On anthropic (devbox), all roles keep high (R5 scope fence).
+        vertex_kw = dict(KW, provider="gcp_vertex_ai", sonnet_model="gemini-helium", opus_model="claude-opus-5-5")
+        anthropic_kw = dict(KW, provider="anthropic", sonnet_model="claude-sonnet-5-5", opus_model="claude-opus-5-5")
+
+        # gcp_vertex_ai (cloudbox)
+        self.assertEqual(g.build_role("spec-reviewer", RW, **vertex_kw)["settings"]["thinking_effort"], "low")
+        for role, src in [("implementer", RW), ("code-reviewer", EXAMPLES), ("oracle", RO), ("adversarial-reviewer", RO)]:
+            self.assertEqual(g.build_role(role, src, **vertex_kw)["settings"]["thinking_effort"], "high", role)
+
+        # twins on gcp_vertex_ai get high
+        for twin_name in ("astra", "fable"):
+            r_twin = g.build_role("oracle", RO, twin=twin_name, twin_cfg=DEFAULT_TWINS[twin_name], **vertex_kw)
+            self.assertEqual(r_twin["settings"]["thinking_effort"], "high", f"oracle-{twin_name}")
+            r_adv_twin = g.build_role("adversarial-reviewer", RO, twin=twin_name, twin_cfg=DEFAULT_TWINS[twin_name], **vertex_kw)
+            self.assertEqual(r_adv_twin["settings"]["thinking_effort"], "high", f"adversarial-reviewer-{twin_name}")
+
+        # anthropic (devbox) — all roles remain high
+        for role, src in [("spec-reviewer", RW), ("implementer", RW), ("code-reviewer", EXAMPLES), ("oracle", RO), ("adversarial-reviewer", RO)]:
+            self.assertEqual(g.build_role(role, src, **anthropic_kw)["settings"]["thinking_effort"], "high", f"devbox-{role}")
+        for twin_name in ("astra", "fable"):
+            r_twin = g.build_role("oracle", RO, twin=twin_name, twin_cfg=DEFAULT_TWINS[twin_name], **anthropic_kw)
+            self.assertEqual(r_twin["settings"]["thinking_effort"], "high", f"devbox-oracle-{twin_name}")
+
     def test_deployed_roles_model_per_host(self):
         # The sonnet-tier roles mirror the host's worker tier: cloudbox Gemini
         # via the gateway; devbox claude-sonnet-5-5 (Jonathan 2026-11-23,
@@ -268,7 +296,7 @@ class GenTest(unittest.TestCase):
         twins = self._load_deployed_twins()
         sonnet_tier = {"implementer", "code-reviewer", "spec-reviewer"}
         host_cfg = {
-            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-3.8-flash"),
+            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-helium"),
             "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}, "claude-sonnet-5-5"),
         }
         for var, (base_provider, avail, sonnet_model) in host_cfg.items():
@@ -284,6 +312,31 @@ class GenTest(unittest.TestCase):
                 with self.subTest(host=var, role=role):
                     with open(os.path.join(roles_dir, f"{role}.yaml")) as fh:
                         self.assertEqual(yaml.safe_load(fh)["settings"]["goose_model"], want_model)
+
+    def test_deployed_roles_thinking_effort_per_host(self):
+        missing = [k for k in ("DEPLOYED_ROLES_DEVBOX", "DEPLOYED_ROLES_CLOUDBOX") if not os.environ.get(k)]
+        if missing:
+            self.skipTest(f"set {', '.join(missing)}")
+        # cloudbox: spec-reviewer is low, all other roles are high
+        cloudbox_dir = os.path.join(os.environ["DEPLOYED_ROLES_CLOUDBOX"], "roles")
+        for fname in os.listdir(cloudbox_dir):
+            if not fname.endswith(".yaml"):
+                continue
+            role_name = fname[:-5]
+            with open(os.path.join(cloudbox_dir, fname)) as fh:
+                data = yaml.safe_load(fh)
+            want = "low" if role_name == "spec-reviewer" else "high"
+            self.assertEqual(data["settings"]["thinking_effort"], want, f"cloudbox {role_name}")
+
+        # devbox: all roles must be high (R5 scope fence)
+        devbox_dir = os.path.join(os.environ["DEPLOYED_ROLES_DEVBOX"], "roles")
+        for fname in os.listdir(devbox_dir):
+            if not fname.endswith(".yaml"):
+                continue
+            role_name = fname[:-5]
+            with open(os.path.join(devbox_dir, fname)) as fh:
+                data = yaml.safe_load(fh)
+            self.assertEqual(data["settings"]["thinking_effort"], "high", f"devbox {role_name}")
 
     def test_deployed_roles_provider_per_host(self):
         # What home-manager actually deploys on each host (flake check wiring):

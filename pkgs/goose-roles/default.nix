@@ -4,15 +4,16 @@
 # recipe files with O_NOFOLLOW, so per-file home-manager symlinks are skipped.
 #
 # sonnetModel: the sonnet-tier roles (implementer, code-reviewer, spec-reviewer)
-# run gemini-3.8-flash on gcp_vertex_ai. goose-serve sends Gemini to aigateway
-# (GCP_VERTEX_GEMINI_HOST, hosts/cloudbox) and Claude to cfp (GCP_VERTEX_HOST,
-# Claude-only), bead workstation-tzzk. On the anthropic provider (devbox) there
-# is no Gemini; those roles run claude-sonnet-5-5, served by cfp-shaper ->
-# TeamClaude. Jonathan 2026-11-23, workstation-6w7i.29: "devbox goose SDD agents
-# should run Sonnet too". (Sonnet 404s on Vertex, 2026-10-09, which is why
-# gcp_vertex_ai has no Sonnet fallback; that does not apply to the anthropic
-# route.) gen_goose_roles.py refuses a Gemini role on any provider but
-# gcp_vertex_ai.
+# run gemini-helium on gcp_vertex_ai (under goose-serve with aigateway enabled,
+# routed agy-first via cfp :8789 with Vertex spillover; CLI/sandbox goose
+# reads GCP_VERTEX_GEMINI_HOST=:8080 from goose-config.nix -> aigateway ->
+# Vertex; T6 benchmark winner, bead workstation-aty9.2.6). On the anthropic
+# provider (devbox) there is no Gemini; those roles run claude-sonnet-5-5,
+# served by cfp-shaper -> TeamClaude. Jonathan 2026-11-23, workstation-6w7i.29:
+# "devbox goose SDD agents should run Sonnet too". (Sonnet 404s on Vertex,
+# 2026-10-09, which is why gcp_vertex_ai has no Sonnet fallback; that does not
+# apply to the anthropic route.) gen_goose_roles.py refuses a Gemini role on any
+# provider but gcp_vertex_ai.
 #
 # provider: written into every role as settings.goose_provider, which OUTRANKS
 # GOOSE_SUBAGENT_PROVIDER and the delegate call's own provider argument
@@ -36,7 +37,7 @@
 { lib, runCommand, python3, ro-shell, goose, agentsDir,
   provider ? "gcp_vertex_ai",
   opusModel ? "claude-opus-5-5",
-  sonnetModel ? (if provider == "gcp_vertex_ai" then "gemini-3.8-flash" else "claude-sonnet-5-5"),
+  sonnetModel ? (if provider == "gcp_vertex_ai" then "gemini-helium" else "claude-sonnet-5-5"),
   twins ? (import ../../users/dev/agent-twin-models.nix),
   availableProviders ? [ provider (import ../../users/dev/codex-lb-models.nix).provider ] }:
 
