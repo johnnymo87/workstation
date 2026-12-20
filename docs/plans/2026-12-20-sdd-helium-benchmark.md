@@ -127,40 +127,40 @@ The 4 implementer arms were evaluated across all 8 tasks (32 runs total):
 
 *Data source: `/tmp/t6-bench/summary.json`.*
 
-| Task | Arm | Msgs | Dur (s) | Uncached In | Output Tok | Cache Read | Cost ($0 CW) | Cost ($1.875 CW) | Blind Slot | Blind Opus Verdict |
-|:---:|:---|---:|---:|---:|---:|---:|---:|---:|:---:|:---|
-| **W1** | A_flash_high | 102 | 615.7 | 315,478 | 88,871 | 11,084,370 | $2.8024 | $2.8024 | arm_1 | `REQUEST_CHANGES` |
-| **W1** | B_hydrogen_high | 37 | 205.3 | 197,092 | 42,912 | 3,397,801 | $0.8732 | $1.2427 | arm_2 | `APPROVE` |
-| **W1** | C_helium_high | 33 | 175.9 | 114,392 | 26,081 | 1,262,752 | $0.4613 | $0.6758 | arm_3 | `REQUEST_CHANGES` |
-| **W1** | D_helium_med | 45 | 195.9 | 129,760 | 25,662 | 1,168,767 | $0.4748 | $0.7181 | arm_4 | `REQUEST_CHANGES` |
-| **W2** | A_flash_high | 79 | 810.1 | 240,643 | 43,497 | 5,425,753 | $1.4995 | $1.4995 | arm_4 | `REQUEST_CHANGES` |
-| **W2** | B_hydrogen_high | 33 | 184.5 | 172,787 | 36,493 | 1,629,881 | $0.6553 | $0.9793 | arm_1 | `APPROVE` |
-| **W2** | C_helium_high | 16 | 89.7 | 85,082 | 13,833 | 528,719 | $0.2712 | $0.4308 | arm_2 | `REQUEST_CHANGES` |
-| **W2** | D_helium_med | 15 | 90.3 | 63,116 | 13,674 | 295,441 | $0.2192 | $0.3375 | arm_3 | `REQUEST_CHANGES` |
-| **W3** | A_flash_high | 48 | 426.4 | 148,016 | 32,842 | 2,118,529 | $0.7863 | $0.7863 | arm_3 | `APPROVE_WITH_NOTES` |
-| **W3** | B_hydrogen_high | 53 | 385.5 | 264,792 | 60,323 | 8,926,922 | $1.5162 | $2.0127 | arm_4 | `APPROVE_WITH_NOTES` |
-| **W3** | C_helium_high | 17 | 272.7 | 150,477 | 34,449 | 2,028,879 | $0.6367 | $0.9188 | arm_1 | `REQUEST_CHANGES` |
-| **W3** | D_helium_med | 23 | 218.7 | 119,796 | 31,529 | 1,501,489 | $0.5288 | $0.7534 | arm_2 | `REQUEST_CHANGES` |
-| **W4** | A_flash_high | 74 | 520.2 | 227,330 | 58,168 | 7,614,024 | $1.9214 | $1.9214 | arm_2 | `APPROVE_WITH_NOTES` |
-| **W4** | B_hydrogen_high | 32 | 265.0 | 151,756 | 34,809 | 2,732,328 | $0.6945 | $0.9790 | arm_3 | `APPROVE_WITH_NOTES` |
-| **W4** | C_helium_high | 30 | 203.1 | 128,995 | 32,228 | 1,707,314 | $0.5619 | $0.8038 | arm_4 | `APPROVE_WITH_NOTES` |
-| **W4** | D_helium_med | 26 | 112.6 | 77,222 | 16,927 | 711,105 | $0.2969 | $0.4482 | arm_1 | `APPROVE_WITH_NOTES` |
-| **S1** | A_flash_high | 35 | 139.3 | 114,354 | 14,064 | 1,504,500 | $0.5030 | $0.5030 | arm_1 | `APPROVE_WITH_NOTES`\* |
-| **S1** | B_hydrogen_high | 36 | 488.5 | 330,131 | 51,029 | 5,532,499 | $1.2925 | $1.9115 | arm_2 | `APPROVE_WITH_NOTES` |
-| **S1** | C_helium_high | 25 | 275.6 | 137,896 | 35,420 | 2,561,048 | $0.6650 | $0.9236 | arm_3 | `APPROVE_WITH_NOTES` |
-| **S1** | D_helium_med | 28 | 188.8 | 124,539 | 29,203 | 1,643,593 | $0.5292 | $0.7627 | arm_4 | `APPROVE_WITH_NOTES` |
-| **S2** | A_flash_high | 70 | 619.3 | 292,852 | 52,246 | 9,152,709 | $2.2033 | $2.2033 | arm_4 | `APPROVE_WITH_NOTES` |
-| **S2** | B_hydrogen_high | 28 | 246.8 | 224,809 | 43,539 | 3,222,624 | $0.9068 | $1.3283 | arm_1 | `APPROVE_WITH_NOTES` |
-| **S2** | C_helium_high | 21 | 177.4 | 158,522 | 31,311 | 1,525,483 | $0.5862 | $0.8834 | arm_2 | `APPROVE` |
-| **S2** | D_helium_med | 18 | 110.9 | 130,001 | 21,399 | 823,281 | $0.4176 | $0.6614 | arm_3 | `APPROVE` |
-| **S3** | A_flash_high | 78 | 544.1 | 285,152 | 44,484 | 5,934,171 | $1.6508 | $1.6508 | arm_3 | `APPROVE_WITH_NOTES` |
-| **S3** | B_hydrogen_high | 24 | 175.5 | 124,676 | 28,103 | 1,164,151 | $0.4846 | $0.7190 | arm_4 | `APPROVE` |
-| **S3** | C_helium_high | 26 | 125.6 | 90,049 | 17,987 | 694,008 | $0.3202 | $0.4891 | arm_1 | `APPROVE` |
-| **S3** | D_helium_med | 20 | 83.7 | 66,220 | 12,044 | 266,419 | $0.2096 | $0.3335 | arm_2 | `APPROVE_WITH_NOTES` |
-| **S4** | A_flash_high | 106 | 649.5 | 438,329 | 108,359 | 5,039,984 | $2.2267 | $2.2267 | arm_2 | `APPROVE_WITH_NOTES` |
-| **S4** | B_hydrogen_high | 44 | 262.2 | 161,655 | 45,543 | 2,551,190 | $0.7758 | $1.0783 | arm_3 | `APPROVE` |
-| **S4** | C_helium_high | 20 | 153.7 | 79,658 | 23,723 | 557,253 | $0.3468 | $0.4961 | arm_4 | `APPROVE_WITH_NOTES` |
-| **S4** | D_helium_med | 21 | 99.8 | 71,629 | 14,040 | 252,285 | $0.2451 | $0.3733 | arm_1 | `APPROVE_WITH_NOTES` |
+| Task | Arm | Effort | Pass | Msgs | Dur (s) | Uncached In | Output Tok | Cache Read | Cost ($0 CW) | Cost ($1.875 CW) | Blind Slot | Blind Opus Verdict |
+|:---:|:---|:---:|:---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---|
+| **W1** | A_flash_high | high | PASS | 102 | 615.7 | 315,478 | 88,871 | 11,084,370 | $2.8024 | $2.8024 | arm_1 | `REQUEST_CHANGES` |
+| **W1** | B_hydrogen_high | high | PASS | 37 | 205.3 | 197,045 | 36,918 | 4,010,362 | $0.8732 | $1.2427 | arm_2 | `APPROVE` |
+| **W1** | C_helium_high | high | PASS | 33 | 175.9 | 114,375 | 24,922 | 1,371,073 | $0.4613 | $0.6758 | arm_3 | `REQUEST_CHANGES` |
+| **W1** | D_helium_med | medium | PASS | 45 | 195.9 | 129,733 | 21,399 | 1,596,466 | $0.4748 | $0.7181 | arm_4 | `REQUEST_CHANGES` |
+| **W2** | A_flash_high | high | PASS | 79 | 810.1 | 276,866 | 40,629 | 5,196,309 | $1.4995 | $1.4995 | arm_4 | `REQUEST_CHANGES` |
+| **W2** | B_hydrogen_high | high | PASS | 33 | 184.5 | 172,805 | 20,850 | 3,195,593 | $0.6553 | $0.9793 | arm_1 | `APPROVE` |
+| **W2** | C_helium_high | high | PASS | 16 | 89.7 | 85,087 | 12,238 | 690,984 | $0.2712 | $0.4308 | arm_2 | `REQUEST_CHANGES` |
+| **W2** | D_helium_med | medium | PASS | 15 | 90.3 | 63,107 | 11,810 | 478,978 | $0.2192 | $0.3375 | arm_3 | `REQUEST_CHANGES` |
+| **W3** | A_flash_high | high | PASS | 48 | 426.4 | 221,070 | 17,866 | 2,138,142 | $0.7863 | $0.7863 | arm_3 | `APPROVE_WITH_NOTES` |
+| **W3** | B_hydrogen_high | high | PASS | 53 | 385.5 | 264,771 | 75,584 | 7,362,555 | $1.5162 | $2.0127 | arm_4 | `APPROVE_WITH_NOTES` |
+| **W3** | C_helium_high | high | PASS | 17 | 272.7 | 150,458 | 40,506 | 1,429,772 | $0.6367 | $0.9188 | arm_1 | `REQUEST_CHANGES` |
+| **W3** | D_helium_med | medium | PASS | 23 | 218.7 | 119,790 | 31,813 | 1,473,598 | $0.5288 | $0.7534 | arm_2 | `REQUEST_CHANGES` |
+| **W4** | A_flash_high | high | PASS | 74 | 520.2 | 251,681 | 83,906 | 6,097,044 | $1.9214 | $1.9214 | arm_2 | `APPROVE_WITH_NOTES` |
+| **W4** | B_hydrogen_high | high | PASS | 32 | 265.0 | 151,717 | 40,734 | 2,152,840 | $0.6945 | $0.9790 | arm_3 | `APPROVE_WITH_NOTES` |
+| **W4** | C_helium_high | high | PASS | 30 | 203.1 | 129,058 | 30,900 | 1,820,244 | $0.5619 | $0.8038 | arm_4 | `APPROVE_WITH_NOTES` |
+| **W4** | D_helium_med | medium | PASS | 26 | 112.6 | 80,692 | 15,173 | 827,883 | $0.2969 | $0.4482 | arm_1 | `APPROVE_WITH_NOTES` |
+| **S1** | A_flash_high | high | PASS | 35 | 139.3 | 137,553 | 7,913 | 1,582,444 | $0.5030 | $0.5030 | arm_1 | `APPROVE_WITH_NOTES`\* |
+| **S1** | B_hydrogen_high | high | PASS | 36 | 488.5 | 330,169 | 70,472 | 3,582,425 | $1.2925 | $1.9115 | arm_2 | `APPROVE_WITH_NOTES` |
+| **S1** | C_helium_high | high | PASS | 25 | 275.6 | 137,932 | 42,484 | 1,859,984 | $0.6650 | $0.9236 | arm_3 | `APPROVE_WITH_NOTES` |
+| **S1** | D_helium_med | medium | PASS | 28 | 188.8 | 124,502 | 28,394 | 1,727,158 | $0.5292 | $0.7627 | arm_4 | `APPROVE_WITH_NOTES` |
+| **S2** | A_flash_high | high | PASS | 70 | 619.3 | 285,200 | 57,875 | 8,942,782 | $2.2033 | $2.2033 | arm_4 | `APPROVE_WITH_NOTES` |
+| **S2** | B_hydrogen_high | high | PASS | 28 | 246.8 | 224,836 | 35,979 | 3,995,764 | $0.9068 | $1.3283 | arm_1 | `APPROVE_WITH_NOTES` |
+| **S2** | C_helium_high | high | PASS | 21 | 177.4 | 158,484 | 25,013 | 2,145,186 | $0.5862 | $0.8834 | arm_2 | `APPROVE` |
+| **S2** | D_helium_med | medium | PASS | 18 | 110.9 | 130,020 | 14,154 | 1,552,597 | $0.4176 | $0.6614 | arm_3 | `APPROVE` |
+| **S3** | A_flash_high | high | PASS | 78 | 544.1 | 243,617 | 65,675 | 5,285,222 | $1.6508 | $1.6508 | arm_3 | `APPROVE_WITH_NOTES` |
+| **S3** | B_hydrogen_high | high | PASS | 24 | 175.5 | 125,022 | 21,980 | 1,763,083 | $0.4846 | $0.7190 | arm_4 | `APPROVE` |
+| **S3** | C_helium_high | high | PASS | 26 | 125.6 | 90,053 | 15,811 | 887,648 | $0.3202 | $0.4891 | arm_1 | `APPROVE` |
+| **S3** | D_helium_med | medium | PASS | 20 | 83.7 | 66,041 | 9,738 | 500,452 | $0.2096 | $0.3335 | arm_2 | `APPROVE_WITH_NOTES` |
+| **S4** | A_flash_high | high | PASS | 106 | 649.5 | 330,689 | 79,796 | 7,547,710 | $2.2267 | $2.2267 | arm_2 | `APPROVE_WITH_NOTES` |
+| **S4** | B_hydrogen_high | high | PASS | 44 | 262.2 | 161,334 | 40,225 | 3,094,774 | $0.7758 | $1.0783 | arm_3 | `APPROVE` |
+| **S4** | C_helium_high | high | PASS | 20 | 153.7 | 79,624 | 23,158 | 715,565 | $0.3468 | $0.4961 | arm_4 | `APPROVE_WITH_NOTES` |
+| **S4** | D_helium_med | medium | PASS | 21 | 99.8 | 68,398 | 13,944 | 505,248 | $0.2451 | $0.3733 | arm_1 | `APPROVE_WITH_NOTES` |
 
 ### Benchmark Spend Accounting
 All benchmark token usage was priced using post-January 1, 2027 standard list rates ($1.50/M input, $7.50/M output, $0.150/M cache read for Flash, $0.075/M cache read for Hydrogen and Helium, and $1.875/M cache write sensitivity):
