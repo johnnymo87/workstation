@@ -111,6 +111,21 @@
 #  28. goose serve glibc arena cap + periodic malloc_trim on Linux: caps
 #      MALLOC_ARENA_MAX (when unset) and periodically trims freed heap pages on
 #      Linux to bound goose-serve RSS (johnnymo87/goose#57, patched-1.62.0.2+).
+#  30. search_session_history built-in tool + rolling-memory compaction receipt:
+#      ephemeral in-memory SQLite FTS5/BM25 search (with pure-Rust BM25 fallback,
+#      zero schema changes to sessions.db) scoped to the current session's
+#      folded/compacted rows (agent_visible = false, user_visible = true,
+#      audience-filtered), gated on a positive compaction/fold marker so
+#      unfolded sessions see zero tool-schema/cache/rendered-surface diff;
+#      appends a one-line searchable-history receipt to rolling::fold_rows
+#      recall prompts (johnnymo87/goose#66, patched-1.64.0.2+, workstation-6w7i.27.26).
+#  31. OversizedMessageGuardOperation: head+tail-clamps runaway single message
+#      parts (Text, ToolResponse text/error/structured_content, answered
+#      ToolRequest args) in place before rolling memory, compaction, or
+#      inference using (context_limit / 4).clamp(4_000, 100_000) tokens (* 4
+#      chars; GOOSE_OVERSIZED_MESSAGE_MAX_TOKENS override, 0 disables), sitting
+#      above developer/shell.rs's 50KB limit so it never duplicates shell
+#      truncation (johnnymo87/goose#67, #69, patched-1.64.0.2+, workstation-6w7i.27.26).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
