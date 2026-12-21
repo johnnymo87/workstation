@@ -25,8 +25,9 @@
 #
 # GUARDS (each skips with exit 0 and a status.json outcome, no model call):
 # busy, held (circuit breaker), fetch-failed, stale-root (agentos/, agent_spec/,
-# bin/journal-curator, bin/goose-sandbox, scripts/skill_auditor/relay.py or
-# scripts/tec/history_shell.py differ from origin/main
+# bin/journal-curator, bin/goose-sandbox, scripts/skill_auditor/relay.py,
+# scripts/tec/history_shell.py, docs/rules/ or scripts/docs/rules_bundle.py
+# differ from origin/main
 # after the run's own fast-forward of the root, which refuses on local commits or
 # edits in the way),
 # stack-down (DB, proxy, the goose model proxy 127.0.0.1:3457 or the history
@@ -116,7 +117,7 @@ lib.mkIf isDevbox {
       GOOSE_PROXY_ADDR="''${EM_JOURNAL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
       HS_SOCK="''${AGENTOS_HISTORY_SHELL_SOCKET:-/run/em-history-shell/sock}"
       # The curator's own code and rules; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/journal-curator bin/goose-sandbox scripts/skill_auditor/relay.py scripts/tec/history_shell.py)
+      WATCHED=(agentos agent_spec bin/journal-curator bin/goose-sandbox scripts/skill_auditor/relay.py scripts/tec/history_shell.py docs/rules scripts/docs/rules_bundle.py)
 
       log() { echo "[em-journal-curator $MODE] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
