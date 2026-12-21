@@ -90,6 +90,10 @@ RATES: dict[tuple[str, str], object] = {
     # fetched 2026-09-22. The explicit row matters — rate_for's longest-prefix
     # fallback would otherwise match "claude-opus-5" and silently overprice by 25%.
     ("anthropic", "claude-opus-5-5"):            {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5},
+    # claude-opus-5-6 (released 2026-12-21) keeps opus-5-5's flat rates (4/20,
+    # cache 0.20/5). Explicit row prevents longest-prefix fallback onto opus-5.
+    # Source: platform.claude.com/docs/en/models/opus-5-6/overview (2026-12-21).
+    ("anthropic", "claude-opus-5-6"):            {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5},
     ("anthropic", "claude-opus-4-8"):              {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25},
     ("anthropic", "claude-opus-4-6"):              {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25},
     ("anthropic", "claude-sonnet-4-6"):            {"input": 3, "output": 15, "cache_read": 0.30, "cache_write": 3.75},
@@ -115,6 +119,9 @@ RATES: dict[tuple[str, str], object] = {
     # longest-prefix fallback. Source: platform.claude.com pricing, re-checked
     # 2026-11-19.
     ("anthropic", "claude-sonnet-5-5"):            {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5},
+    # claude-sonnet-5-6 (released 2026-12-21): same flat rates as sonnet-5-5
+    # (2/10, cache 0.10/2.5). Source: platform.claude.com/docs/en/models/sonnet-5-6/overview.
+    ("anthropic", "claude-sonnet-5-6"):            {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5},
     # claude-fable-5 (Fable 5, 1M ctx, new tokenizer): flagship tier with NO
     # introductory promo (unlike sonnet-5) — flat 10/50, cache 1/12.5 (5m write).
     # Export-controlled 2026-06, access restored 2026-07-01. Vertex resells at the
@@ -125,6 +132,8 @@ RATES: dict[tuple[str, str], object] = {
     ("google-vertex-anthropic", "claude-opus-5"):   {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25},
     # Vertex resells opus-5-5 at Anthropic's standard list (4/20, cache 0.20/5).
     ("google-vertex-anthropic", "claude-opus-5-5"): {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5},
+    # Vertex resells opus-5-6 at Anthropic's standard list (4/20, cache 0.20/5).
+    ("google-vertex-anthropic", "claude-opus-5-6"): {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5},
     ("google-vertex-anthropic", "claude-opus-4-8"):   {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25},
     ("google-vertex-anthropic", "claude-opus-4-6"):   {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25},
     ("google-vertex-anthropic", "claude-sonnet-4-6"): {"input": 3, "output": 15, "cache_read": 0.30, "cache_write": 3.75},
@@ -145,6 +154,8 @@ RATES: dict[tuple[str, str], object] = {
     # 2026-11-17). Without this row the id longest-prefixes onto the
     # claude-sonnet-5 row above.
     ("google-vertex-anthropic", "claude-sonnet-5-5"): {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5},
+    # Vertex resells sonnet-5-6 at Anthropic's list (2/10, cache 0.10/2.50).
+    ("google-vertex-anthropic", "claude-sonnet-5-6"): {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5},
     # Vertex charges Anthropic's standard list for fable-5 (same 10/50/1/12.5 as
     # the first-party entry above; no intro promo to flip). cloudbox claude traffic
     # takes this route (claude-failover-proxy -> aigateway -> Vertex).

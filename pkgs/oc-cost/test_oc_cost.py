@@ -268,6 +268,24 @@ class TestRateBookAndCostForMessage(unittest.TestCase):
             self.assertEqual(e["cache_read"], 0.20, prov)
             self.assertEqual(e["cache_write"], 5, prov)
 
+    def test_opus_5_6_and_sonnet_5_6_priced_exactly(self):
+        for prov, mid in (("anthropic", "claude-opus-5-6"),
+                          ("google-vertex-anthropic", "claude-opus-5-6@default")):
+            e = oc_cost.rate_for(prov, mid)
+            self.assertIsNotNone(e, prov)
+            self.assertEqual(e["input"], 4, prov)
+            self.assertEqual(e["output"], 20, prov)
+            self.assertEqual(e["cache_read"], 0.20, prov)
+            self.assertEqual(e["cache_write"], 5, prov)
+        for prov, mid in (("anthropic", "claude-sonnet-5-6"),
+                          ("google-vertex-anthropic", "claude-sonnet-5-6@default")):
+            e = oc_cost.rate_for(prov, mid)
+            self.assertIsNotNone(e, prov)
+            self.assertEqual(e["input"], 2, prov)
+            self.assertEqual(e["output"], 10, prov)
+            self.assertEqual(e["cache_read"], 0.10, prov)
+            self.assertEqual(e["cache_write"], 2.5, prov)
+
     def test_haiku_5_5_base_tier_below_100k(self):
         # 99,999 tokens of context is the last base-tier request.
         for prov, mid in (("anthropic", "claude-haiku-5-5"),
