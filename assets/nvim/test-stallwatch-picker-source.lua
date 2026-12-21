@@ -99,7 +99,7 @@ do
   check(not vim.tbl_contains(list_argv, "--limit"), "ids mode sends no --limit")
   local i = vim.fn.index(list_argv, "--ids")
   check(i >= 0, "--ids present")
-  check(list_argv[i + 2] == "goose:20990101_1,gse_fixture_a1,gse_fixture_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,ses_fixture_t1",
+  check(list_argv[i + 2] == "goose:20990101_1,gse_fixture_a1,goose:20990101_a1,gse_fixture_a2,goose:20990101_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,goose:20990101_b1,ses_fixture_t1",
     "--ids is the deduped union of item and tagged ids, got " .. tostring(list_argv[i + 2]))
 end
 

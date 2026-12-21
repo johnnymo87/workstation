@@ -304,9 +304,9 @@ end
 do
   local u = model.union_ids(doc, TAGGED)
   check(table.concat(u, ",") ==
-    "goose:20990101_1,gse_fixture_a1,gse_fixture_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,goose:20990101_t1,goose:20990101_a1,goose:20990101_t2,goose:20990101_b1",
-    "union: item ids then tagged ids, deduped, got " .. table.concat(u, ","))
-  check(#model.union_ids(doc, nil) == 6, "no tagged map -> item ids only")
+    "goose:20990101_1,gse_fixture_a1,goose:20990101_a1,gse_fixture_a2,goose:20990101_a2,gse_fixture_arch,ses_fixture_gone,gse_fixture_b1,goose:20990101_b1,goose:20990101_t1,goose:20990101_t2",
+    "union: item ids (plus goose:<goose_id>) then tagged ids, deduped, got " .. table.concat(u, ","))
+  check(#model.union_ids(doc, nil) == 9, "no tagged map -> item ids plus goose_id rows only")
 end
 
 -- 8. SUBAGENT CHILD -> ROOT mapping via matched_ids.
@@ -749,6 +749,61 @@ do
   -- 3-arg call without prow still returns empty items on tail rows (backwards compatible)
   local all_no_prow = model.all_rows(ny_rows, cli_rows, { "goose:passive_session" })
   check(#all_no_prow == 1 and #all_no_prow[1].items == 0, "3-arg all_rows without prow keeps empty items")
+end
+
+-- 19. REAPED gse_ SESSIONS JOIN VIA s.goose_id (pigeon_session_id == nil on CLI row).
+do
+  local it_reaped_ny = {
+    fingerprint = "fp_reaped_ny",
+    kind = "decision",
+    text = "Needs you on a >7d reaped session",
+    sessions = {
+      { id = "gse_fixture_reaped_1", goose_id = "20990101_r1", title = "Item Title R1", directory = "/fixture/r1", directory_exists = true },
+    },
+  }
+  local it_reaped_passive = {
+    fingerprint = "fp_reaped_passive",
+    kind = "info",
+    text = "Passive item on a >7d reaped session",
+    sessions = {
+      { id = "gse_fixture_reaped_2", goose_id = "20990101_r2", title = "Item Title R2", directory = "/fixture/r2", directory_exists = true },
+    },
+  }
+  local it_old_payload = {
+    fingerprint = "fp_old_payload",
+    kind = "blocker",
+    text = "Older items.sh without goose_id field",
+    sessions = {
+      { id = "gse_fixture_old_unjoined", goose_id = vim.NIL, title = "Old Unjoined", directory = "/fixture/old", directory_exists = true },
+    },
+  }
+  local prog = {
+    needs_you_fps = { "fp_reaped_ny", "fp_old_payload" },
+    items = { it_reaped_ny, it_reaped_passive, it_old_payload },
+  }
+  -- CLI rows have pigeon_session_id = nil (pigeon reaped them after >7d idle).
+  local cli_rows = {
+    { id = "goose:20990101_r2", title = "CLI Title R2", directory = "/fixture/r2", effective_state = "idle", dir_missing = false },
+    { id = "goose:20990101_r1", title = "CLI Title R1", directory = "/fixture/r1", effective_state = "idle", dir_missing = false },
+  }
+  local by_id = model.index_rows(cli_rows)
+  local ny_rows = model.needs_you_rows(prog, by_id)
+  check(#ny_rows == 2, "reaped needs_you + old unjoined -> 2 needs_you rows")
+  check(ny_rows[1].id == "goose:20990101_r1" and ny_rows[1].joined == true,
+    "reaped gse_ joins via goose_id to CLI row goose:20990101_r1")
+  check(ny_rows[1].title == "CLI Title R1", "joined reaped row takes CLI title")
+  check(ny_rows[1].badge_kind == "decision", "joined reaped row preserves badge_kind")
+  check(ny_rows[2].id == "gse_fixture_old_unjoined" and ny_rows[2].joined == false,
+    "vim.NIL / missing goose_id gracefully falls back to unjoined row")
+
+  -- In all_rows: goose:20990101_r1 appears ONCE (pinned at top), NOT duplicated in tail;
+  -- goose:20990101_r2 appears ONCE in tail with passive preview item attached via goose_id.
+  local tagged = { "goose:20990101_r2", "goose:20990101_r1" }
+  local all = model.all_rows(ny_rows, cli_rows, tagged, prog, by_id)
+  check(ids(all) == "goose:20990101_r1,gse_fixture_old_unjoined,goose:20990101_r2",
+    "all_rows joins reaped gse_ with zero duplicates, got " .. ids(all))
+  check(#all[3].items == 1 and all[3].items[1] == it_reaped_passive and all[3].badge_kind == nil,
+    "tail row joins passive preview item via s.goose_id without pinning or badging")
 end
 
 print("LUA_TEST_OK " .. N)

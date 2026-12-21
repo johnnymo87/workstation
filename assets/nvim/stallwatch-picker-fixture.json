@@ -58,8 +58,8 @@
           "shadow_last_sent": "2026-01-01T11:00:00.000000+00:00",
           "answered_at": null,
           "sessions": [
-            { "id": "gse_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true },
-            { "id": "gse_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_a1", "goose_id": "20990101_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true },
+            { "id": "gse_fixture_a2", "goose_id": "20990101_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
           ]
         },
         {
@@ -75,7 +75,7 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "gse_fixture_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_a1", "goose_id": "20990101_a1", "directory": "/fixture/alpha/one", "title": "Fixture A1 (item title)", "directory_exists": true }
           ]
         },
         {
@@ -91,7 +91,7 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "gse_fixture_arch", "directory": "/fixture/alpha/arch", "title": "Fixture archived", "directory_exists": true }
+            { "id": "gse_fixture_arch", "goose_id": null, "directory": "/fixture/alpha/arch", "title": "Fixture archived", "directory_exists": true }
           ]
         },
         {
@@ -108,7 +108,7 @@
           "shadow_last_sent": null,
           "answered_at": "2026-01-01T07:30:00.000000+00:00",
           "sessions": [
-            { "id": "ses_fixture_gone", "directory": "/fixture/alpha/gone", "title": "", "directory_exists": false }
+            { "id": "ses_fixture_gone", "goose_id": null, "directory": "/fixture/alpha/gone", "title": "", "directory_exists": false }
           ]
         }
       ]
@@ -139,8 +139,8 @@
           "last_sent": null,
           "shadow_last_sent": null,
           "sessions": [
-            { "id": "gse_fixture_b1", "directory": "/fixture/beta/one", "title": "Fixture B1 (item title)", "directory_exists": true },
-            { "id": "gse_fixture_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
+            { "id": "gse_fixture_b1", "goose_id": "20990101_b1", "directory": "/fixture/beta/one", "title": "Fixture B1 (item title)", "directory_exists": true },
+            { "id": "gse_fixture_a2", "goose_id": "20990101_a2", "directory": "/fixture/alpha/two", "title": "Fixture A2 (item title)", "directory_exists": true }
           ]
         }
       ]
