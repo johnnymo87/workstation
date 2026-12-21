@@ -51,6 +51,7 @@ M.READS = {
   "programs[].items[].updated_at",
   "programs[].items[].answered_at",
   "programs[].items[].sessions[].id",
+  "programs[].items[].sessions[].goose_id",
   "programs[].items[].sessions[].title",
   "programs[].items[].sessions[].directory",
   "programs[].items[].sessions[].directory_exists",
@@ -473,6 +474,28 @@ end
 ---   dir_missing = (directory_exists == false)
 --- and carry no effective_state / lastActivity (rendered blank).
 ---
+--- Resolve an item session object `{ id, goose_id? }` against `by_id`.
+--- Checks `s.id` first (matching CLI id, `matched_ids`, or live `pigeon_session_id`),
+--- then falls back to `"goose:" .. s.goose_id` so >7d reaped `gse_` rows (whose CLI
+--- row has `pigeon_session_id == nil`) still join without duplicating in Screen 2.
+local function lookup_cli(s, by_id)
+  if type(s) ~= "table" or type(by_id) ~= "table" then
+    return nil
+  end
+  local sid = nonempty(s.id)
+  if sid and type(by_id[sid]) == "table" then
+    return by_id[sid]
+  end
+  local gid = nonempty(s.goose_id)
+  if gid then
+    local gkey = M.coord_row_id(gid)
+    if type(by_id[gkey]) == "table" then
+      return by_id[gkey]
+    end
+  end
+  return nil
+end
+
 --- Map resolved session key -> list of ALL open items in prow.items naming it
 --- (in contract order, deduped). Separates preview items (every open item
 --- citing a session) from pinning and `[kind]` badges (needs_you_fps only).
@@ -487,7 +510,7 @@ local function items_by_session(prow, by_id)
       for _, s in ipairs(list(item.sessions)) do
         local sid = type(s) == "table" and nonempty(s.id)
         if sid then
-          local cli = type(by_id[sid]) == "table" and by_id[sid] or nil
+          local cli = lookup_cli(s, by_id)
           local key = cli and nonempty(cli.id) or sid
           map[key] = map[key] or {}
           if not vim.tbl_contains(map[key], item) then
@@ -503,7 +526,8 @@ end
 --- Screen 2 needs-you view: ITEM-DRIVEN rows from M.needs_you_items(prow).
 ---
 --- Built from M.needs_you_items(prow) sessions and LEFT-JOINED to CLI rows by
---- id (via index_rows). Pinning and `[kind]` badge come strictly from
+--- id (via index_rows) or optional `s.goose_id` fallback (`"goose:" .. goose_id`).
+--- Pinning and `[kind]` badge come strictly from
 --- needs_you_items; row.items carries needs_you items first followed by any
 --- additional open items in prow.items naming that session so the previewer
 --- never hides parked or passive items citing it.
@@ -525,7 +549,7 @@ function M.needs_you_rows(prow, by_id)
       for _, s in ipairs(list(item.sessions)) do
         local sid = type(s) == "table" and nonempty(s.id)
         if sid then
-          local cli = type(by_id[sid]) == "table" and by_id[sid] or nil
+          local cli = lookup_cli(s, by_id)
           local key = cli and nonempty(cli.id) or sid
           local row = seen[key]
           if not row then
@@ -689,7 +713,13 @@ function M.union_ids(doc, tagged)
     end
     for _, it in ipairs(list(type(p) == "table" and p.items)) do
       for _, s in ipairs(list(type(it) == "table" and it.sessions)) do
-        add(type(s) == "table" and s.id)
+        if type(s) == "table" then
+          add(s.id)
+          local sgid = nonempty(s.goose_id)
+          if sgid then
+            add(M.coord_row_id(sgid))
+          end
+        end
       end
     end
   end
