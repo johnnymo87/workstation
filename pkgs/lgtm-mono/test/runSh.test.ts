@@ -269,15 +269,57 @@ esac; exit 0`,
     expect(existsSync(mintMarker)).toBe(false);
   });
 
-  it.skipIf(!gooseLink)("dies cleanly when mint-github-app-token.sh fails", () => {
+  it.skipIf(!gooseLink)("warns and continues by default when mint-github-app-token.sh fails", () => {
     writeFileSync(
       githubAppConfig,
       JSON.stringify({ version: 1, login: "octo-app[bot]", repo: "acme/repo" }),
     );
     const r = runCopied({ STUB_GH_MINT_EXIT: "1" });
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/no usable GitHub App token and minting failed/);
+    expect(r.stderr).toMatch(
+      /warning: GitHub App token pre-mint failed; continuing \(set LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN=1 to fail closed\)/,
+    );
+    expect(r.stderr).toMatch(/\.local\/state\/lgtm does not exist/);
     expect(existsSync(mintMarker)).toBe(true);
+  });
+
+  it.skipIf(!gooseLink)(
+    "dies cleanly when mint-github-app-token.sh fails and LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN=1",
+    () => {
+      writeFileSync(
+        githubAppConfig,
+        JSON.stringify({ version: 1, login: "octo-app[bot]", repo: "acme/repo" }),
+      );
+      const r = runCopied({
+        STUB_GH_MINT_EXIT: "1",
+        LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN: "1",
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/no usable GitHub App token and minting failed/);
+      expect(r.stderr).not.toMatch(/\.local\/state\/lgtm does not exist/);
+      expect(existsSync(mintMarker)).toBe(true);
+    },
+  );
+
+  it.skipIf(!gooseLink)("warns or dies consistently when github-app.json exists but is unreadable", () => {
+    writeFileSync(
+      githubAppConfig,
+      JSON.stringify({ version: 1, login: "octo-app[bot]", repo: "acme/repo" }),
+      { mode: 0o000 },
+    );
+    try {
+      const warnRun = runCopied();
+      expect(warnRun.status).toBe(1);
+      expect(warnRun.stderr).toMatch(/exists but is not readable; continuing/);
+      expect(warnRun.stderr).toMatch(/\.local\/state\/lgtm does not exist/);
+
+      const failRun = runCopied({ LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN: "1" });
+      expect(failRun.status).toBe(1);
+      expect(failRun.stderr).toMatch(/exists but is not readable/);
+      expect(failRun.stderr).not.toMatch(/\.local\/state\/lgtm does not exist/);
+    } finally {
+      chmodSync(githubAppConfig, 0o600);
+    }
   });
 
   it.skipIf(!gooseLink)("dies cleanly when github-app.json has an invalid login", () => {

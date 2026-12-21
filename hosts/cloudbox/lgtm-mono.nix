@@ -208,4 +208,16 @@ in
       Persistent = true;
     };
   };
+
+  # Creating /home/dev/.config/lgtm/github-app.json on a running host triggers the initial mint
+  # via this path unit. Run `systemctl restart lgtm-mono-github-app-token.timer` as well to arm
+  # the 20m cadence immediately if the timer skipped at boot.
+  systemd.paths.lgtm-mono-github-app-token = {
+    description = "Trigger initial GitHub App token mint when opt-in config appears";
+    wantedBy = [ "multi-user.target" ];
+    pathConfig = {
+      PathExists = "/home/dev/.config/lgtm/github-app.json";
+      Unit = "lgtm-mono-github-app-token.service";
+    };
+  };
 }

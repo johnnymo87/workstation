@@ -43,27 +43,35 @@ jq -e 'type == "object" and .version == 1' "$CONFIG_FILE" >/dev/null 2>&1 \
 [[ -r "$MINTER_JS" ]] || fail "minter script $MINTER_JS is not readable"
 
 gcp_project="$(jq -r '.gcpProject // empty' "$CONFIG_FILE")"
+gcloud_account="$(jq -r '.gcloudAccount // empty' "$CONFIG_FILE")"
 app_id_secret="$(jq -r '.appIdSecret // empty' "$CONFIG_FILE")"
 key_secret="$(jq -r '.keySecret // empty' "$CONFIG_FILE")"
 installation_id_secret="$(jq -r '.installationIdSecret // empty' "$CONFIG_FILE")"
 
 if [[ -n "$gcp_project" && -n "$key_secret" ]]; then
+  gcloud_args=(--project="$gcp_project")
+  if [[ -n "$gcloud_account" ]]; then
+    if [[ ! "$gcloud_account" =~ ^[[:graph:]]+$ ]]; then
+      fail "gcloudAccount must be a non-empty printable string with no whitespace"
+    fi
+    gcloud_args+=(--account="$gcloud_account")
+  fi
   extra_args=()
   if [[ -n "$app_id_secret" ]]; then
-    if ! app_id="$("$GCLOUD" secrets versions access latest --project="$gcp_project" --secret="$app_id_secret" | tr -d '[:space:]')"; then
+    if ! app_id="$("$GCLOUD" secrets versions access latest "${gcloud_args[@]}" --secret="$app_id_secret" | tr -d '[:space:]')"; then
       fail "failed to read appIdSecret from GCP Secret Manager"
     fi
     [[ -n "$app_id" ]] || fail "appIdSecret from GCP Secret Manager was empty"
     extra_args+=(--app-id "$app_id")
   fi
   if [[ -n "$installation_id_secret" ]]; then
-    if ! inst_id="$("$GCLOUD" secrets versions access latest --project="$gcp_project" --secret="$installation_id_secret" | tr -d '[:space:]')"; then
+    if ! inst_id="$("$GCLOUD" secrets versions access latest "${gcloud_args[@]}" --secret="$installation_id_secret" | tr -d '[:space:]')"; then
       fail "failed to read installationIdSecret from GCP Secret Manager"
     fi
     [[ -n "$inst_id" ]] || fail "installationIdSecret from GCP Secret Manager was empty"
     extra_args+=(--installation-id "$inst_id")
   fi
-  if ! "$GCLOUD" secrets versions access latest --project="$gcp_project" --secret="$key_secret" \
+  if ! "$GCLOUD" secrets versions access latest "${gcloud_args[@]}" --secret="$key_secret" \
     | node "$MINTER_JS" --config "$CONFIG_FILE" --key-stdin "${extra_args[@]}" "$@"; then
     fail "gcloud secret access or token minting failed"
   fi

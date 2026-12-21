@@ -23,6 +23,7 @@ export interface GithubAppMintConfig {
   installationId?: string;   // optional; auto-discovered via GET /repos/{owner}/{repo}/installation if omitted
   installationIdFile?: string;
   gcpProject?: string;       // used by shell wrapper, allowed in config JSON
+  gcloudAccount?: string;    // optional gcloud --account pin for shell wrapper
   appIdSecret?: string;      // used by shell wrapper, allowed in config JSON
   keySecret?: string;        // used by shell wrapper, allowed in config JSON
   installationIdSecret?: string; // used by shell wrapper, allowed in config JSON
@@ -99,6 +100,8 @@ const GITHUB_API_VERSION = "2022-11-28";
 const LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\[bot\]$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const NUMERIC_ID_RE = /^\d+$/;
+const GCLOUD_ACCOUNT_RE = /^[\x21-\x7e]+$/;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input)
@@ -216,6 +219,7 @@ export function validateConfig(raw: unknown): GithubAppMintConfig {
     "installationId",
     "installationIdFile",
     "gcpProject",
+    "gcloudAccount",
     "appIdSecret",
     "keySecret",
     "installationIdSecret",
@@ -225,6 +229,14 @@ export function validateConfig(raw: unknown): GithubAppMintConfig {
     if (val !== undefined && typeof val !== "string") {
       throw new Error(`Config field "${field}" must be a string when present`);
     }
+  }
+  if (obj.gcloudAccount !== undefined && !GCLOUD_ACCOUNT_RE.test(obj.gcloudAccount as string)) {
+    throw new Error(
+      'Config field "gcloudAccount" must be a non-empty printable ASCII string with no whitespace',
+    );
+  }
+  if (obj.apiBaseUrl !== undefined) {
+    normalizeApiBaseUrl(obj.apiBaseUrl as string);
   }
   return obj as unknown as GithubAppMintConfig;
 }
@@ -274,7 +286,19 @@ export function tokenFingerprint(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function normalizeApiBaseUrl(url: string): string {
+export function normalizeApiBaseUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid apiBaseUrl: ${url}`);
+  }
+  const isHttps = parsed.protocol === "https:";
+  const isLoopbackHttp =
+    parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error("apiBaseUrl must use https: (http: is allowed only for loopback hosts)");
+  }
   return url.replace(/\/+$/, "");
 }
 
@@ -308,7 +332,10 @@ export function checkFreshToken(
   }
   if (typeof meta !== "object" || meta === null) return null;
   if (meta.login !== undefined && meta.login !== config.login) return null;
-  if (meta.repo !== undefined && meta.repo !== config.repo) return null;
+  if (typeof meta.repo !== "string" || meta.repo !== config.repo) return null;
+  if (typeof meta.fingerprint !== "string" || meta.fingerprint !== tokenFingerprint(pat)) {
+    return null;
+  }
   if (typeof meta.expires_at_epoch_s !== "number" || !Number.isFinite(meta.expires_at_epoch_s)) {
     return null;
   }

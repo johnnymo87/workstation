@@ -22,6 +22,7 @@ import {
   atomicWriteFile,
   createAppJwt,
   mintGithubAppToken,
+  normalizeApiBaseUrl,
   parseCliArgs,
   runMintCli,
   tokenFingerprint,
@@ -121,6 +122,31 @@ describe("mintGithubAppToken", () => {
     expect(() =>
       validateConfig({ version: 1, login: "octo-app[bot]", repo: "acme" }),
     ).toThrow(/owner\/repo/);
+    expect(() =>
+      validateConfig({ version: 1, login: "octo-app[bot]", repo: "acme/repo", gcloudAccount: "" }),
+    ).toThrow(/gcloudAccount/);
+    expect(() =>
+      validateConfig({
+        version: 1,
+        login: "octo-app[bot]",
+        repo: "acme/repo",
+        gcloudAccount: "bad account@example.com",
+      }),
+    ).toThrow(/gcloudAccount/);
+    expect(() =>
+      validateConfig({
+        version: 1,
+        login: "octo-app[bot]",
+        repo: "acme/repo",
+        apiBaseUrl: "http://api.example.test",
+      }),
+    ).toThrow(/https:/i);
+    expect(() => normalizeApiBaseUrl("http://api.example.com")).toThrow(/https:/i);
+    expect(() => normalizeApiBaseUrl("ftp://api.example.com")).toThrow(/https:/i);
+    expect(normalizeApiBaseUrl("https://api.example.com/")).toBe("https://api.example.com");
+    expect(normalizeApiBaseUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080");
+    expect(normalizeApiBaseUrl("http://localhost:8080")).toBe("http://localhost:8080");
+    expect(normalizeApiBaseUrl("http://[::1]:8080/")).toBe("http://[::1]:8080");
   });
 
   it("auto-discovers installation ID when omitted, enforces cut-down permissions, and writes atomically with 0600 perms", async () => {
@@ -318,22 +344,20 @@ describe("mintGithubAppToken", () => {
     );
 
     const nowSec = Math.floor(new Date("2026-12-21T20:00:00.000Z").getTime() / 1000);
-    atomicWriteFile(tokensDir, "octo-app[bot].pat", "ghs_existing_fresh_token_12345\n");
-    atomicWriteFile(
-      tokensDir,
-      "octo-app[bot].meta.json",
-      JSON.stringify({
-        v: 1,
-        login: "octo-app[bot]",
-        repo: "acme/repo",
-        installation_id: "456",
-        minted_at: "2026-12-21T19:50:00.000Z",
-        expires_at: new Date((nowSec + 3000) * 1000).toISOString(),
-        expires_at_epoch_s: nowSec + 3000,
-        permissions: { ...REVIEW_PERMISSIONS },
-        fingerprint: "abc",
-      }),
-    );
+    const existingToken = "ghs_existing_fresh_token_12345";
+    const metaBase = {
+      v: 1,
+      login: "octo-app[bot]",
+      repo: "acme/repo",
+      installation_id: "456",
+      minted_at: "2026-12-21T19:50:00.000Z",
+      expires_at: new Date((nowSec + 3000) * 1000).toISOString(),
+      expires_at_epoch_s: nowSec + 3000,
+      permissions: { ...REVIEW_PERMISSIONS },
+      fingerprint: tokenFingerprint(existingToken),
+    };
+    atomicWriteFile(tokensDir, "octo-app[bot].pat", `${existingToken}\n`);
+    atomicWriteFile(tokensDir, "octo-app[bot].meta.json", JSON.stringify(metaBase));
 
     let fetchCalls = 0;
     const fetchFn: typeof fetch = async () => {
@@ -344,7 +368,7 @@ describe("mintGithubAppToken", () => {
       });
     };
 
-    // Fresh enough (3000 >= 2400): skip minting
+    // Fresh enough (3000 >= 2400) with matching repo + fingerprint: skip minting
     const freshOut: string[] = [];
     const codeFresh = await runMintCli(["--config", configPath, "--min-remaining-sec", "2400"], {
       fetchFn,
@@ -356,13 +380,53 @@ describe("mintGithubAppToken", () => {
     expect(fetchCalls).toBe(0);
     expect(JSON.parse(freshOut[0]).status).toBe("fresh");
 
+    // Repo mismatch forces re-mint even when not expired
+    atomicWriteFile(
+      tokensDir,
+      "octo-app[bot].meta.json",
+      JSON.stringify({ ...metaBase, repo: "acme/other-repo" }),
+    );
+    const repoMismatchRes = await mintGithubAppToken(
+      parseCliArgs(["--config", configPath, "--min-remaining-sec", "2400"]),
+      { fetchFn, now: () => new Date(nowSec * 1000) },
+    );
+    expect(repoMismatchRes.status).toBe("minted");
+    expect(fetchCalls).toBe(1);
+
+    // Fingerprint mismatch forces re-mint even when not expired
+    atomicWriteFile(tokensDir, "octo-app[bot].pat", `${existingToken}\n`);
+    atomicWriteFile(
+      tokensDir,
+      "octo-app[bot].meta.json",
+      JSON.stringify({ ...metaBase, fingerprint: "wrong-fingerprint" }),
+    );
+    const fpMismatchRes = await mintGithubAppToken(
+      parseCliArgs(["--config", configPath, "--min-remaining-sec", "2400"]),
+      { fetchFn, now: () => new Date(nowSec * 1000) },
+    );
+    expect(fpMismatchRes.status).toBe("minted");
+    expect(fetchCalls).toBe(2);
+
+    // Missing repo forces re-mint
+    atomicWriteFile(tokensDir, "octo-app[bot].pat", `${existingToken}\n`);
+    const { repo: _ignoredRepo, ...metaWithoutRepo } = metaBase;
+    atomicWriteFile(tokensDir, "octo-app[bot].meta.json", JSON.stringify(metaWithoutRepo));
+    const missingRepoRes = await mintGithubAppToken(
+      parseCliArgs(["--config", configPath, "--min-remaining-sec", "2400"]),
+      { fetchFn, now: () => new Date(nowSec * 1000) },
+    );
+    expect(missingRepoRes.status).toBe("minted");
+    expect(fetchCalls).toBe(3);
+
     // Not fresh enough (3000 < 3500): mint
+    atomicWriteFile(tokensDir, "octo-app[bot].pat", `${existingToken}\n`);
+    atomicWriteFile(tokensDir, "octo-app[bot].meta.json", JSON.stringify(metaBase));
     const staleRes = await mintGithubAppToken(
       parseCliArgs(["--config", configPath, "--min-remaining-sec", "3500"]),
       { fetchFn, now: () => new Date(nowSec * 1000) },
     );
     expect(staleRes.status).toBe("minted");
-    expect(fetchCalls).toBe(1);
+    expect(fetchCalls).toBe(4);
 
     // Force always mints
     const forceRes = await mintGithubAppToken(
@@ -370,7 +434,7 @@ describe("mintGithubAppToken", () => {
       { fetchFn, now: () => new Date(nowSec * 1000) },
     );
     expect(forceRes.status).toBe("minted");
-    expect(fetchCalls).toBe(2);
+    expect(fetchCalls).toBe(5);
   });
 
   it("never leaks private key, JWT, or token in error messages", async () => {
@@ -521,11 +585,13 @@ console.log(JSON.stringify({ status: "minted" }));
 `,
     );
 
+    const gcloudLog = join(root, "gcloud-args.log");
     const stubGcloud = join(binDir, "gcloud");
     writeFileSync(
       stubGcloud,
       `#!${bashBin}
 set -euo pipefail
+echo "$*" >> ${JSON.stringify(gcloudLog)}
 for arg in "$@"; do
   case "$arg" in
     --secret=example-app-id) echo "123456"; exit 0 ;;
@@ -545,6 +611,7 @@ exit 1
         login: "octo-app[bot]",
         repo: "acme/repo",
         gcpProject: "example-gcp-project",
+        gcloudAccount: "minter@example-gcp-project.iam.gserviceaccount.com",
         appIdSecret: "example-app-id",
         keySecret: "example-app-key",
         installationIdSecret: "example-install-id",
@@ -563,6 +630,13 @@ exit 1
     expect(alerts).toHaveLength(0);
     expect(r.stdout).not.toContain("PRIVATE KEY");
     expect(r.stderr).not.toContain("PRIVATE KEY");
+
+    const gcloudCalls = readFileSync(gcloudLog, "utf8").trim().split("\n");
+    expect(gcloudCalls).toHaveLength(3);
+    for (const call of gcloudCalls) {
+      expect(call).toContain("--project=example-gcp-project");
+      expect(call).toContain("--account=minter@example-gcp-project.iam.gserviceaccount.com");
+    }
 
     const captured = JSON.parse(readFileSync(captureFile, "utf8"));
     expect(captured.hasKey).toBe(true);
@@ -649,8 +723,11 @@ console.log(JSON.stringify({ status: "minted" }));
     expect(captured.argv).toEqual(["--config", configPath, "--force"]);
   });
 
-  it("works end-to-end with dist/mintGithubAppToken.js when built", async () => {
-    if (!existsSync(distMinter)) return;
+  it("works end-to-end with dist/mintGithubAppToken.js", async () => {
+    expect(
+      existsSync(distMinter),
+      `Missing ${distMinter}; run 'npm run build' before 'npm test'`,
+    ).toBe(true);
 
     const fakeToken = "ghs_e2e_wrapper_token_54321";
     const ghServer = createServer((req, res) => {
