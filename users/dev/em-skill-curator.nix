@@ -60,8 +60,9 @@
 #   fetch-failed  `git fetch origin main` in the root failed
 #   stale-root    the root's agentos/, agent_spec/, bin/skill-curator,
 #                 bin/goose-sandbox, scripts/skill_auditor/relay.py,
-#                 agent_skills/README.md, docs/rules/ or
-#                 scripts/docs/rules_bundle.py differ from origin/main or have local
+#                 agent_skills/README.md, docs/rules/,
+#                 scripts/docs/rules_bundle.py, docs/goals/ or
+#                 scripts/docs/goals_bundle.py differ from origin/main or have local
 #                 edits, i.e. the curator code on disk is not main's
 #   stack-down    the AgentOS DB (127.0.0.1:5434), the OAuth proxy
 #                 (127.0.0.1:4318), codex (localhost:4010) or the goose model
@@ -135,8 +136,8 @@ lib.mkIf isDevbox {
       CODEX_ADDR="''${EM_SKILL_CURATOR_CODEX_ADDR:-localhost:4010}"
       # The model proxy the goose sessions reach through the sandbox relay.
       GOOSE_PROXY_ADDR="''${EM_SKILL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
-      # The curator's own code and rules; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/skill-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md docs/rules scripts/docs/rules_bundle.py)
+      # The curator's own code, rules and goals; the root must match origin/main here.
+      WATCHED=(agentos agent_spec bin/skill-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md docs/rules scripts/docs/rules_bundle.py docs/goals scripts/docs/goals_bundle.py)
 
       log() { echo "[em-skill-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
