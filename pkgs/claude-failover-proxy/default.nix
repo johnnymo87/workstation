@@ -68,13 +68,13 @@
 }:
 
 let
-  version = "0.20.0";
+  version = "0.20.1";
 
   sources = {
     "aarch64-linux" = fetchurl {
       name = "claude-failover-proxy-${version}-linux-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917610718";
-      hash = "sha256-NXkKEUAJvhQFlxoBVV5kuPLcX6dzzhpE9S6hng9526s=";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917813307";
+      hash = "sha256-m/m6pO9A2tJ4vcHWIzrBAhobmdQh1cAYvzhEht9jiLQ=";
       # Stream the raw asset bytes rather than the JSON metadata.
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
       # Forward $GITHUB_TOKEN from the builder's environment into the sandbox
@@ -87,8 +87,8 @@ let
 
     "aarch64-darwin" = fetchurl {
       name = "claude-failover-proxy-${version}-darwin-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917610721";
-      hash = "sha256-+GvI9lMOJ3STtA0cOrGQ5FEby+UA7YNhQhunRQOsPYI=";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917813305";
+      hash = "sha256-9SsGT29J3m2CvDCCisohHCzgbId4iW7ukI/zyiQ8hj0=";
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
       netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
       netrcPhase = ''
@@ -100,7 +100,7 @@ let
   shaperSources = {
     "aarch64-linux" = fetchurl {
       name = "cfp-shaper-${version}-linux-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917610727";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/917813308";
       hash = "sha256-PzPYub+NIJFRTv+Kp0PSDoZasZhEafoeY5Kab/0P7LA=";
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
       netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
