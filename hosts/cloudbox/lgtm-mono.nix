@@ -28,7 +28,7 @@ let
   serviceDir = "/home/dev/.local/state/lgtm-mono-service";
   scripts = "${lgtmMono}/share/lgtm-mono";
   toolPath = lib.makeBinPath [
-    pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.jq pkgs.nix pkgs.nodejs pkgs.systemd pkgs.util-linux
+    pkgs.bash pkgs.coreutils pkgs.curl pkgs.docker pkgs.gnugrep pkgs.google-cloud-sdk pkgs.jq pkgs.nix pkgs.nodejs pkgs.systemd pkgs.util-linux
   ];
   alert = { name, text, dedupHours ? 0 }: pkgs.writeShellScript "${name}-failure" ''
     set -u
@@ -61,8 +61,8 @@ in
   systemd.services.lgtm-mono = {
     description = "lgtm review service, mono version, in a container (P2c-lgtm)";
     requires = [ "lgtm-mono-network.service" "docker.service" ];
-    after = [ "lgtm-mono-network.service" "docker.service" "network-online.target" ];
-    wants = [ "network-online.target" "lgtm-mono-token.service" ];
+    after = [ "lgtm-mono-network.service" "docker.service" "network-online.target" "lgtm-mono-github-app-token.service" ];
+    wants = [ "network-online.target" "lgtm-mono-token.service" "lgtm-mono-github-app-token.service" ];
     # docker.service too: a docker restart stops this unit cleanly (Requires), which triggers
     # neither Restart= nor OnFailure; being wanted by docker brings it back once docker (and,
     # through the same edge, lgtm-mono-network) is up again.
@@ -81,6 +81,7 @@ in
     environment = {
       HOME = "/home/dev";
       PATH = lib.mkForce toolPath;
+      LGTM_MONO_TOOLING = "${lgtmMono}";
     };
     serviceConfig = {
       Type = "simple";
@@ -155,6 +156,51 @@ in
   };
 
   systemd.timers.lgtm-mono-token = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "1min";
+      OnUnitActiveSec = "20min";
+      Persistent = true;
+    };
+  };
+
+  systemd.services.lgtm-mono-github-app-token = {
+    description = "Mint the one-hour cut-down GitHub App installation token for lgtm-mono";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    before = [ "lgtm-mono.service" ];
+    onFailure = [ "lgtm-mono-github-app-token-failure.service" ];
+    unitConfig.ConditionPathExists = "/home/dev/.config/lgtm/github-app.json";
+    environment = {
+      HOME = "/home/dev";
+      PATH = lib.mkForce toolPath;
+      LGTM_MONO_TOOLING = "${lgtmMono}";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      TimeoutStartSec = 120;
+      ExecStart = "${pkgs.bash}/bin/bash ${scripts}/mint-github-app-token.sh";
+    };
+  };
+
+  systemd.services.lgtm-mono-github-app-token-failure = {
+    description = "Alert that lgtm-mono-github-app-token failed";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      TimeoutStartSec = 60;
+      ExecStart = alert {
+        name = "lgtm-mono-github-app-token";
+        dedupHours = 6;
+        text = "lgtm-mono-github-app-token (GitHub App installation token mint) failed. Reviews using this App token will fail once the current token expires (within the hour). journalctl -u lgtm-mono-github-app-token. Stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+      };
+    };
+  };
+
+  systemd.timers.lgtm-mono-github-app-token = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "1min";
