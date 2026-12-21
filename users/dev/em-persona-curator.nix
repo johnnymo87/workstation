@@ -104,7 +104,7 @@ lib.mkIf isDevbox {
       CODEX_ADDR="''${EM_PERSONA_CURATOR_CODEX_ADDR:-localhost:4010}"
       GOOSE_PROXY_ADDR="''${EM_PERSONA_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
       # The curator's own code and rules; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/persona-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md)
+      WATCHED=(agentos agent_spec bin/persona-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md docs/rules scripts/docs/rules_bundle.py)
 
       log() { echo "[em-persona-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
