@@ -169,7 +169,9 @@ CREATE INDEX IF NOT EXISTS pr_ci_wait_created ON pr_ci_wait(created_at, repo);
 # Rates are $/MTok: (input, output, cache_read, cache_write_5m).
 # Note: hourly aggregates can't apply haiku's 100k long-context tier (understates haiku).
 REMOTE_PRICES: dict[str, tuple[float, float, float, float]] = {
+    "claude-opus-5-6": (4.0, 20.0, 0.2, 5.0),
     "claude-opus-5-5": (4.0, 20.0, 0.2, 5.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.1, 2.5),
     "claude-sonnet-5-5": (2.0, 10.0, 0.1, 2.5),
     "claude-haiku-5-5": (0.1, 0.5, 0.01, 0.125),
     "claude-opus-5": (5.0, 25.0, 0.5, 6.25),

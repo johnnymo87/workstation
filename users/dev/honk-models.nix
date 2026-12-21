@@ -29,6 +29,7 @@ let
 in
 pkgs.writeText "honk-models.json" (builtins.toJSON {
   providers.gcp_vertex_ai = [
+    { id = "claude-opus-5-6"; name = "Claude Opus 5.6"; }
     { id = "claude-opus-5-5"; name = "Claude Opus 5.5"; }
     { id = "claude-opus-5"; name = "Claude Opus 5"; }
     { id = "claude-opus-4-8"; name = "Claude Opus 4.8"; }
