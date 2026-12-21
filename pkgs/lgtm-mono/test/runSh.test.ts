@@ -123,7 +123,9 @@ esac; exit 0`,
 });
 
 describe("run.sh GitHub App token pre-check", () => {
-  const gooseLink = existsSync("/var/lib/goose/current") ? "/var/lib/goose/current" : undefined;
+  const gooseLink =
+    process.env.LGTM_MONO_TEST_GOOSE_LINK ||
+    (existsSync("/var/lib/goose/current") ? "/var/lib/goose/current" : undefined);
   let root: string;
   let serviceDir: string;
   let scriptsDir: string;
