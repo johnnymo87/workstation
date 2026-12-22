@@ -341,6 +341,9 @@ lib.mkIf isDevbox {
         3)
           log "OK: a curator PR for $PROFILE is still open; refused by design (exit 3), nothing to do."
           write_status "$code" "pr-open" "curator PR still open" "$new_run"
+          # A PR that conflicts with main never merges, so every night would stop here
+          # unheard; the alert says so (a ready PR waiting on CI does not alert).
+          "$HOME/.local/bin/em-curator-held-alert" journal-curator curator-journal "$new_run" || true
           exit 0
           ;;
         1)
@@ -359,8 +362,11 @@ lib.mkIf isDevbox {
           hold "night-failed"
           ;;
         6)
-          log "NEEDS A HUMAN: a page waited 3+ nights without a fact check; curator PR is held (exit 6)."
-          write_status "$code" "needs-human" "a page waited 3+ nights without a fact check; curator PR held" "$new_run"
+          # Exit 6: the night went through, but a page waited 3+ nights for a fact check
+          # (its PR is held), or git and her folder both moved on a skill of hers. The
+          # CLI's NEEDS A HUMAN lines above say which.
+          log "NEEDS A HUMAN: see the NEEDS A HUMAN lines above (exit 6): a page waited 3+ nights without a fact check, or a skill changed in both git and her folder."
+          write_status "$code" "needs-human" "a page waited 3+ nights without a fact check, or a skill changed in both git and her folder" "$new_run"
           ;;
         124|137)
           log "FAIL: timed out after $RUN_TIMEOUT (exit $code)."
