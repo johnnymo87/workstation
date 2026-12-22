@@ -9,10 +9,13 @@
 # draft makes a night skip the curator.
 #
 # USAGE (called by em-skill-curator, em-persona-curator and em-journal-curator):
-#   em-curator-held-alert <curator-name> <label> <run-folder-or-empty> [skipped|opened]
+#   em-curator-held-alert <curator-name> <label> <run-folder-or-empty> [skipped|opened] [all]
 # `skipped` (the default) from the exit-3 branch: an open PR stopped tonight's run.
 # `opened` right after a run that may have opened a held draft (skill curator exit 4,
 # persona curator exit 0), so Jonathan hears the same day, not the next night.
+# `all` counts every open PR with <label>, ready ones too, as waiting for Jonathan. The persona
+# curator passes it: its PRs never auto-merge, each waits for his review (Jonathan, 2026-12-22,
+# "let's ask it not to auto-merge"), so a ready one stops the next weekly run just as a draft does.
 # The journal curator never opens a draft (its held PRs are ready, titled HOLD); it
 # calls this from its exit-3 branch for the conflicting case below.
 # It lists the open PRs with <label> in the eternal-machinery root. If any is a
@@ -21,7 +24,7 @@
 # does), naming each. A conflicting PR gets no CI and never merges, so the curator
 # skips every night after it: the curators make their commit on the commit they read
 # (eternal-machinery y09nd), and a conflict means main changed a file they write. Any
-# other open PR (auto-merge waiting on CI) does not alert. A gh or pigeon failure is
+# other open PR (auto-merge waiting on CI) does not alert, unless `all` is given. A gh or pigeon failure is
 # logged and never fatal: the script always exits 0.
 #
 # Overrides: EM_CURATOR_ALERT_TO (the session told), PIGEON_URL
@@ -44,6 +47,7 @@ lib.mkIf isDevbox {
       LABEL="''${2:-}"
       RUN_FOLDER="''${3:-}"
       EVENT="''${4:-skipped}"
+      SCOPE="''${5:-held}"
       ROOT="''${EM_CURATOR_ALERT_ROOT:-$HOME/projects/eternal-machinery}"
       NOTIFY_TO="''${EM_CURATOR_ALERT_TO:-gse_c82dc1cc-cd47-50fd-a5a2-7860b54abc20}"
       PIGEON_URL="''${PIGEON_URL:-http://127.0.0.1:4731}"
@@ -70,11 +74,12 @@ lib.mkIf isDevbox {
       # The swarm message body, empty when no open PR is a draft or conflicts with main.
       body="$(printf '%s' "$prs" | python3 -I -c '
       import json, sys
-      name, to, folder, event = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+      name, to, folder, event, scope = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
       prs = json.load(sys.stdin)
       drafts = [p for p in prs if p.get("isDraft")]
       conflicted = [p for p in prs if not p.get("isDraft") and p.get("mergeable") == "CONFLICTING"]
-      if not drafts and not conflicted:
+      waiting = [p for p in prs if not p.get("isDraft") and p not in conflicted] if scope == "all" else []
+      if not drafts and not conflicted and not waiting:
           sys.exit(0)
       def line(p):
           return "- #%s %s (opened %s) %s" % (p["number"], p["title"], p["createdAt"][:10], p["url"])
@@ -87,6 +92,14 @@ lib.mkIf isDevbox {
           parts.append(head + "\n" + "\n".join(line(p) for p in drafts)
                        + "\nOnly Jonathan releases a held draft: he marks it ready, or closes it. Do not mark it ready, merge it "
                        "or close it yourself; only pass this on. Until he does, the %s skips every night." % name)
+      if waiting:
+          if event == "opened":
+              head = "For Jonathan, please tell him in plain words: the %s run opened a pull request for his review. It never merges by itself." % name
+          else:
+              head = "For Jonathan, please tell him in plain words: the %s run was skipped because its pull request still waits for his review." % name
+          parts.append(head + "\n" + "\n".join(line(p) for p in waiting)
+                       + "\nOnly Jonathan merges or closes it. Do not merge it or close it yourself; only pass this on. "
+                       "Until he does, each %s run benches and opens nothing new." % name)
       if conflicted:
           parts.append("For Jonathan, please tell him in plain words: the %s is stopped because its open pull request "
                        "conflicts with main (main changed a file it writes after the run read it). GitHub runs no CI on it "
@@ -97,11 +110,11 @@ lib.mkIf isDevbox {
           text += "\nTonight'"'"'s run folder: " + folder
       print(json.dumps({"from": "em-curator-held-alert", "to": to, "kind": "result", "priority": "normal",
                         "payload": text.replace("</swarm_message>", "</swarm-message>")}))
-      ' "$NAME" "$NOTIFY_TO" "$RUN_FOLDER" "$EVENT")" \
+      ' "$NAME" "$NOTIFY_TO" "$RUN_FOLDER" "$EVENT" "$SCOPE")" \
         || { log "could not read the PR list or build the message; no alert."; exit 0; }
 
       if [ -z "$body" ]; then
-        log "no open draft or conflicting PR with label $LABEL; no alert."
+        log "no open PR with label $LABEL that waits for a person ($SCOPE); no alert."
         exit 0
       fi
 
