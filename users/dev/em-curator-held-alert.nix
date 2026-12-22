@@ -8,7 +8,7 @@
 # either. Jonathan, 2026-12-14, "yes please" to: alert him when a held curator
 # draft makes a night skip the curator.
 #
-# USAGE (called by em-skill-curator and em-persona-curator):
+# USAGE (called by em-skill-curator, em-persona-curator and em-journal-curator):
 #   em-curator-held-alert <curator-name> <label> <run-folder-or-empty> [skipped|opened]
 # `skipped` (the default) from the exit-3 branch: an open PR stopped tonight's run.
 # `opened` right after a run that may have opened a held draft (skill curator exit 4,
@@ -67,7 +67,7 @@ lib.mkIf isDevbox {
         --json number,url,title,isDraft,createdAt,mergeable)" \
         || { log "gh pr list --label $LABEL failed; no alert."; exit 0; }
 
-      # The swarm message body, empty when no open PR is a draft.
+      # The swarm message body, empty when no open PR is a draft or conflicts with main.
       body="$(printf '%s' "$prs" | python3 -I -c '
       import json, sys
       name, to, folder, event = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -101,7 +101,7 @@ lib.mkIf isDevbox {
         || { log "could not read the PR list or build the message; no alert."; exit 0; }
 
       if [ -z "$body" ]; then
-        log "no open draft PR with label $LABEL; no alert."
+        log "no open draft or conflicting PR with label $LABEL; no alert."
         exit 0
       fi
 
@@ -119,7 +119,7 @@ lib.mkIf isDevbox {
       }
       send \
         || { log "swarm message to $NOTIFY_TO failed"; exit 0; }
-      log "held-draft alert sent to $NOTIFY_TO"
+      log "held-draft or conflict alert sent to $NOTIFY_TO"
       exit 0
     '';
   };
