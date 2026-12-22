@@ -21,6 +21,7 @@ import {
   REVIEW_PERMISSIONS,
   atomicWriteFile,
   createAppJwt,
+  normalizePem,
   mintGithubAppToken,
   normalizeApiBaseUrl,
   parseCliArgs,
@@ -804,5 +805,21 @@ exit 1
     } finally {
       await new Promise<void>((resolve) => ghServer.close(() => resolve()));
     }
+  });
+});
+
+describe("normalizePem", () => {
+  it("rebuilds a PEM whose line breaks were replaced by spaces so the JWT signs", () => {
+    const oneLine = rsaPrivatePem.trim().replace(/\n/g, " ");
+    expect(oneLine).not.toContain("\n");
+    const normalized = normalizePem(oneLine);
+    expect(normalized.trim().split("\n").length).toBeGreaterThan(3);
+    const jwt = createAppJwt("424242", oneLine, 1_760_000_000);
+    expect(jwt.split(".")).toHaveLength(3);
+  });
+
+  it("leaves a well-formed PEM equivalent and non-PEM input unchanged", () => {
+    expect(normalizePem("not a key")).toBe("not a key");
+    expect(createAppJwt("424242", normalizePem(rsaPrivatePem), 1_760_000_000).split(".")).toHaveLength(3);
   });
 });
