@@ -250,6 +250,15 @@ substitutes `preferLocalBuild`/`allowSubstitutes=false` drvs when
 `always-allow-substitutes = true`. Local equivalent:
 `nix flake check --keep-going --option always-allow-substitutes true` (on devbox/cloudbox).
 
+**Pinned test-count gates in `flake.nix` (SDD `implementer` prompts).** Many
+test suites here pin exact test or assertion counts in `flake.nix` (e.g.,
+`grep -q '^Ran N tests'`). When delegating a task that adds or removes tests
+via SDD (`implementer`), leads must explicitly tell the prompt to update the
+matching pinned count in `flake.nix` and run the relevant
+`nix build .#checks.aarch64-linux.<check-name>` (or `nix flake check`) gate —
+`gemini-helium` follows prompts literally and will not update unprompted
+`flake.nix` pins on its own.
+
 ## Pipefail Inversion Guard
 
 `nix flake check` runs `users/dev/test-pipefail-inversion.sh`: no `.sh` or

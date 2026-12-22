@@ -153,7 +153,7 @@ def lint_dashboard(path: Path, raw_text: str, data: dict[str, Any], seen_uids: s
             # Every query reading bounded tables/views must have $__from/${__from} and $__to/${__to}
             reads_bounded_tables = bool(
                 re.search(
-                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|fleet_program_hourly|remote_hourly|remote_program_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait|tool_session_hourly|tool_polling_streaks)\b",
+                    r"\b(?:FROM|JOIN)\s+(?:[A-Za-z0-9_]+\.)?(?:requests|hourly|fleet_hourly|fleet_program_hourly|remote_hourly|remote_program_hourly|teamclaude_usage|teamclaude_hourly|fleet_account_hourly|quota_samples|agent_activity_hourly|host_concurrency_hourly|pr_ci_wait|tool_session_hourly|tool_polling_streaks|sdd_weekly)\b",
                     sql,
                     re.IGNORECASE,
                 )
@@ -385,6 +385,24 @@ def build_fixture_db() -> sqlite3.Connection:
         """,
         (t_now, t_now + 60_000, t_now, t_now + 30_000),
     )
+    conn.execute(
+        """
+        INSERT INTO sdd_weekly (
+          week, week_start_ms,
+          oc_sessions, goose_sessions,
+          goose_active, pr_sessions, multic_sessions, plan_skill_sessions,
+          impl_and_pr, spec_and_pr, code_and_pr, adv_and_pr,
+          sdd_and_pr, sdd_and_multic,
+          sdd_pr_pct, sdd_multic_pct, adv_pr_pct,
+          impl_parents, spec_parents, spec_and_impl_parents, spec_to_impl_parent_ratio,
+          impl_runs, impl_median_asst_msgs, impl_median_duration_s,
+          flash_usd, updated_at
+        ) VALUES
+          ('2026-W46', 1794182400000, 10, 20, 18, 8, 6, 4, 3, 3, 2, 5, 4, 3, 50.0, 50.0, 62.5, 4, 4, 3, 0.75, 12, 14.0, 420.0, 18.5, ?),
+          ('2026-W47', 1794787200000, 12, 24, 22, 10, 8, 5, 5, 4, 3, 6, 6, 5, 60.0, 62.5, 60.0, 6, 5, 4, 0.67, 15, 12.5, 360.0, 22.0, ?)
+        """,
+        (t_now, t_now),
+    )
     llm_ledger.ensure_fleet_objects(conn, "cloudbox")
 
     # 3. route & requests
@@ -539,7 +557,11 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
                         if raw_v.isdigit():
                             bucket_ms = max(bucket_ms, int(raw_v))
                     interval_s = bucket_ms / 1000.0
-                    min_time_s = ps["__from"] / 1000.0 - interval_s
+                    # Allow explicit left-edge lookback (e.g. > $__from - 604800000 for ISO weeks), capped at 7 days
+                    lookback_m = re.search(r">=?\s*\$\{?__from\}?\s*-\s*(\d+)", raw_sql)
+                    lookback_ms = min(int(lookback_m.group(1)), 604_800_000) if lookback_m else 0
+                    lookback_s = lookback_ms / 1000.0
+                    min_time_s = ps["__from"] / 1000.0 - max(interval_s, lookback_s)
                     max_time_s = ps["__to"] / 1000.0
                     time_cols = target.get("timeColumns", [])
                     for tcol in time_cols:

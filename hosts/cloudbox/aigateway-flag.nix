@@ -6,7 +6,8 @@
 #   2. systemd.services.aigateway-canary -- decides whether a down gateway is a
 #      breakage or a legitimate opt-out (same file)
 #   3. systemd.services.goose-serve ExecStart -- decides whether goose's Gemini
-#      (GCP_VERTEX_GEMINI_HOST) points at :8080 (hosts/cloudbox/configuration.nix)
+#      (GCP_VERTEX_GEMINI_HOST) points at :8789 (cfp -> agy-first / aigateway)
+#      (hosts/cloudbox/configuration.nix)
 #
 # A copy-pasted string in multiple places is a silent drift hazard: the failure it
 # produces is pointing at a gateway that is gated off, which nothing

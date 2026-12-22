@@ -842,5 +842,237 @@ class TestSddTelemetryCli(unittest.TestCase):
         self.assertTrue(len(buf_err.getvalue()) > 0)
 
 
+class TestSddTelemetrySync(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.goose_db = os.path.join(self.tmp.name, "sessions.db")
+        self.ledger_db = os.path.join(self.tmp.name, "ledger.db")
+
+        conn_g = _create_goose_db(self.goose_db)
+        _add_session(conn_g, "root_1", "2026-11-23T10:00:00Z")
+        _add_message(conn_g, "root_1", "assistant", json.dumps([_tool_req("shell", {"command": "gh pr create"})]))
+        _add_session(conn_g, "impl_1", "2026-11-23T10:05:00Z", session_type="sub_agent", parent_session_id="root_1", recipe_title="implementer")
+        _add_message(conn_g, "impl_1", "assistant", "[]", created_timestamp=1795428300)
+        _add_message(conn_g, "impl_1", "assistant", "[]", created_timestamp=1795428600)
+        conn_g.commit()
+        conn_g.close()
+
+        conn_l = llm_ledger.open_ledger_db(self.ledger_db)
+        conn_l.execute(
+            "INSERT INTO hourly (hour, attr_key, backend, model, n, input, output, cache_read, cache_write, cost_usd) "
+            "VALUES (?, ?, 'vertex', ?, 1, 100, 100, 0, 0, 3.5)",
+            (sdd_telemetry.iso_week_start_ms("2026-W48") + 3600_000, "goose:root_1", "gemini-3.8-flash"),
+        )
+        conn_l.commit()
+        conn_l.close()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_iso_week_start_ms_normal_and_boundaries(self) -> None:
+        self.assertEqual(
+            sdd_telemetry.iso_week_start_ms("2026-W48"),
+            int(datetime.datetime(2026, 11, 23, 0, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000),
+        )
+        # Year-boundary ISO weeks whose Mondays fall in the preceding calendar year
+        self.assertEqual(
+            sdd_telemetry.iso_week_start_ms("2026-W01"),
+            int(datetime.datetime(2025, 12, 29, 0, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000),
+        )
+        self.assertEqual(
+            sdd_telemetry.iso_week_start_ms("2020-W53"),
+            int(datetime.datetime(2020, 12, 28, 0, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000),
+        )
+        self.assertEqual(sdd_telemetry.iso_week_from_ms(sdd_telemetry.iso_week_start_ms("2026-W01")), "2026-W01")
+        self.assertEqual(sdd_telemetry.iso_week_from_ms(sdd_telemetry.iso_week_start_ms("2020-W53")), "2020-W53")
+        with self.assertRaises(ValueError):
+            sdd_telemetry.iso_week_start_ms("not-a-week")
+
+    def test_sync_populates_and_is_idempotent_outside_lock(self) -> None:
+        lock_events: list[str] = []
+
+        class TrackingLock:
+            def __init__(self, _db_path: str, timeout_s: float | None = None) -> None:
+                assert timeout_s == 60.0, f"expected timeout_s=60.0, got {timeout_s}"
+
+            def __enter__(self) -> TrackingLock:
+                lock_events.append("enter")
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                lock_events.append("exit")
+
+        orig_compute = sdd_telemetry.compute_sdd_telemetry
+        compute_saw_lock: list[bool] = []
+
+        def wrapped_compute(*args: object, **kwargs: object) -> dict:
+            compute_saw_lock.append(lock_events == ["enter"])
+            return orig_compute(*args, **kwargs)  # type: ignore[arg-type]
+
+        sdd_telemetry.compute_sdd_telemetry = wrapped_compute  # type: ignore[assignment]
+        try:
+            res1 = sdd_telemetry.sync_sdd_telemetry(
+                db_path=self.ledger_db,
+                open_ledger_db_fn=llm_ledger.open_ledger_db,
+                lock_cls=TrackingLock,
+                goose_db=self.goose_db,
+                since="2026-11-23",
+            )
+            self.assertEqual(res1, {"weeks_upserted": 1, "since": "2026-11-23"})
+            self.assertEqual(compute_saw_lock, [False])
+            self.assertEqual(lock_events, ["enter", "exit"])
+
+            # Mutate goose DB and re-sync: row is updated in place without duplicating
+            conn_g = sqlite3.connect(self.goose_db)
+            _add_session(conn_g, "root_2", "2026-11-24T10:00:00Z")
+            _add_message(conn_g, "root_2", "assistant", "[]")
+            conn_g.commit()
+            conn_g.close()
+
+            res2 = sdd_telemetry.sync_sdd_telemetry(
+                db_path=self.ledger_db,
+                open_ledger_db_fn=llm_ledger.open_ledger_db,
+                lock_cls=TrackingLock,
+                goose_db=self.goose_db,
+                since="2026-11-23",
+            )
+            self.assertEqual(res2, {"weeks_upserted": 1, "since": "2026-11-23"})
+        finally:
+            sdd_telemetry.compute_sdd_telemetry = orig_compute  # type: ignore[assignment]
+
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            rows = conn.execute(
+                "SELECT week, week_start_ms, goose_active, pr_sessions, impl_and_pr, "
+                "impl_runs, impl_median_asst_msgs, impl_median_duration_s, flash_usd "
+                "FROM sdd_weekly"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0],
+            (
+                "2026-W48",
+                sdd_telemetry.iso_week_start_ms("2026-W48"),
+                2,
+                1,
+                1,
+                1,
+                2.0,
+                300.0,
+                3.5,
+            ),
+        )
+
+    def test_sync_missing_goose_db_returns_zero_without_failing(self) -> None:
+        fresh_ledger = os.path.join(self.tmp.name, "fresh.db")
+        res = sdd_telemetry.sync_sdd_telemetry(
+            db_path=fresh_ledger,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=os.path.join(self.tmp.name, "does-not-exist.db"),
+            since="2026-11-23",
+        )
+        self.assertEqual(res, {"weeks_upserted": 0, "since": "2026-11-23"})
+
+    def test_sync_fresh_host_without_ledger_db(self) -> None:
+        fresh_ledger = os.path.join(self.tmp.name, "fresh_ledger.db")
+        self.assertFalse(os.path.exists(fresh_ledger))
+        res = sdd_telemetry.sync_sdd_telemetry(
+            db_path=fresh_ledger,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=self.goose_db,
+            since="2026-11-23",
+        )
+        self.assertEqual(res, {"weeks_upserted": 1, "since": "2026-11-23"})
+        self.assertTrue(os.path.exists(fresh_ledger))
+
+        conn = sqlite3.connect(fresh_ledger)
+        try:
+            row = conn.execute(
+                "SELECT week, goose_active, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, ("2026-W48", 1, None, None, None))
+
+    def test_sync_existing_unreadable_ledger_raises_without_overwriting(self) -> None:
+        # First populate sdd_weekly cleanly
+        sdd_telemetry.sync_sdd_telemetry(
+            db_path=self.ledger_db,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=self.goose_db,
+            since="2026-11-23",
+        )
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            before_rows = conn.execute(
+                "SELECT week, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchall()
+            # Drop the hourly table so reading the existing ledger DB fails transiently/returns ledger_available=False
+            conn.execute("DROP TABLE hourly")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(before_rows, [("2026-W48", 0, 1, 3.5)])
+
+        with self.assertRaisesRegex(RuntimeError, "refusing to overwrite sdd_weekly with NULL ledger columns"):
+            sdd_telemetry.sync_sdd_telemetry(
+                db_path=self.ledger_db,
+                open_ledger_db_fn=llm_ledger.open_ledger_db,
+                lock_cls=llm_ledger.LedgerLock,
+                goose_db=self.goose_db,
+                since="2026-11-23",
+            )
+
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            after_rows = conn.execute(
+                "SELECT week, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(after_rows, before_rows)
+
+    def test_cli_sync_sdd_telemetry_end_to_end(self) -> None:
+        buf_out = io.StringIO()
+        buf_err = io.StringIO()
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            rc = llm_ledger.main([
+                "sync-sdd-telemetry",
+                "--db", self.ledger_db,
+                "--goose-db", self.goose_db,
+                "--since", "2026-11-23",
+                "--weeks", "4",
+            ])
+        self.assertEqual(rc, 0, msg=buf_err.getvalue())
+        self.assertIn("sync-sdd-telemetry weeks_upserted=1 since=2026-11-23", buf_out.getvalue())
+
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            cnt = conn.execute("SELECT COUNT(*) FROM sdd_weekly").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(cnt, 1)
+
+    def test_cli_sync_sdd_telemetry_invalid_since_exits_1(self) -> None:
+        buf_out = io.StringIO()
+        buf_err = io.StringIO()
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            rc = llm_ledger.main([
+                "sync-sdd-telemetry",
+                "--db", self.ledger_db,
+                "--goose-db", self.goose_db,
+                "--since", "not-a-date",
+            ])
+        self.assertEqual(rc, 1)
+        self.assertIn("sync-sdd-telemetry failed", buf_err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
