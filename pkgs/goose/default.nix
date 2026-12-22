@@ -126,6 +126,19 @@
 #      chars; GOOSE_OVERSIZED_MESSAGE_MAX_TOKENS override, 0 disables), sitting
 #      above developer/shell.rs's 50KB limit so it never duplicates shell
 #      truncation (johnnymo87/goose#67, #69, patched-1.64.0.2+, workstation-6w7i.27.26).
+#  32. Claude Opus 5.6 and Sonnet 5.6 canonical catalog entries in
+#      oi-kit-provider-types canonical_models.json across anthropic,
+#      google-vertex, and google-vertex-anthropic (1M context, 128K output,
+#      AlwaysOnAdaptive thinking, temperature: false, efforts low..max,
+#      pricing $4/$20/$0.20/$5 and $2/$10/$0.10/$2.50; johnnymo87/goose#70,
+#      patched-1.64.0.3+, workstation-6w7i.27.27).
+#  33. gcpvertexai thinking block_binding + signature-error retry: sets
+#      thinking.block_binding.prefix_mismatch_behavior="drop_block" gated to
+#      Claude 5.1+/6+ models, merges all anthropic-beta tokens (adding
+#      thinking-binding-controls-2026-08-01) into a single header for Google
+#      Cloud Vertex, skips location fallback on thinking signature/binding 400s,
+#      and retries once with strip_thinking_history=true on mid-session rewrite
+#      binding 400s (johnnymo87/goose#70, patched-1.64.0.3+, workstation-6w7i.27.27).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
