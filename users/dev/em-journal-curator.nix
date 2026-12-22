@@ -341,6 +341,9 @@ lib.mkIf isDevbox {
         3)
           log "OK: a curator PR for $PROFILE is still open; refused by design (exit 3), nothing to do."
           write_status "$code" "pr-open" "curator PR still open" "$new_run"
+          # A PR that conflicts with main never merges, so every night would stop here
+          # unheard; the alert says so (a ready PR waiting on CI does not alert).
+          "$HOME/.local/bin/em-curator-held-alert" journal-curator curator-journal "$new_run" || true
           exit 0
           ;;
         1)

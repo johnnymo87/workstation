@@ -13,13 +13,16 @@
 # `skipped` (the default) from the exit-3 branch: an open PR stopped tonight's run.
 # `opened` right after a run that may have opened a held draft (skill curator exit 4,
 # persona curator exit 0), so Jonathan hears the same day, not the next night.
-# The journal curator never opens a draft (its held PRs are ready, titled HOLD), so
-# it does not call this.
+# The journal curator never opens a draft (its held PRs are ready, titled HOLD); it
+# calls this from its exit-3 branch for the conflicting case below.
 # It lists the open PRs with <label> in the eternal-machinery root. If any is a
-# draft it sends ONE swarm message to stall-watch's coordinator through pigeon
-# (the way bin/skill-auditor's notify() does), naming every held draft. A
-# non-draft open PR (auto-merge waiting on CI) does not alert. A gh or pigeon
-# failure is logged and never fatal: the script always exits 0.
+# draft, or GitHub says it conflicts with main, it sends ONE swarm message to
+# stall-watch's coordinator through pigeon (the way bin/skill-auditor's notify()
+# does), naming each. A conflicting PR gets no CI and never merges, so the curator
+# skips every night after it: the curators make their commit on the commit they read
+# (eternal-machinery y09nd), and a conflict means main changed a file they write. Any
+# other open PR (auto-merge waiting on CI) does not alert. A gh or pigeon failure is
+# logged and never fatal: the script always exits 0.
 #
 # Overrides: EM_CURATOR_ALERT_TO (the session told), PIGEON_URL
 # (http://127.0.0.1:4731), PIGEON_TOKEN_FILE (/run/secrets/pigeon_daemon_auth_token),
@@ -61,26 +64,35 @@ lib.mkIf isDevbox {
       fi
 
       prs="$(cd "$ROOT" 2>/dev/null && timeout 60 gh pr list --label "$LABEL" --state open \
-        --json number,url,title,isDraft,createdAt)" \
+        --json number,url,title,isDraft,createdAt,mergeable)" \
         || { log "gh pr list --label $LABEL failed; no alert."; exit 0; }
 
       # The swarm message body, empty when no open PR is a draft.
       body="$(printf '%s' "$prs" | python3 -I -c '
       import json, sys
       name, to, folder, event = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-      drafts = [p for p in json.load(sys.stdin) if p.get("isDraft")]
-      if not drafts:
+      prs = json.load(sys.stdin)
+      drafts = [p for p in prs if p.get("isDraft")]
+      conflicted = [p for p in prs if not p.get("isDraft") and p.get("mergeable") == "CONFLICTING"]
+      if not drafts and not conflicted:
           sys.exit(0)
-      lines = []
-      for p in drafts:
-          lines.append("- #%s %s (opened %s) %s" % (p["number"], p["title"], p["createdAt"][:10], p["url"]))
-      if event == "opened":
-          head = "For Jonathan, please tell him in plain words: the %s run tonight opened a pull request that its fact check held as a draft." % name
-      else:
-          head = "For Jonathan, please tell him in plain words: the %s run tonight was skipped because a held draft pull request is still open." % name
-      text = head + "\n" + "\n".join(lines)
-      text += ("\nOnly Jonathan releases a held draft: he marks it ready, or closes it. Do not mark it ready, merge it "
-               "or close it yourself; only pass this on. Until he does, the %s skips every night." % name)
+      def line(p):
+          return "- #%s %s (opened %s) %s" % (p["number"], p["title"], p["createdAt"][:10], p["url"])
+      parts = []
+      if drafts:
+          if event == "opened":
+              head = "For Jonathan, please tell him in plain words: the %s run tonight opened a pull request that its fact check held as a draft." % name
+          else:
+              head = "For Jonathan, please tell him in plain words: the %s run tonight was skipped because a held draft pull request is still open." % name
+          parts.append(head + "\n" + "\n".join(line(p) for p in drafts)
+                       + "\nOnly Jonathan releases a held draft: he marks it ready, or closes it. Do not mark it ready, merge it "
+                       "or close it yourself; only pass this on. Until he does, the %s skips every night." % name)
+      if conflicted:
+          parts.append("For Jonathan, please tell him in plain words: the %s is stopped because its open pull request "
+                       "conflicts with main (main changed a file it writes after the run read it). GitHub runs no CI on it "
+                       "and it never merges by itself, so the %s skips every night until a person resolves or closes it.\n" % (name, name)
+                       + "\n".join(line(p) for p in conflicted))
+      text = "\n\n".join(parts)
       if folder:
           text += "\nTonight'"'"'s run folder: " + folder
       print(json.dumps({"from": "em-curator-held-alert", "to": to, "kind": "result", "priority": "normal",
