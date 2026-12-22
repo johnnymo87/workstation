@@ -15,9 +15,10 @@
 #
 # NO AUTO-MERGE. Every PR opens ready for Jonathan's review and waits for him (eternal-machinery
 # bead lq1gv; from 12-14 to 12-22 it auto-merged behind the fact check and the bar). A hold
-# (fact check or bar) still opens it as a draft, and a change measured worse is still closed
-# with its reason (eternal-machinery #3214). While one is open the next run still benches
-# (the reports are the point) and opens nothing.
+# (fact check, bar, a changed HOW YOUR TURN WORKS) is stated first in its body and its title
+# says HELD. A change measured worse is opened as a draft and closed at once with its reason
+# (eternal-machinery #3214). While one is open the next run still benches (the reports are the
+# point) and opens nothing.
 #
 # SPEND. About $4 to $5 on a run with nothing to change (31 conversations and the
 # judge), plus the curator session, plus about $5 on a run that proposes a text change
