@@ -1143,9 +1143,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
           "queryType": "time series",
-          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
           "refId": "A",
           "timeColumns": [
             "time"
@@ -1215,9 +1215,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
           "queryType": "time series",
-          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
           "refId": "A",
           "timeColumns": [
             "time"
@@ -1513,9 +1513,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "llm-ledger"
           },
-          "queryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
+          "queryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
           "queryType": "table",
-          "rawQueryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
+          "rawQueryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms > $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
           "refId": "A",
           "timeColumns": []
         }

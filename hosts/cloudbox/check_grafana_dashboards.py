@@ -557,9 +557,10 @@ def execute_dashboard_queries(dash_path: Path, data: dict[str, Any], conn: sqlit
                         if raw_v.isdigit():
                             bucket_ms = max(bucket_ms, int(raw_v))
                     interval_s = bucket_ms / 1000.0
-                    # Allow explicit left-edge lookback (e.g. $__from - 604800000 for ISO weeks)
-                    lookback_m = re.search(r"\$\{?__from\}?\s*-\s*(\d+)", raw_sql)
-                    lookback_s = int(lookback_m.group(1)) / 1000.0 if lookback_m else 0.0
+                    # Allow explicit left-edge lookback (e.g. > $__from - 604800000 for ISO weeks), capped at 7 days
+                    lookback_m = re.search(r">=?\s*\$\{?__from\}?\s*-\s*(\d+)", raw_sql)
+                    lookback_ms = min(int(lookback_m.group(1)), 604_800_000) if lookback_m else 0
+                    lookback_s = lookback_ms / 1000.0
                     min_time_s = ps["__from"] / 1000.0 - max(interval_s, lookback_s)
                     max_time_s = ps["__to"] / 1000.0
                     time_cols = target.get("timeColumns", [])

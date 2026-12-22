@@ -892,8 +892,8 @@ class TestSddTelemetrySync(unittest.TestCase):
         lock_events: list[str] = []
 
         class TrackingLock:
-            def __init__(self, _db_path: str) -> None:
-                pass
+            def __init__(self, _db_path: str, timeout_s: float | None = None) -> None:
+                assert timeout_s == 60.0, f"expected timeout_s=60.0, got {timeout_s}"
 
             def __enter__(self) -> TrackingLock:
                 lock_events.append("enter")
@@ -976,6 +976,68 @@ class TestSddTelemetrySync(unittest.TestCase):
             since="2026-11-23",
         )
         self.assertEqual(res, {"weeks_upserted": 0, "since": "2026-11-23"})
+
+    def test_sync_fresh_host_without_ledger_db(self) -> None:
+        fresh_ledger = os.path.join(self.tmp.name, "fresh_ledger.db")
+        self.assertFalse(os.path.exists(fresh_ledger))
+        res = sdd_telemetry.sync_sdd_telemetry(
+            db_path=fresh_ledger,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=self.goose_db,
+            since="2026-11-23",
+        )
+        self.assertEqual(res, {"weeks_upserted": 1, "since": "2026-11-23"})
+        self.assertTrue(os.path.exists(fresh_ledger))
+
+        conn = sqlite3.connect(fresh_ledger)
+        try:
+            row = conn.execute(
+                "SELECT week, goose_active, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, ("2026-W48", 1, None, None, None))
+
+    def test_sync_existing_unreadable_ledger_raises_without_overwriting(self) -> None:
+        # First populate sdd_weekly cleanly
+        sdd_telemetry.sync_sdd_telemetry(
+            db_path=self.ledger_db,
+            open_ledger_db_fn=llm_ledger.open_ledger_db,
+            lock_cls=llm_ledger.LedgerLock,
+            goose_db=self.goose_db,
+            since="2026-11-23",
+        )
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            before_rows = conn.execute(
+                "SELECT week, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchall()
+            # Drop the hourly table so reading the existing ledger DB fails transiently/returns ledger_available=False
+            conn.execute("DROP TABLE hourly")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(before_rows, [("2026-W48", 0, 1, 3.5)])
+
+        with self.assertRaisesRegex(RuntimeError, "refusing to overwrite sdd_weekly with NULL ledger columns"):
+            sdd_telemetry.sync_sdd_telemetry(
+                db_path=self.ledger_db,
+                open_ledger_db_fn=llm_ledger.open_ledger_db,
+                lock_cls=llm_ledger.LedgerLock,
+                goose_db=self.goose_db,
+                since="2026-11-23",
+            )
+
+        conn = sqlite3.connect(self.ledger_db)
+        try:
+            after_rows = conn.execute(
+                "SELECT week, oc_sessions, goose_sessions, flash_usd FROM sdd_weekly"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(after_rows, before_rows)
 
     def test_cli_sync_sdd_telemetry_end_to_end(self) -> None:
         buf_out = io.StringIO()

@@ -2168,8 +2168,8 @@
 
         # weekly ISO-week SDD adoption & latency telemetry (bead workstation-aty9.2.4 / aty9.4).
         python3 pkgs/llm-ledger/test_sdd_telemetry.py 2>&1 | tee "$TMPDIR/sdd.txt"
-        grep -q '^Ran 38 tests' "$TMPDIR/sdd.txt" || {
-          echo "GATE FAILURE: expected 'Ran 38 tests' from test_sdd_telemetry.py. If you" >&2
+        grep -q '^Ran 40 tests' "$TMPDIR/sdd.txt" || {
+          echo "GATE FAILURE: expected 'Ran 40 tests' from test_sdd_telemetry.py. If you" >&2
           echo "added or removed tests deliberately, update the count here in the same commit." >&2
           exit 1
         }

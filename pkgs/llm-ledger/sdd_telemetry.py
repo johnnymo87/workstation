@@ -10,6 +10,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sqlite3
 import statistics
 import sys
@@ -58,7 +59,9 @@ def _connect_ro(path: str) -> sqlite3.Connection:
     abs_path = os.path.abspath(os.path.expanduser(path))
     quoted_path = urllib.parse.quote(abs_path, safe="/")
     uri = f"file:{quoted_path}?mode=ro"
-    return sqlite3.connect(uri, uri=True)
+    conn = sqlite3.connect(uri, uri=True)
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
 
 
 def iso_week_from_ts(ts_str: str) -> str:
@@ -84,10 +87,9 @@ def iso_week_from_ms(ms: int) -> str:
 
 def iso_week_start_ms(week_str: str) -> int:
     """Parse ISO-8601 UTC week 'YYYY-Www' and return Monday 00:00:00 UTC epoch ms."""
-    parts = week_str.split("-W")
-    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+    if not re.fullmatch(r"[0-9]{4}-W[0-9]{2}", week_str):
         raise ValueError(f"Invalid ISO week string {week_str!r}, expected 'YYYY-Www'")
-    year, week = int(parts[0]), int(parts[1])
+    year, week = int(week_str[:4]), int(week_str[6:8])
     monday = datetime.date.fromisocalendar(year, week, 1)
     dt = datetime.datetime.combine(monday, datetime.time.min, tzinfo=datetime.timezone.utc)
     return int(dt.timestamp() * 1000)
@@ -477,12 +479,18 @@ def sync_sdd_telemetry(
     if not os.path.exists(resolved_goose_db):
         return {"weeks_upserted": 0, "since": since}
 
+    ledger_exists = os.path.exists(db_path)
     report = compute_sdd_telemetry(
         goose_db=resolved_goose_db,
-        ledger_db=db_path if os.path.exists(db_path) else None,
+        ledger_db=db_path if ledger_exists else None,
         since=since,
         weeks=weeks,
     )
+    if ledger_exists and not report["ledger_available"]:
+        raise RuntimeError(
+            f"failed to read existing ledger DB {db_path}; "
+            "refusing to overwrite sdd_weekly with NULL ledger columns"
+        )
 
     updated_at = int(time.time() * 1000)
     rows = [
@@ -517,7 +525,7 @@ def sync_sdd_telemetry(
         for w in report["weeks"]
     ]
 
-    with lock_cls(db_path):
+    with lock_cls(db_path, timeout_s=60.0):
         conn = open_ledger_db_fn(db_path)
         try:
             with conn:
