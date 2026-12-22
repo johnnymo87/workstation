@@ -46,9 +46,10 @@ buildNpmPackage rec {
     # Share scripts
     cp scripts/run.sh "$out/share/lgtm-mono/run.sh"
     cp scripts/mint-vertex-token.sh "$out/share/lgtm-mono/mint-vertex-token.sh"
+    cp scripts/mint-github-app-token.sh "$out/share/lgtm-mono/mint-github-app-token.sh"
     cp scripts/port-test.Dockerfile "$out/share/lgtm-mono/port-test.Dockerfile"
     cp scripts/kill-switch.sh "$out/share/lgtm-mono/kill-switch.sh"
-    chmod +x "$out/share/lgtm-mono/run.sh" "$out/share/lgtm-mono/mint-vertex-token.sh" "$out/share/lgtm-mono/kill-switch.sh"
+    chmod +x "$out/share/lgtm-mono/run.sh" "$out/share/lgtm-mono/mint-vertex-token.sh" "$out/share/lgtm-mono/mint-github-app-token.sh" "$out/share/lgtm-mono/kill-switch.sh"
 
     # Bin wrappers
     makeWrapper ${lib.getExe nodejs_22} "$out/bin/lgtm-mono" \

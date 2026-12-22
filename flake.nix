@@ -298,7 +298,11 @@
           devboxPkgs.jq
           devboxPkgs.coreutils
           devboxPkgs.git
+          devboxPkgs.curl
         ];
+        # A /nix/store path with an executable bin/goose, so run.sh's goose-link check passes
+        # in the sandbox and the run.sh tests that need it run instead of skipping.
+        LGTM_MONO_TEST_GOOSE_LINK = devboxPkgs.writeShellScriptBin "goose" "exit 0";
       } ''
         cp -r --no-preserve=mode,ownership ${self} ./repo
         cd ./repo/pkgs/lgtm-mono
@@ -309,6 +313,8 @@
         mkdir -p "$HOME"
 
         node_modules/.bin/tsc --noEmit
+        # The wrapper end-to-end tests run the compiled dist/ entry points.
+        node_modules/.bin/tsc -p tsconfig.build.json
 
         node_modules/.bin/vitest run \
           --reporter=default \

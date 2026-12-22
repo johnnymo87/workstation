@@ -96,6 +96,35 @@ if ! jq -e --argjson now "$(date +%s)" '.expires_at > $now + 2400' "$SERVICE_DIR
   "$SCRIPT_DIR/mint-vertex-token.sh" || die "no usable Vertex token and minting failed"
 fi
 
+# Opt-in GitHub App installation token pre-check: active only when github-app.json exists.
+GITHUB_APP_CONFIG="${LGTM_MONO_GITHUB_APP_CONFIG:-$HOME/.config/lgtm/github-app.json}"
+if [[ -e "$GITHUB_APP_CONFIG" ]]; then
+  if [[ ! -r "$GITHUB_APP_CONFIG" ]]; then
+    if [[ "${LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN:-0}" == 1 ]]; then
+      die "$GITHUB_APP_CONFIG exists but is not readable"
+    else
+      echo "lgtm-mono run: warning: $GITHUB_APP_CONFIG exists but is not readable; continuing (set LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN=1 to fail closed)" >&2
+    fi
+  else
+    gh_app_login="$(jq -er '.login // empty' "$GITHUB_APP_CONFIG" 2>/dev/null)" \
+      || die "$GITHUB_APP_CONFIG is missing a valid login"
+    [[ "$gh_app_login" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\[bot\]$ ]] \
+      || die "$GITHUB_APP_CONFIG login must be a valid GitHub App bot login ending in [bot]"
+    gh_app_tokens_dir="$(jq -r '.tokensDir // empty' "$GITHUB_APP_CONFIG" 2>/dev/null || true)"
+    [[ -n "$gh_app_tokens_dir" ]] || gh_app_tokens_dir="$TOKENS_DIR"
+    if [[ ! -s "$gh_app_tokens_dir/${gh_app_login}.pat" ]] \
+      || ! jq -e --argjson now "$(date +%s)" '.expires_at_epoch_s > $now + 2400' "$gh_app_tokens_dir/${gh_app_login}.meta.json" >/dev/null 2>&1; then
+      if ! "$SCRIPT_DIR/mint-github-app-token.sh"; then
+        if [[ "${LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN:-0}" == 1 ]]; then
+          die "no usable GitHub App token and minting failed"
+        else
+          echo "lgtm-mono run: warning: GitHub App token pre-mint failed; continuing (set LGTM_MONO_REQUIRE_GITHUB_APP_TOKEN=1 to fail closed)" >&2
+        fi
+      fi
+    fi
+  fi
+fi
+
 for d in "$STATE_DIR" "$TOKENS_DIR" "$LANES_DIR" "$LANE_STATE_DIR" "$PROJECTS_DIR/mono/.git"; do
   [[ -e "$d" ]] || die "$d does not exist"
 done
