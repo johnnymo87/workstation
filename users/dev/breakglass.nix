@@ -2,7 +2,7 @@
 #   1. goose-breakglass: isolated standalone Goose CLI (/var/lib/goose/recovery
 #      on NixOS, pinned Goose on Darwin) with private GOOSE_PATH_ROOT and direct
 #      Vertex via ADC defaulting to gemini-4-neon (cloudbox/Mac) or
-#      cfp-shaper -> teamclaude defaulting to claude-opus-5-5 (devbox).
+#      cfp-shaper -> teamclaude defaulting to claude-opus-5-6 (devbox).
 #   2. Heterogeneous stock second CLI:
 #      - cloudbox / Mac (work): pkgs.antigravity-cli (`agy`) + agy-breakglass
 #        (default gemini-4-neon-medium; interactive Gemini Enterprise seat login
@@ -20,7 +20,7 @@ let
 
   gooseBreakglass = pkgs.callPackage ../../pkgs/goose-breakglass {
     hostMode = if isDevbox then "devbox" else "vertex";
-    defaultModel = if isDevbox then "claude-opus-5-5" else "gemini-4-neon";
+    defaultModel = if isDevbox then "claude-opus-5-6" else "gemini-4-neon";
     pinnedGooseBin = "${gooseCli}/bin/goose";
   };
 

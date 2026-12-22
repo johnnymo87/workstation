@@ -43,6 +43,10 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) {
     if isDevbox
     then localPkgs.goose-roles.override {
       provider = "anthropic";
+      # devbox reaches Opus 5.6 via cfp-shaper -> TeamClaude (Max). The Vertex
+      # hosts stay on the 5.5 default until Vertex serves 5.6 (it 404s until the
+      # Google partner addendum is accepted; workstation-6w7i.27.27).
+      opusModel = "claude-opus-5-6";
       availableProviders = [ "anthropic" codexLb.provider ];
     }
     else localPkgs.goose-roles.override {
