@@ -252,13 +252,27 @@ export function loadConfig(configPath: string): GithubAppMintConfig {
   return validateConfig(parsed);
 }
 
+/**
+ * Rebuild a PEM whose line breaks were lost (for example, a key pasted into a secret store
+ * as one line with spaces between the base64 lines), so createPrivateKey can parse it.
+ * Input that is not a single BEGIN/END block is returned unchanged.
+ */
+export function normalizePem(pem: string): string {
+  const m = pem.match(/-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/);
+  if (!m) return pem;
+  const body = m[2].replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/=]+$/.test(body)) return pem;
+  const lines = body.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN ${m[1]}-----\n${lines.join("\n")}\n-----END ${m[1]}-----\n`;
+}
+
 export function createAppJwt(appId: string, privateKeyPem: string, nowSec: number): string {
   if (!NUMERIC_ID_RE.test(appId)) {
     throw new Error("App ID must be a numeric string");
   }
   let keyObj;
   try {
-    keyObj = createPrivateKey(privateKeyPem);
+    keyObj = createPrivateKey(normalizePem(privateKeyPem));
   } catch {
     throw new Error("Failed to parse RSA private key");
   }
