@@ -1,7 +1,7 @@
 ---
 description: Read-only strategic technical advisor (opus-5-5 model) — architecture, debugging, high-stakes decisions
 mode: subagent
-model: anthropic/claude-opus-5-5
+model: anthropic/claude-opus-5-6
 variant: high
 permission:
   read: allow

@@ -20,11 +20,9 @@
 # (workstation-aty9.2.1) and requires that patch for its 1M context and 65K
 # output limits.
 # claude-opus-5-6 and claude-sonnet-5-6 (released 2026-12-21; goose's catalog knows
-# them from patched-1.64.0.3) answered through cloudbox's cfp on 2026-12-21. Vertex
-# 404s on 5.6 until the Google partner addendum is accepted: cloudbox's cfp falls
-# back to Max (paging its Vertex canary), and a Mac without a seeded Max pool fails.
-# Listed after 5.5 so the picker's first opus match stays 5.5 until Vertex serves
-# 5.6 (workstation-6w7i.27.27).
+# them from patched-1.64.0.3). Vertex global serves 5.6 since 2026-12-22, so 5.6
+# is listed first and is the picker's first opus match; 5.5 stays for rollback
+# (workstation-6w7i.27.27).
 #
 # codex_lb models (goose custom provider, users/dev/goose-providers.nix): honk
 # switches a session's provider when the picked id belongs to another provider
@@ -35,9 +33,9 @@ let
 in
 pkgs.writeText "honk-models.json" (builtins.toJSON {
   providers.gcp_vertex_ai = [
-    { id = "claude-opus-5-5"; name = "Claude Opus 5.5"; }
     { id = "claude-opus-5-6"; name = "Claude Opus 5.6"; }
     { id = "claude-sonnet-5-6"; name = "Claude Sonnet 5.6"; }
+    { id = "claude-opus-5-5"; name = "Claude Opus 5.5"; }
     { id = "claude-opus-5"; name = "Claude Opus 5"; }
     { id = "claude-opus-4-8"; name = "Claude Opus 4.8"; }
     { id = "claude-opus-4-7"; name = "Claude Opus 4.7"; }

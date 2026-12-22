@@ -296,7 +296,7 @@ class GenTest(unittest.TestCase):
         twins = self._load_deployed_twins()
         sonnet_tier = {"implementer", "code-reviewer", "spec-reviewer"}
         host_cfg = {
-            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-helium", "claude-opus-5-5"),
+            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-helium", "claude-opus-5-6"),
             "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}, "claude-sonnet-5-5", "claude-opus-5-6"),
         }
         for var, (base_provider, avail, sonnet_model, opus_model) in host_cfg.items():
