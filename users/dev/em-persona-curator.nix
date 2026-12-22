@@ -1,4 +1,9 @@
-# Daily run of the eternal-machinery persona curator (devbox).
+# Weekly run of the eternal-machinery persona curator (devbox).
+#
+# WEEKLY, NOT NIGHTLY. Jonathan, 2026-12-22: "yes let's switch to weekly." and "let's give it
+# permission to change more things but let's ask it not to auto-merge. with the weekly cadance,
+# i'll have more time to get to it and review it." Eleven nightly runs (12-11 to 12-21) cost
+# about $7 a night and arm M did not move (eternal-machinery bead 2ngio).
 #
 # The persona bench and its curator (eternal-machinery `bin/persona-curator`,
 # agentos/persona_curator_cli.py, bead v1oq7, docs/plans/2026-12-11-persona-ethos.md
@@ -8,19 +13,18 @@
 # VOICE line. A text change is benched as arm E against arm M first. At most ONE pull
 # request opens (label `persona-curator`, branch `persona-curator/<profile>-<stamp>`).
 #
-# AUTO-MERGE BEHIND THE FACT CHECK AND THE BAR. Jonathan, 2026-12-14: "I think we should
-# auto-merge these too" (on 12-11 it was "no auto-merge, i'll look at the PR every
-# morning"). The CLI (eternal-machinery bead uyb6b) opens a PR ready on auto-merge, pinned
-# to the checked commit, when the fact check passed and a text change met its bar. Any
-# hold opens it as a draft that only Jonathan releases. While one is open the next run
-# still benches (the reports are the point) and opens nothing.
+# NO AUTO-MERGE. Every PR opens ready for Jonathan's review and waits for him (eternal-machinery
+# bead lq1gv; from 12-14 to 12-22 it auto-merged behind the fact check and the bar). A hold
+# (fact check or bar) still opens it as a draft, and a change measured worse is still closed
+# with its reason (eternal-machinery #3214). While one is open the next run still benches
+# (the reports are the point) and opens nothing.
 #
-# SPEND. About $4 to $5 on a night with nothing to change (31 conversations and the
-# judge), plus the curator session, plus about $5 on a night it proposes a text change
+# SPEND. About $4 to $5 on a run with nothing to change (31 conversations and the
+# judge), plus the curator session, plus about $5 on a run that proposes a text change
 # (arm E alone, one conversation a case, set against tonight's own arm M: its transcripts
 # and verdicts are reused, so arm M is not paid for twice). The CLI caps the bench at $12
 # and the bench of a text change at $10 (tokens at 3.0M a dollar, enforced by the bench's
-# own Budget). Jonathan approved a standing ~$10 a night (12-11).
+# own Budget). Jonathan approved a standing ~$10 a night (12-11); weekly it is ~$10 a week.
 #
 # STOP FILE. `touch /home/dev/bench-runs/STOP-PERSONA-CURATOR` (a second stop file, for
 # this bench only) stops the run before its next model call (resumable, exit 5, no hold).
@@ -29,10 +33,11 @@
 # approved spend (agentos/persona_curator_cli.py says why). `bin/persona-curator
 # --honour-global-stop` would read it too; this unit does not pass it.
 #
-# HELD DRAFT ALERT. An open PR that is a draft (a fact-check hold) waits for Jonathan, so
-# every night exits 3 until he releases it. On exit 3, and after a run that exits 0 (it may have opened one), this script runs
-# em-curator-held-alert (em-curator-held-alert.nix), which sends one swarm message to
-# stall-watch's coordinator naming the held draft(s). Never fatal.
+# REVIEW ALERT. Every open persona-curator PR waits for Jonathan, so every later run exits 3
+# until he merges or closes it. After a run that exits 0 (it may have opened one), and on exit 3,
+# this script runs em-curator-held-alert (em-curator-held-alert.nix) with `all`, which sends one
+# swarm message to stall-watch's coordinator naming every open persona-curator PR, ready or
+# draft. Never fatal.
 #
 # NEEDS (all local to devbox):
 #   - AgentOS DB   read only, once, for the bases (kept under the run root after)
@@ -270,15 +275,15 @@ lib.mkIf isDevbox {
         0)
           log "OK: the bench ran, and a PR is open or the curator proposed nothing."
           write_status "$code" "ok" "done" "$new_run"
-          # The run may have opened a held draft (a fact-check or bar hold): tell him today.
-          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" opened || true
+          # The run may have opened a PR, ready or held; either waits for him: tell him today.
+          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" opened all || true
           exit 0
           ;;
         3)
           log "OK: a persona-curator PR is still open for $PROFILE; tonight's bench ran, no session (exit 3)."
           write_status "$code" "pr-open" "persona-curator PR still open; bench ran" "$new_run"
-          # A held (draft) PR waits for Jonathan: tell him, once a night. Never fatal.
-          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" || true
+          # Its PR still waits for Jonathan: tell him, once a run. Never fatal.
+          "$HOME/.local/bin/em-curator-held-alert" persona-curator persona-curator "$new_run" skipped all || true
           exit 0
           ;;
         5)
@@ -321,7 +326,7 @@ lib.mkIf isDevbox {
 
   systemd.user.services.em-persona-curator = {
     Unit = {
-      Description = "Run the eternal-machinery persona bench and its curator (one persona-curator PR, auto-merge behind its fact check and bar)";
+      Description = "Run the eternal-machinery persona bench and its curator (weekly; one persona-curator PR, for Jonathan's review, never auto-merged)";
     };
     Service = {
       Type = "oneshot";
@@ -339,15 +344,16 @@ lib.mkIf isDevbox {
     };
   };
 
-  # Daily at 08:30 UTC, before the skill curator (09:30) and clear of its `git merge
-  # --ff-only` of the shared root, which a run still going at 09:30 would meet. Persistent so
-  # a missed run (host off) fires on boot. RandomizedDelaySec keeps it off the exact minute.
+  # Weekly, Mondays at 08:30 UTC, before the skill curator (09:30) and clear of its `git merge
+  # --ff-only` of the shared root, which a run still going at 09:30 would meet (it waits on this
+  # run's lock). Persistent so a missed run (host off) fires on boot. RandomizedDelaySec keeps it
+  # off the exact minute.
   systemd.user.timers.em-persona-curator = {
     Unit = {
       Description = "eternal-machinery persona curator timer";
     };
     Timer = {
-      OnCalendar = "*-*-* 08:30:00 UTC";
+      OnCalendar = "Mon *-*-* 08:30:00 UTC";
       Persistent = true;
       RandomizedDelaySec = "10min";
     };
