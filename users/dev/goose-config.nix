@@ -107,14 +107,16 @@ let
     GOOSE_TRASH_RETENTION_DAYS = "7";
   } // lib.optionalAttrs isCloudbox {
     # Every goose here that is NOT goose-serve (the interactive CLI, honk's
-    # sandbox serve) reads these from config.yaml. Without the Gemini host the
-    # sonnet-tier roles (gemini-helium, pkgs/goose-roles) would follow
-    # GCP_VERTEX_HOST into cfp. goose-serve sets the same
-    # three by env (hosts/cloudbox, where env outranks this file), deriving the
-    # Gemini host from the aigateway intent flag; this file has no such gate, so
-    # with the gateway disabled a CLI Gemini delegate fails loudly rather than
-    # bypassing the ledger. Bead workstation-tzzk.
-    GCP_VERTEX_GEMINI_HOST = "http://127.0.0.1:8080";
+    # sandbox serve) reads these from config.yaml. Point Gemini at cfp (:8789),
+    # matching goose-serve when aigateway is enabled, so gemini-4-neon and
+    # gemini-helium go agy-first (ledgered via cfp events.jsonl) with
+    # aigateway/Vertex spillover, while other Gemini models pass through
+    # unchanged to aigateway (:8080). goose-serve still overrides these by env
+    # (hosts/cloudbox, where env outranks this file), deriving the Gemini host
+    # from the aigateway intent flag; this file has no such gate, so if
+    # cfp/aigateway is disabled a CLI Gemini call fails loudly rather than
+    # bypassing the ledger. Beads workstation-tzzk, workstation-aty9.3.
+    GCP_VERTEX_GEMINI_HOST = "http://127.0.0.1:8789";
     GCP_VERTEX_SESSION_HEADER = "x-opencode-session,x-session-id";
     GCP_VERTEX_PARENT_SESSION_HEADER = "x-parent-session-id";
     # GOOSE_THINKING_EFFORT is deliberately NOT here: it is set only in
