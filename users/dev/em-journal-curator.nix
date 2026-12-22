@@ -359,8 +359,11 @@ lib.mkIf isDevbox {
           hold "night-failed"
           ;;
         6)
-          log "NEEDS A HUMAN: a page waited 3+ nights without a fact check; curator PR is held (exit 6)."
-          write_status "$code" "needs-human" "a page waited 3+ nights without a fact check; curator PR held" "$new_run"
+          # Exit 6: the night went through, but a page waited 3+ nights for a fact check
+          # (its PR is held), or git and her folder both moved on a skill of hers. The
+          # CLI's NEEDS A HUMAN lines above say which.
+          log "NEEDS A HUMAN: see the NEEDS A HUMAN lines above (exit 6): a page waited 3+ nights without a fact check, or a skill changed in both git and her folder."
+          write_status "$code" "needs-human" "a page waited 3+ nights without a fact check, or a skill changed in both git and her folder" "$new_run"
           ;;
         124|137)
           log "FAIL: timed out after $RUN_TIMEOUT (exit $code)."
