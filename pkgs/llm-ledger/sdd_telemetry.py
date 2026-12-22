@@ -13,12 +13,44 @@ import os
 import sqlite3
 import statistics
 import sys
+import time
 import urllib.parse
 from collections import defaultdict
 from typing import Any
 
 DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
 DEFAULT_LEDGER_DB = "/var/lib/llm-ledger/ledger.db"
+
+SDD_TELEMETRY_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sdd_weekly (
+  week TEXT NOT NULL PRIMARY KEY,
+  week_start_ms INTEGER NOT NULL,
+  oc_sessions INTEGER,
+  goose_sessions INTEGER,
+  goose_active INTEGER NOT NULL,
+  pr_sessions INTEGER NOT NULL,
+  multic_sessions INTEGER NOT NULL,
+  plan_skill_sessions INTEGER NOT NULL,
+  impl_and_pr INTEGER NOT NULL,
+  spec_and_pr INTEGER NOT NULL,
+  code_and_pr INTEGER NOT NULL,
+  adv_and_pr INTEGER NOT NULL,
+  sdd_and_pr INTEGER NOT NULL,
+  sdd_and_multic INTEGER NOT NULL,
+  sdd_pr_pct REAL,
+  sdd_multic_pct REAL,
+  adv_pr_pct REAL,
+  impl_parents INTEGER NOT NULL,
+  spec_parents INTEGER NOT NULL,
+  spec_and_impl_parents INTEGER NOT NULL,
+  spec_to_impl_parent_ratio REAL,
+  impl_runs INTEGER NOT NULL,
+  impl_median_asst_msgs REAL,
+  impl_median_duration_s REAL,
+  flash_usd REAL,
+  updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS sdd_weekly_week_start ON sdd_weekly(week_start_ms);
+"""
 
 
 def _connect_ro(path: str) -> sqlite3.Connection:
@@ -48,6 +80,17 @@ def iso_week_from_ms(ms: int) -> str:
     dt = datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc)
     y, w, _ = dt.isocalendar()
     return f"{y}-W{w:02d}"
+
+
+def iso_week_start_ms(week_str: str) -> int:
+    """Parse ISO-8601 UTC week 'YYYY-Www' and return Monday 00:00:00 UTC epoch ms."""
+    parts = week_str.split("-W")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Invalid ISO week string {week_str!r}, expected 'YYYY-Www'")
+    year, week = int(parts[0]), int(parts[1])
+    monday = datetime.date.fromisocalendar(year, week, 1)
+    dt = datetime.datetime.combine(monday, datetime.time.min, tzinfo=datetime.timezone.utc)
+    return int(dt.timestamp() * 1000)
 
 
 def default_since_date(weeks: int = 8, today: datetime.date | None = None) -> str:
@@ -419,6 +462,86 @@ def compute_sdd_telemetry(
         "summary": summary,
         "ledger_available": ledger_available,
     }
+
+
+def sync_sdd_telemetry(
+    db_path: str,
+    open_ledger_db_fn: Any,
+    lock_cls: Any,
+    goose_db: str = DEFAULT_GOOSE_DB,
+    weeks: int = 26,
+    since: str | None = None,
+) -> dict[str, Any]:
+    """Compute weekly ISO-week SDD telemetry outside the lock and upsert into sdd_weekly."""
+    resolved_goose_db = os.path.expanduser(goose_db)
+    if not os.path.exists(resolved_goose_db):
+        return {"weeks_upserted": 0, "since": since}
+
+    report = compute_sdd_telemetry(
+        goose_db=resolved_goose_db,
+        ledger_db=db_path if os.path.exists(db_path) else None,
+        since=since,
+        weeks=weeks,
+    )
+
+    updated_at = int(time.time() * 1000)
+    rows = [
+        (
+            w["week"],
+            iso_week_start_ms(w["week"]),
+            w["oc_sessions"],
+            w["goose_sessions"],
+            w["goose_active"],
+            w["pr_sessions"],
+            w["multic_sessions"],
+            w["plan_skill_sessions"],
+            w["impl_and_pr"],
+            w["spec_and_pr"],
+            w["code_and_pr"],
+            w["adv_and_pr"],
+            w["sdd_and_pr"],
+            w["sdd_and_multic"],
+            w["sdd_pr_pct"],
+            w["sdd_multic_pct"],
+            w["adv_pr_pct"],
+            w["impl_parents"],
+            w["spec_parents"],
+            w["spec_and_impl_parents"],
+            w["spec_to_impl_parent_ratio"],
+            w["impl_runs"],
+            w["impl_median_asst_msgs"],
+            w["impl_median_duration_s"],
+            w["flash_usd"],
+            updated_at,
+        )
+        for w in report["weeks"]
+    ]
+
+    with lock_cls(db_path):
+        conn = open_ledger_db_fn(db_path)
+        try:
+            with conn:
+                if rows:
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO sdd_weekly (
+                          week, week_start_ms,
+                          oc_sessions, goose_sessions,
+                          goose_active, pr_sessions, multic_sessions, plan_skill_sessions,
+                          impl_and_pr, spec_and_pr, code_and_pr, adv_and_pr,
+                          sdd_and_pr, sdd_and_multic,
+                          sdd_pr_pct, sdd_multic_pct, adv_pr_pct,
+                          impl_parents, spec_parents, spec_and_impl_parents, spec_to_impl_parent_ratio,
+                          impl_runs, impl_median_asst_msgs, impl_median_duration_s,
+                          flash_usd, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        rows,
+                    )
+        finally:
+            conn.close()
+
+    return {"weeks_upserted": len(report["weeks"]), "since": report["since"]}
 
 
 def _fmt_int(v: int | None) -> str:

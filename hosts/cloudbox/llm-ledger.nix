@@ -259,4 +259,38 @@ Check:
       Persistent = true;
     };
   };
+
+  # Sync weekly ISO-week SDD adoption & latency telemetry from local goose
+  # sessions.db into ledger.db (sdd_weekly, bead workstation-aty9.4).
+  # Decoupled from llm-ledger.service so scanning session history never delays
+  # the 5-minute ledger + quota-watch critical path.
+  systemd.services.llm-sdd-telemetry = {
+    description = "Sync weekly ISO-week SDD adoption and latency telemetry into LLM spend ledger";
+    after = [ "systemd-tmpfiles-setup.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      SupplementaryGroups = [ "llm-ledger" ];
+      UMask = "0027";
+      MemoryMax = "512M";
+      Nice = 10;
+      TimeoutStartSec = "5min";
+      ExecStart = "${llmLedger}/bin/llm-ledger sync-sdd-telemetry";
+      Environment = [ "HOME=/home/dev" ];
+      # Needs /home writable for SQLite WAL -shm on read-only goose DB.
+      NoNewPrivileges = true;
+      ProtectSystem = "full";
+    };
+  };
+
+  systemd.timers.llm-sdd-telemetry = {
+    description = "Timer for weekly ISO-week SDD telemetry sync into LLM spend ledger";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:25:00";
+      AccuracySec = "1m";
+      Persistent = true;
+    };
+  };
 }

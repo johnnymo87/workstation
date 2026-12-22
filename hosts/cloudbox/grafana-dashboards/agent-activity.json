@@ -1080,6 +1080,448 @@
       ],
       "title": "CI Wait per PR (top 100 in range)",
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Weekly ISO-week (Monday 00:00 UTC) share of PR sessions and multi-commit session trees using SDD roles (implementer, spec-reviewer, code-reviewer), alongside adversarial-reviewer PR rate as control.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "%",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "always",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "decimals": 1,
+          "max": 100,
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 54
+      },
+      "id": 11,
+      "interval": "7d",
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(sdd_pr_pct, 1) AS \"SDD / PR %\", ROUND(sdd_multic_pct, 1) AS \"SDD / MultiC %\", ROUND(adv_pr_pct, 1) AS \"Adv / PR % (control)\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Weekly SDD Adoption Rate (ISO weeks, UTC)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Weekly ISO-week (Monday 00:00 UTC) median duration (minutes) and median assistant message count across implementer subagent runs.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "always",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "decimals": 1,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 54
+      },
+      "id": 12,
+      "interval": "7d",
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "queryType": "time series",
+          "rawQueryText": "SELECT week_start_ms / 1000 AS time, ROUND(impl_median_duration_s / 60.0, 1) AS \"Median Duration (min)\", ROUND(impl_median_asst_msgs, 1) AS \"Median Asst Msgs\" FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY time",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Weekly Implementer Median Duration & Messages (ISO weeks, UTC)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "llm-ledger"
+      },
+      "description": "Weekly ISO-week (Monday 00:00 UTC) breakdown of SDD adoption counts, overlap rates, implementer volume and latency medians, and Flash model spend.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "week"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "ISO Week"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "goose_active"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Active"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pr_sessions"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PR Sessions"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "multic_sessions"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "MultiC Sessions"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "impl_and_pr"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Impl & PR"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "spec_and_pr"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Spec & PR"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "code_and_pr"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Code & PR"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "adv_and_pr"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Adv & PR"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sdd_pr_pct"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "SDD / PR %"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sdd_multic_pct"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "SDD / MultiC %"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "adv_pr_pct"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Adv / PR %"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "impl_runs"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Impl Runs"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "impl_median_asst_msgs"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Med Asst Msgs"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "impl_median_min"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Med Dur (min)"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "flash_usd"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Flash $"
+              },
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 62
+      },
+      "id": 13,
+      "options": {
+        "footer": {
+          "enablePagination": false,
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.3.6",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "llm-ledger"
+          },
+          "queryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
+          "queryType": "table",
+          "rawQueryText": "SELECT week AS week, goose_active AS goose_active, pr_sessions AS pr_sessions, multic_sessions AS multic_sessions, impl_and_pr AS impl_and_pr, spec_and_pr AS spec_and_pr, code_and_pr AS code_and_pr, adv_and_pr AS adv_and_pr, ROUND(sdd_pr_pct, 1) AS sdd_pr_pct, ROUND(sdd_multic_pct, 1) AS sdd_multic_pct, ROUND(adv_pr_pct, 1) AS adv_pr_pct, impl_runs AS impl_runs, ROUND(impl_median_asst_msgs, 1) AS impl_median_asst_msgs, ROUND(impl_median_duration_s / 60.0, 1) AS impl_median_min, ROUND(flash_usd, 0) AS flash_usd FROM sdd_weekly WHERE week_start_ms >= $__from - 604800000 AND week_start_ms < $__to ORDER BY week DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Weekly SDD Adoption & Latency (ISO weeks, UTC)",
+      "type": "table"
     }
   ],
   "refresh": "5m",

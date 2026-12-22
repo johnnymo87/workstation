@@ -39,6 +39,12 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tool_telemetry
 
+try:
+    import sdd_telemetry
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sdd_telemetry
+
 DEFAULT_DB = "/var/lib/llm-ledger/ledger.db"
 DEFAULT_OUTLOOK_JSON = "~/.local/state/llm-ledger/outlook.json"
 DEFAULT_EVENTS = "/var/lib/claude-failover-proxy/events.jsonl"
@@ -163,7 +169,7 @@ CREATE TABLE IF NOT EXISTS pr_ci_wait (
   failed_checks INTEGER NOT NULL,
   PRIMARY KEY (repo, pr_number));
 CREATE INDEX IF NOT EXISTS pr_ci_wait_created ON pr_ci_wait(created_at, repo);
-""" + QUOTA_WATCH_SCHEMA_SQL + tool_telemetry.TOOL_TELEMETRY_SCHEMA_SQL
+""" + QUOTA_WATCH_SCHEMA_SQL + tool_telemetry.TOOL_TELEMETRY_SCHEMA_SQL + sdd_telemetry.SDD_TELEMETRY_SCHEMA_SQL
 
 # Source: claude-failover-proxy src/price.ts (standard tier, 2026-11-23).
 # Rates are $/MTok: (input, output, cache_read, cache_write_5m).
@@ -3886,6 +3892,13 @@ def main(argv: list[str] | None = None) -> int:
     tt_parser.add_argument("--opencode-db", default=None, help="Path to opencode.db")
     tt_parser.add_argument("--days", type=int, default=14, help="Initial backfill lookback days")
 
+    # sync-sdd-telemetry subcommand (bead workstation-aty9.4)
+    sync_sdd_parser = subparsers.add_parser("sync-sdd-telemetry")
+    sync_sdd_parser.add_argument("--db", default=DEFAULT_DB, help="Path to ledger DB")
+    sync_sdd_parser.add_argument("--goose-db", default=oc_tags.DEFAULT_GOOSE_DB, help="Path to goose sessions.db")
+    sync_sdd_parser.add_argument("--since", default=None, help="Start date YYYY-MM-DD (UTC); overrides --weeks")
+    sync_sdd_parser.add_argument("--weeks", type=int, default=26, help="Lookback weeks (default: 26)")
+
     # sdd-telemetry subcommand
     sdd_parser = subparsers.add_parser(
         "sdd-telemetry",
@@ -4019,8 +4032,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "sdd-telemetry":
-        import sdd_telemetry
-
         try:
             report = sdd_telemetry.compute_sdd_telemetry(
                 goose_db=args.goose_db,
@@ -4171,6 +4182,24 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except Exception as e:
             sys.stderr.write(f"llm-ledger: sync-tool-telemetry failed: {e}\n")
+            return 1
+    elif args.command == "sync-sdd-telemetry":
+        try:
+            res = sdd_telemetry.sync_sdd_telemetry(
+                db_path=args.db,
+                open_ledger_db_fn=open_ledger_db,
+                lock_cls=LedgerLock,
+                goose_db=args.goose_db,
+                weeks=args.weeks,
+                since=args.since,
+            )
+            print(
+                f"sync-sdd-telemetry weeks_upserted={res['weeks_upserted']} "
+                f"since={res['since']}"
+            )
+            return 0
+        except Exception as e:
+            sys.stderr.write(f"llm-ledger: sync-sdd-telemetry failed: {e}\n")
             return 1
     else:
         return 1
