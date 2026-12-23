@@ -406,10 +406,17 @@ lib.mkIf isDevbox {
 
       cd "$repo"
 
-      # Fail if working tree is dirty
-      if [[ -n "$(${pkgs.git}/bin/git status --porcelain)" ]]; then
+      # Skip if tracked files have uncommitted or staged changes.
+      # Untracked files alone are ignored: Nix flake evaluation only reads
+      # git-tracked files (leaving self.rev clean), and `git pull --ff-only`
+      # still refuses to overwrite any non-ignored untracked file that
+      # collides with an incoming tracked path.
+      if [[ -n "$(${pkgs.git}/bin/git status --porcelain --untracked-files=no)" ]]; then
         echo "Working tree not clean; skipping auto-pull"
         exit 0
+      fi
+      if [[ -n "$(${pkgs.git}/bin/git status --porcelain)" ]]; then
+        echo "Note: ignoring untracked files in working tree"
       fi
 
       # Fetch and pull if there are updates
