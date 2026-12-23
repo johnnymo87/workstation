@@ -4385,14 +4385,22 @@ class TestRemoteProgramHourly(unittest.TestCase):
             conn.close()
 
     def test_fleet_program_hourly_residual_reconciliation_and_model_normalization(self):
-        # Hour 11:00Z has remote_hourly=$30 (12 reqs) and remote_program_hourly=$20 (10 reqs),
-        # with @default suffix on the program model name. Residual should be $10 (2 reqs), NOT $30.
+        # Hour 11:00Z: rh has 12 reqs (2400 in, 1200 out, $30), rp has 10 reqs (2000 in, 1000 out, $20)
+        # with @default suffix. Unattributed token fraction is 1 - (28000/33600) = 1/6 => $5.00 residual (2 reqs).
+        # Hour 12:00Z: identical tokens in rh ($25 with 1h cache-write premium) and rp ($20 at 5m rate)
+        # => zero synthetic residual (does not leak 1h cache-write pricing delta into fleet:devbox).
         with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "account": "johnnymo872@gmail.com",
                 "backend": "max", "model": "claude-opus-5-5",
                 "requests": 12, "input": 2400, "output": 1200, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
                 "cost_usd": 30.0,
+            }) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T12:00Z", "account": "johnnymo872@gmail.com",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 5000,
+                "cost_usd": 25.0,
             }) + "\n")
         with open(os.path.join(self.repo_dir, "devbox", "programs-2026-W48.jsonl"), "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
@@ -4401,16 +4409,25 @@ class TestRemoteProgramHourly(unittest.TestCase):
                 "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write": 0,
                 "cost_usd": 20.0,
             }) + "\n")
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T12:00Z", "tag": "eternal-machinery",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write": 5000,
+                "cost_usd": 20.0,
+            }) + "\n")
 
         llm_ledger.import_remote(db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False)
         conn = llm_ledger.open_ledger_db(self.db_path)
         try:
             rows = conn.execute(
-                "SELECT program, backend, n, ROUND(cost_usd, 2) FROM fleet_program_hourly ORDER BY program"
+                "SELECT hour, program, backend, n, ROUND(cost_usd, 2) FROM fleet_program_hourly ORDER BY hour, program"
             ).fetchall()
+            h11 = llm_ledger.parse_iso_ts("2026-11-23T11:00Z")
+            h12 = llm_ledger.parse_iso_ts("2026-11-23T12:00Z")
             self.assertEqual(rows, [
-                ("eternal-machinery", "max", 10, 20.0),
-                ("fleet:devbox", "max", 2, 10.0),
+                (h11, "eternal-machinery", "max", 10, 20.0),
+                (h11, "fleet:devbox", "max", 2, 5.0),
+                (h12, "eternal-machinery", "max", 10, 20.0),
             ])
         finally:
             conn.close()
@@ -4439,12 +4456,15 @@ class TestRemoteProgramHourly(unittest.TestCase):
             h = llm_ledger.parse_iso_ts("2026-12-10T10:00Z")
             # Request 1: served by jmohrbacher@wonder.com (model has @default suffix)
             # Request 2: served by personal gmail account (stays max)
+            # Request 3: served by personal gmail account with IDENTICAL token shape to Request 1
+            #            within the 5-minute overlap window — must NOT be stolen on second run!
             conn.executemany(
                 "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
                 "VALUES (?, ?, 'cloudbox', ?, ?, 'max', ?, ?, ?, ?, ?, ?, 200, 1000)",
                 [
                     ("r1", h + 10_000, "ses_ent", "ses_ent", "claude-opus-5-5@default", 10, 200, 5000, 1000, 1.50),
                     ("r2", h + 20_000, "ses_pers", "ses_pers", "claude-opus-5-5", 10, 300, 6000, 2000, 2.50),
+                    ("r3", h + 25_000, "ses_pers2", "ses_pers2", "claude-opus-5-5", 10, 200, 5000, 1000, 1.50),
                 ],
             )
             conn.executemany(
@@ -4455,6 +4475,7 @@ class TestRemoteProgramHourly(unittest.TestCase):
                     # Keep-warm poke on wonder.com with no matching request in requests
                     ("h_kw", h + 15_000, "jmohrbacher@wonder.com", None, 2, 0, 10000, 0, 0, 0.01),
                     ("h2", h + 22_000, "johnnymo872@gmail.com", "ses_pers", 10, 300, 6000, 2000, 0, 2.50),
+                    ("h3", h + 26_000, "johnnymo874@gmail.com", "ses_pers2", 10, 200, 5000, 1000, 0, 1.50),
                 ],
             )
             conn.commit()
@@ -4466,7 +4487,7 @@ class TestRemoteProgramHourly(unittest.TestCase):
             llm_ledger.step_hourly_rollup(conn, touched)
 
             backends = dict(conn.execute("SELECT request_id, backend FROM requests").fetchall())
-            self.assertEqual(backends, {"r1": "enterprise-seat", "r2": "max"})
+            self.assertEqual(backends, {"r1": "enterprise-seat", "r2": "max", "r3": "max"})
 
             hourly_rows = conn.execute(
                 "SELECT attr_key, backend, ROUND(cost_usd, 2) FROM hourly ORDER BY attr_key"
@@ -4474,12 +4495,15 @@ class TestRemoteProgramHourly(unittest.TestCase):
             self.assertEqual(hourly_rows, [
                 ("ses_ent", "enterprise-seat", 1.50),
                 ("ses_pers", "max", 2.50),
+                ("ses_pers2", "max", 1.50),
             ])
 
-            # Idempotent second run changes nothing
+            # Idempotent second run over the 5-minute overlap must NOT steal r3
             count2, touched2 = llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
             self.assertEqual(count2, 0)
             self.assertEqual(touched2, set())
+            backends2 = dict(conn.execute("SELECT request_id, backend FROM requests").fetchall())
+            self.assertEqual(backends2, {"r1": "enterprise-seat", "r2": "max", "r3": "max"})
         finally:
             conn.close()
 
