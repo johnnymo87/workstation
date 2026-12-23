@@ -34,26 +34,50 @@ M.WAKE_TIMEOUT_MS = 5000
 M.REREAD_TIMEOUT_MS = 5000
 M.BUSY_MESSAGE = "stall-watch busy, retry"
 
---- Absolute path of the read command: $STALLWATCH_ITEMS_CMD, else the default.
---- @param env table|nil injection seam (defaults to vim.env)
-function M.items_cmd(env)
+-- Interpreter-pinned wrappers around DEFAULT_CMD / DEFAULT_WAKE_CMD
+-- (`stallwatchCmd` in users/dev/home.base.nix). The checkout scripts run a bare
+-- `python3`, i.e. whatever THIS nvim's PATH resolves -- and an nvim started in a
+-- devenv project (or a pane oc-auto-attach spawned from one) has that project's
+-- venv first. On 2026-12-22 that made <leader>fp run Python 3.12 on a 3.14 host
+-- and crash. The wrapper is preferred only when the checkout script exists, so
+-- where the picker is available is unchanged.
+M.PINNED_CMD = "stallwatch-items"
+M.PINNED_WAKE_CMD = "stallwatch-wake"
+
+--- Resolve env override, else pinned wrapper (when the checkout default exists),
+--- else the checkout default. `probe` is a test seam for vim.fn.executable/exepath.
+local function resolve(env, var, default, pinned, probe)
   env = env or vim.env
-  local v = env[M.ENV]
+  local v = env[var]
   if type(v) == "string" and v ~= "" then
     return vim.fn.expand(v)
   end
-  return vim.fn.expand(M.DEFAULT_CMD)
+  local path = vim.fn.expand(default)
+  local executable = (probe and probe.executable) or vim.fn.executable
+  local exepath = (probe and probe.exepath) or vim.fn.exepath
+  if executable(path) == 1 and executable(pinned) == 1 then
+    local resolved = exepath(pinned)
+    if resolved ~= "" then
+      return resolved
+    end
+  end
+  return path
 end
 
---- Absolute path of the wake command: $STALLWATCH_WAKE_CMD, else the default.
+--- Absolute path of the read command: $STALLWATCH_ITEMS_CMD, else the pinned
+--- wrapper, else the checkout default.
 --- @param env table|nil injection seam (defaults to vim.env)
-function M.wake_cmd(env)
-  env = env or vim.env
-  local v = env[M.WAKE_ENV]
-  if type(v) == "string" and v ~= "" then
-    return vim.fn.expand(v)
-  end
-  return vim.fn.expand(M.DEFAULT_WAKE_CMD)
+--- @param probe table|nil injection seam { executable = fn, exepath = fn }
+function M.items_cmd(env, probe)
+  return resolve(env, M.ENV, M.DEFAULT_CMD, M.PINNED_CMD, probe)
+end
+
+--- Absolute path of the wake command: $STALLWATCH_WAKE_CMD, else the pinned
+--- wrapper, else the checkout default.
+--- @param env table|nil injection seam (defaults to vim.env)
+--- @param probe table|nil injection seam { executable = fn, exepath = fn }
+function M.wake_cmd(env, probe)
+  return resolve(env, M.WAKE_ENV, M.DEFAULT_WAKE_CMD, M.PINNED_WAKE_CMD, probe)
 end
 
 --- Whether the read command is executable (gates the <leader>fp keymap).

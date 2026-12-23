@@ -133,6 +133,39 @@ let
     "pigeon" # pigeon-daemon runs tsx against the working tree, so root == prod
     "workstation" # this repo; was sitting on an unpushed main commit on 2026-08-11
   ];
+
+  # `stallwatch-items` / `stallwatch-wake`: the nvim stall-watch picker's
+  # read and wake commands (assets/nvim/lua/user/stallwatch_picker/source.lua),
+  # with the interpreter pinned.
+  #
+  # The checkout's items.sh/wake.sh run a bare `python3`, so they take whatever
+  # python3 the CALLER's PATH resolves -- and nvim's PATH is not the login
+  # shell's. An nvim started in a direnv/devenv project carries that project's
+  # venv first on PATH (eternal-machinery: Python 3.12), and oc-auto-attach
+  # stamps the same PATH into every pane it spawns from there, whatever that
+  # pane's project. On 2026-12-22 <leader>fp crashed that way on devbox: system
+  # python3 was 3.14, the picker ran 3.12, which lacks PEP 649 lazy
+  # annotations. Same shape and reasons as `coordinator`/`agent-wait` in
+  # agent-skills.nix: pin python, keep the caller's venv off it,
+  # exec the ROOT checkout's script so it tracks that checkout without a
+  # rebuild.
+  stallwatchCmd = name: script:
+    let
+      path = "${config.home.homeDirectory}/${if isDarwin then "Code" else "projects"}/eng-agent-platform/stallwatch/${script}";
+    in
+    pkgs.writeShellScriptBin name ''
+      script="${path}"
+      if [ ! -f "$script" ]; then
+        echo "${name}: no eng-agent-platform checkout on this host (no $script)" >&2
+        exit 2
+      fi
+      export PATH="${pkgs.python3}/bin:$PATH"
+      # No PYTHONSAFEPATH (unlike agent-wait): the script cd's to the ROOT
+      # checkout and runs `python3 -m stallwatch.*`, which needs that cwd on
+      # sys.path -- and it is the root, so a caller's worktree cannot leak in.
+      unset PYTHONHOME VIRTUAL_ENV PYTHONPATH
+      exec ${pkgs.bash}/bin/bash "$script" "$@"
+    '';
 in
 {
   # NOTE: home.username and home.homeDirectory are set per-host
@@ -225,6 +258,10 @@ in
       export PYTHONPATH="$repo''${PYTHONPATH:+:$PYTHONPATH}"
       exec ${pkgs.python3}/bin/python3 -m stallwatch.modelswitch "$@"
     '')
+
+    # nvim stall-watch picker commands, interpreter pinned (see stallwatchCmd)
+    (stallwatchCmd "stallwatch-items" "items.sh")
+    (stallwatchCmd "stallwatch-wake" "wake.sh")
 
 
     # Mobile shell (survives sleep/wake, network changes)
