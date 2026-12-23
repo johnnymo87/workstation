@@ -63,13 +63,12 @@ ${builtins.readFile ./canonical-path.sh}
     # container) keeps the inherited PATH and everything downstream behaves
     # exactly as it did before this call existed.
     # Scrub a caller's per-project env (direnv/devenv/venv) first, so panes
-    # we create do not start inside another project's toolchain. Details in
-    # canonical-path.sh (scrub_project_env).
+    # we create do not start inside another project's toolchain, and give
+    # them the login PATH. Details in canonical-path.sh (scrub_project_env).
     OC_AA_PINNED_PATH="${pkgs.lib.makeBinPath runtimeInputs}"
     if scrub_project_env; then
-      log "scrubbed caller's direnv/devenv/venv environment"
-    fi
-    if repair_path; then
+      log "PATH reset to pinned tools + canonical login PATH; caller project env scrubbed"
+    elif repair_path; then
       log "PATH repaired with canonical login entries"
     else
       log "could not derive canonical login PATH; continuing with inherited PATH"
