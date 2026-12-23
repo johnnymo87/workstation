@@ -740,6 +740,12 @@ in
         # better than detecting the drift and refusing to start, which is what
         # the first draft did.
         "GOOSE_PROVIDER=gcp_vertex_ai"
+        # Default model for NEW sessions (including honkd _honk/oneshot & /quote
+        # trims), matching devbox and the Mac: env outranks providers.<p>.model in
+        # ~/.config/goose/config.yaml so goose-serve cannot drift on a stale
+        # imperative config file when the fleet Opus default bumps (bead honk-9qf.63).
+        # Each session can still switch model via ACP set_config_option.
+        "GOOSE_MODEL=${import ../../users/dev/default-opus-model.nix}"
         "GCP_LOCATION=global"
         "GOOGLE_APPLICATION_CREDENTIALS=/home/dev/.config/gcloud/application_default_credentials.json"
         # Send Claude-on-Vertex through claude-failover-proxy like every other agent

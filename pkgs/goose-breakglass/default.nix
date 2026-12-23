@@ -23,7 +23,7 @@
 , coreutils
 , hostMode ? "vertex" # "vertex" (cloudbox, darwin) | "devbox"
 , pinnedGooseBin ? ""
-, defaultModel ? (if hostMode == "devbox" then "claude-opus-5-6" else "gemini-4-neon")
+, defaultModel ? (if hostMode == "devbox" then import ../../users/dev/default-opus-model.nix else "gemini-4-neon")
 }:
 
 writeShellApplication {
