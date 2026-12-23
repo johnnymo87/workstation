@@ -244,7 +244,7 @@
           "showLegend": true
         },
         "orientation": "vertical",
-        "showValue": "auto",
+        "showValue": "never",
         "stacking": "normal",
         "tooltip": {
           "mode": "multi",
