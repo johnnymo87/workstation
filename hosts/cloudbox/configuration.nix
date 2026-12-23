@@ -4336,14 +4336,7 @@ EOF
     # indefinitely and block new tunnel connections from binding.
     ClientAliveInterval = 30;
     ClientAliveCountMax = 3;
-    # Enforce post-quantum hybrid KEX only (no classical fallback); every
-    # authorized_keys entry is ssh-mldsa44-ed25519 (OpenSSH 10.x), so all
-    # legitimate clients negotiate mlkem768x25519-sha256.
-    KexAlgorithms = [
-      "mlkem768x25519-sha256"
-      "sntrup761x25519-sha512"
-      "sntrup761x25519-sha512@openssh.com"
-    ];
+    # Log SSH auth/session details (cdbo.18.2.4 pre-check before enforcing PQ-only KexAlgorithms).
     LogLevel = "VERBOSE";
   };
 
