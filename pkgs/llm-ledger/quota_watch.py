@@ -552,6 +552,23 @@ def load_inputs(
     return samples, spill_buckets, max_buckets
 
 
+def _enterprise_seat_reclassified(conn: sqlite3.Connection) -> bool:
+    """Return True if llm-ledger has already moved enterprise-seat requests out of backend='max'."""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM ingest_state WHERE key = 'enterprise_seat_reclassified_ts' LIMIT 1"
+        ).fetchone()
+        return row is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def _is_enterprise_seat_account(acct: str | None) -> bool:
+    if not acct:
+        return False
+    return acct.strip().lower().endswith("@wonder.com")
+
+
 def load_teamclaude_account_buckets(
     conn: sqlite3.Connection,
     since_ms: int,
@@ -561,7 +578,10 @@ def load_teamclaude_account_buckets(
 
     Returns {} if the teamclaude_usage table does not exist (older DBs).
     Short account names match quota_samples.account (local-part before '@').
+    When enterprise-seat rows have already been reclassified out of requests(backend='max'),
+    skip them here so subtract_excluded_max_7d does not subtract them a second time.
     """
+    skip_enterprise_seat = _enterprise_seat_reclassified(conn)
     try:
         if host is not None:
             cur = conn.execute(
@@ -586,6 +606,8 @@ def load_teamclaude_account_buckets(
     buckets: dict[str, dict[int, float]] = collections.defaultdict(dict)
     for acct, b, cost in rows:
         if not acct or b is None or cost is None:
+            continue
+        if skip_enterprise_seat and _is_enterprise_seat_account(acct):
             continue
         short_acct = acct.split("@")[0] if "@" in acct else acct
         buckets[short_acct][b] = buckets[short_acct].get(b, 0.0) + float(cost)
@@ -697,6 +719,7 @@ def load_fleet_max_units(
     except sqlite3.OperationalError:
         pass
 
+    skip_enterprise_seat = _enterprise_seat_reclassified(conn)
     local_tc_acct_units: dict[str, dict[int, float]] = collections.defaultdict(dict)
     try:
         if host is not None:
@@ -717,6 +740,8 @@ def load_fleet_max_units(
             ).fetchall()
         for acct, h, inp, out, cr, cw in tc_rows:
             if not acct or h is None:
+                continue
+            if skip_enterprise_seat and _is_enterprise_seat_account(acct):
                 continue
             short_acct = acct.split("@")[0] if "@" in acct else acct
             u = oc_tags.opus_list_cost(inp or 0, out or 0, cr or 0, cw or 0)

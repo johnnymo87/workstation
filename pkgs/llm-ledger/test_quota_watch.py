@@ -3325,5 +3325,53 @@ class TestFleetK(unittest.TestCase):
         self.assertEqual(st2["fleet_k_hold"]["ts"], T1)  # not refreshed
 
 
+class TestEnterpriseSeatNoDoubleSubtract(unittest.TestCase):
+    def test_skips_reclassified_enterprise_seat_in_tc_buckets_and_fleet_inputs(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "ledger.db")
+            conn = llm_ledger.open_ledger_db(db_path)
+            try:
+                t0 = 1_796_083_200_000  # hour-aligned
+                conn.executemany(
+                    "INSERT INTO teamclaude_usage (line_hash, ts, host, account, model, session_id, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                    "VALUES (?, ?, 'cloudbox', ?, 'claude-opus-5-5', 's1', 100, 200, 0, 0, 0, ?)",
+                    [
+                        ("h1", t0 + 1000, "jmohrbacher@wonder.com", 50.0),
+                        ("h2", t0 + 2000, "johnnymo872@gmail.com", 30.0),
+                    ],
+                )
+                conn.executemany(
+                    "INSERT INTO teamclaude_hourly (hour, host, account, model, n, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                    "VALUES (?, 'cloudbox', ?, 'claude-opus-5-5', 1, 100, 200, 0, 0, 0, ?)",
+                    [
+                        (t0, "jmohrbacher@wonder.com", 50.0),
+                        (t0, "johnnymo872@gmail.com", 30.0),
+                    ],
+                )
+                conn.commit()
+
+                # Before reclassification: jmohrbacher is included in buckets so it gets subtracted
+                b_before = quota_watch.load_teamclaude_account_buckets(conn, t0 - 1000, host="cloudbox")
+                self.assertIn("jmohrbacher", b_before)
+                _, _, tc_before, _ = quota_watch.load_fleet_max_units(conn, t0 - 1000, host="cloudbox")
+                self.assertIn("jmohrbacher", tc_before)
+
+                # After reclassification: ingest_state has enterprise_seat_reclassified_ts -> skip jmohrbacher
+                conn.execute(
+                    "INSERT OR REPLACE INTO ingest_state (key, value) VALUES ('enterprise_seat_reclassified_ts', ?)",
+                    (str(t0 + 1000),),
+                )
+                conn.commit()
+
+                b_after = quota_watch.load_teamclaude_account_buckets(conn, t0 - 1000, host="cloudbox")
+                self.assertNotIn("jmohrbacher", b_after)
+                self.assertIn("johnnymo872", b_after)
+                _, _, tc_after, _ = quota_watch.load_fleet_max_units(conn, t0 - 1000, host="cloudbox")
+                self.assertNotIn("jmohrbacher", tc_after)
+                self.assertIn("johnnymo872", tc_after)
+            finally:
+                conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

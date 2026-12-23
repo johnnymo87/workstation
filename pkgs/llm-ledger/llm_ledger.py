@@ -131,6 +131,9 @@ CREATE TABLE IF NOT EXISTS teamclaude_usage (
   input INTEGER, output INTEGER, cache_read INTEGER,
   cache_write_5m INTEGER, cache_write_1h INTEGER, cost_usd REAL);
 CREATE INDEX IF NOT EXISTS teamclaude_usage_ts ON teamclaude_usage(ts, host, account);
+CREATE TABLE IF NOT EXISTS enterprise_seat_match (
+  line_hash TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS teamclaude_hourly (
   hour INTEGER NOT NULL, host TEXT NOT NULL, account TEXT NOT NULL,
@@ -1954,6 +1957,119 @@ def step_teamclaude_hourly_rollup(
     return len(touched_hours)
 
 
+ENTERPRISE_SEAT_BACKEND = "enterprise-seat"
+ENTERPRISE_SEAT_DOMAINS: tuple[str, ...] = ("@wonder.com",)
+ENTERPRISE_SEAT_OVERLAP_MS = 300_000
+
+
+def is_enterprise_seat_account(account: str | None) -> bool:
+    """Return True if a TeamClaude account belongs to a work Enterprise usage seat."""
+    if not account or not isinstance(account, str):
+        return False
+    low = account.strip().lower()
+    return any(low.endswith(dom) for dom in ENTERPRISE_SEAT_DOMAINS)
+
+
+def _norm_model_name(model: str | None) -> str:
+    if not model:
+        return ""
+    return model.split("@", 1)[0]
+
+
+def step_reclassify_enterprise_seat(
+    conn: sqlite3.Connection,
+    host: str,
+) -> tuple[int, set[int]]:
+    """Reclassify local cfp requests served by work Enterprise usage-seat accounts.
+
+    cfp logs all TeamClaude-routed traffic as backend='max' because it sees only
+    an opaque TeamClaude account UUID. teamclaude_usage records the exact account
+    email alongside (model, input, output, cache_read, cache_write_5m+1h, ts).
+    Matching enterprise-seat teamclaude_usage rows against still-'max' requests
+    moves both historical and ongoing usage-seat spend into backend='enterprise-seat'
+    while preserving per-session and per-program attribution.
+    """
+    state = get_ingest_state(conn)
+    watermark = to_int(state.get("enterprise_seat_reclassified_ts")) or 0
+    since_ts = max(0, watermark - ENTERPRISE_SEAT_OVERLAP_MS)
+
+    dom_clauses = " OR ".join("lower(tu.account) LIKE ?" for _ in ENTERPRISE_SEAT_DOMAINS)
+    dom_params = [f"%{dom}" for dom in ENTERPRISE_SEAT_DOMAINS]
+    tc_rows = conn.execute(
+        f"""
+        SELECT tu.line_hash, tu.ts, tu.session_id, tu.model, tu.input, tu.output, tu.cache_read,
+               COALESCE(tu.cache_write_5m, 0) + COALESCE(tu.cache_write_1h, 0) AS cw
+        FROM teamclaude_usage tu
+        LEFT JOIN enterprise_seat_match m ON m.line_hash = tu.line_hash
+        WHERE m.line_hash IS NULL AND tu.host = ? AND tu.ts >= ? AND ({dom_clauses})
+        ORDER BY tu.ts
+        """,
+        [host, since_ts, *dom_params],
+    ).fetchall()
+    if not tc_rows:
+        return 0, set()
+
+    min_ts = tc_rows[0][1] - ENTERPRISE_SEAT_OVERLAP_MS
+    max_ts = tc_rows[-1][1] + ENTERPRISE_SEAT_OVERLAP_MS
+    req_rows = conn.execute(
+        """
+        SELECT request_id, ts, session_id, model, input, output, cache_read, cache_write
+        FROM requests
+        WHERE backend = 'max' AND ts >= ? AND ts <= ?
+        ORDER BY ts
+        """,
+        (min_ts, max_ts),
+    ).fetchall()
+
+    by_key: dict[tuple[str, int | None, int | None, int | None, int | None], list[tuple[str, int, str | None]]] = {}
+    for req_id, r_ts, r_sid, r_model, r_in, r_out, r_cr, r_cw in req_rows:
+        key = (_norm_model_name(r_model), r_in, r_out, r_cr, r_cw)
+        by_key.setdefault(key, []).append((req_id, r_ts, r_sid))
+
+    used: set[str] = set()
+    updates: list[tuple[str, str]] = []
+    matches: list[tuple[str, str]] = []
+    touched_hours: set[int] = set()
+    for line_hash, tc_ts, tc_sid, tc_model, tc_in, tc_out, tc_cr, tc_cw in tc_rows:
+        cands = by_key.get((_norm_model_name(tc_model), tc_in, tc_out, tc_cr, tc_cw))
+        if not cands:
+            continue
+        best: tuple[str, int, str | None] | None = None
+        best_rank: tuple[int, int] | None = None
+        for cand in cands:
+            req_id, r_ts, r_sid = cand
+            if req_id in used:
+                continue
+            dt = abs(r_ts - tc_ts)
+            if dt > ENTERPRISE_SEAT_OVERLAP_MS:
+                continue
+            sid_rank = 0 if (tc_sid and r_sid == tc_sid) else 1
+            rank = (sid_rank, dt)
+            if best_rank is None or rank < best_rank:
+                best = cand
+                best_rank = rank
+        if best is not None:
+            req_id, r_ts, _ = best
+            used.add(req_id)
+            updates.append((ENTERPRISE_SEAT_BACKEND, req_id))
+            matches.append((line_hash, req_id))
+            touched_hours.add((r_ts // 3600000) * 3600000)
+
+    new_watermark = max(watermark, tc_rows[-1][1])
+    with conn:
+        if updates:
+            conn.executemany("UPDATE requests SET backend = ? WHERE request_id = ?", updates)
+            conn.executemany(
+                "INSERT OR IGNORE INTO enterprise_seat_match (line_hash, request_id) VALUES (?, ?)",
+                matches,
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO ingest_state (key, value) VALUES (?, ?)",
+            ("enterprise_seat_reclassified_ts", str(new_watermark)),
+        )
+    return len(updates), touched_hours
+
+
 def ensure_fleet_objects(
     conn: sqlite3.Connection,
     local_host: str,
@@ -1992,7 +2108,7 @@ def ensure_fleet_objects(
         "         CASE WHEN instr(account, '@') > 0 THEN substr(account, 1, instr(account, '@') - 1) ELSE account END AS account,\n"
         "         model, requests AS n, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd\n"
         "  FROM remote_hourly\n"
-        "  WHERE backend = 'max'"
+        f"  WHERE backend IN ('max', '{ENTERPRISE_SEAT_BACKEND}')"
     )
     acct_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='view' AND name='fleet_account_hourly'"
@@ -2018,13 +2134,41 @@ def ensure_fleet_objects(
         "  UNION ALL\n"
         "  SELECT rh.hour, rh.host,\n"
         "         'fleet:' || rh.host AS program,\n"
-        "         rh.backend, rh.model, rh.requests AS n,\n"
-        "         rh.input, rh.output, rh.cache_read, rh.cache_write_5m + rh.cache_write_1h AS cache_write, rh.cost_usd\n"
-        "  FROM remote_hourly rh\n"
-        "  WHERE NOT EXISTS (\n"
-        "    SELECT 1 FROM remote_program_hourly rp\n"
-        "    WHERE rp.host = rh.host AND rp.hour = rh.hour\n"
-        "  )"
+        "         rh.backend, rh.model,\n"
+        "         MAX(0, rh.n - COALESCE(rp.n, 0)) AS n,\n"
+        "         MAX(0, rh.input - COALESCE(rp.input, 0)) AS input,\n"
+        "         MAX(0, rh.output - COALESCE(rp.output, 0)) AS output,\n"
+        "         MAX(0, rh.cache_read - COALESCE(rp.cache_read, 0)) AS cache_read,\n"
+        "         MAX(0, rh.cache_write - COALESCE(rp.cache_write, 0)) AS cache_write,\n"
+        "         CASE\n"
+        "           WHEN rp.units IS NULL THEN rh.cost_usd\n"
+        "           WHEN rh.units > 0 AND rh.units > rp.units THEN rh.cost_usd * (rh.units - rp.units) / rh.units\n"
+        "           ELSE 0.0\n"
+        "         END AS cost_usd\n"
+        "  FROM (\n"
+        "    SELECT host, hour, backend,\n"
+        "           CASE WHEN instr(model, '@') > 0 THEN substr(model, 1, instr(model, '@') - 1) ELSE model END AS norm_model,\n"
+        "           MIN(model) AS model,\n"
+        "           SUM(requests) AS n, SUM(input) AS input, SUM(output) AS output,\n"
+        "           SUM(cache_read) AS cache_read, SUM(cache_write_5m + cache_write_1h) AS cache_write,\n"
+        "           COALESCE(SUM(cost_usd), 0.0) AS cost_usd,\n"
+        "           SUM(input * 4.0 + output * 20.0 + cache_read * 0.2 + (cache_write_5m + cache_write_1h) * 5.0) AS units\n"
+        "    FROM remote_hourly\n"
+        "    GROUP BY host, hour, backend, norm_model\n"
+        "  ) rh\n"
+        "  LEFT JOIN (\n"
+        "    SELECT host, hour, backend,\n"
+        "           CASE WHEN instr(model, '@') > 0 THEN substr(model, 1, instr(model, '@') - 1) ELSE model END AS norm_model,\n"
+        "           SUM(requests) AS n, SUM(input) AS input, SUM(output) AS output,\n"
+        "           SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,\n"
+        "           COALESCE(SUM(cost_usd), 0.0) AS cost_usd,\n"
+        "           SUM(input * 4.0 + output * 20.0 + cache_read * 0.2 + cache_write * 5.0) AS units\n"
+        "    FROM remote_program_hourly\n"
+        "    GROUP BY host, hour, backend, norm_model\n"
+        "  ) rp ON rp.host = rh.host AND rp.hour = rh.hour AND rp.backend = rh.backend AND rp.norm_model = rh.norm_model\n"
+        "  WHERE rp.units IS NULL\n"
+        "     OR (rh.units > 0 AND rh.units > rp.units AND rh.cost_usd * (rh.units - rp.units) / rh.units > 0.0001)\n"
+        "     OR (rh.n > COALESCE(rp.n, 0))"
     )
     prog_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='view' AND name='fleet_program_hourly'"
@@ -2113,6 +2257,8 @@ BACKEND_BUCKETS: dict[str, str] = {
     "vertex": "claude-vertex",
     "agy": "gcp-commitment",
     GATEWAY_BACKEND: "gcp-commitment",
+    "enterprise": "enterprise",
+    ENTERPRISE_SEAT_BACKEND: "enterprise-seat",
 }
 COMMITMENT_BACKENDS: tuple[str, ...] = tuple(
     b for b, bucket in BACKEND_BUCKETS.items() if bucket == "gcp-commitment"
@@ -2642,6 +2788,9 @@ def run_ingest(
             counts["tc_rows"] = tc_counts.get("tc_rows", 0)
             counts["malformed"] = counts.get("malformed", 0) + tc_counts.get("tc_malformed", 0)
             step_teamclaude_hourly_rollup(conn=conn, touched_hours=tc_touched_hours)
+            ent_reclassified, ent_hours = step_reclassify_enterprise_seat(conn=conn, host=host)
+            counts["enterprise_seat_reclassified"] = ent_reclassified
+            touched_hours.update(ent_hours)
             now_ms_gw = (
                 int(now * 1000)
                 if (now is not None and now <= 1e11)
@@ -3034,6 +3183,8 @@ def import_remote(
 
                         account = row_dict.get("account") or ""
                         backend = row_dict.get("backend") or "max"
+                        if backend == "max" and is_enterprise_seat_account(account):
+                            backend = ENTERPRISE_SEAT_BACKEND
 
                         reqs = to_int(row_dict.get("requests")) or 0
                         inp = to_int(row_dict.get("input")) or 0
@@ -3045,7 +3196,7 @@ def import_remote(
                         cost_val = row_dict.get("cost_usd")
                         if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool):
                             cost_usd = float(cost_val)
-                        elif backend == "max":
+                        elif backend in ("max", ENTERPRISE_SEAT_BACKEND):
                             cost_usd = price_remote(model, inp, out, c_read, cw5m, cw1h)
                         else:
                             cost_usd = None
