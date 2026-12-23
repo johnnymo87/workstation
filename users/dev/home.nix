@@ -24,6 +24,7 @@
     ./em-skill-curator.nix
     ./em-curator-held-alert.nix
     ./em-persona-curator.nix
+    ./em-deps-triage.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
     ./home.darwin.nix
