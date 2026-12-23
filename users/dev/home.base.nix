@@ -826,12 +826,12 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
   programs.git = {
     enable = true;
     # Per-device SSH commit signing. Each host generates its own
-    # ~/.ssh/id_ed25519_signing key (out-of-band; not deployed by nix).
+    # ~/.ssh/id_rsa_signing key (RSA-4096, out-of-band; not deployed by nix).
     # GitHub verifies via the host's pubkey registered as a Signing Key;
     # local verification uses ~/.config/git/allowed_signers (see below).
     signing = {
       format = "ssh";
-      key = "~/.ssh/id_ed25519_signing.pub";
+      key = "~/.ssh/id_rsa_signing.pub";
       signByDefault = true;
     };
     ignores = [
