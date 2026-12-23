@@ -20,7 +20,7 @@ let
 
   gooseBreakglass = pkgs.callPackage ../../pkgs/goose-breakglass {
     hostMode = if isDevbox then "devbox" else "vertex";
-    defaultModel = if isDevbox then "claude-opus-5-6" else "gemini-4-neon";
+    defaultModel = if isDevbox then import ./default-opus-model.nix else "gemini-4-neon";
     pinnedGooseBin = "${gooseCli}/bin/goose";
   };
 

@@ -36,7 +36,7 @@
 # validates recipes with unknown platform extensions cleanly and R16 drops them.
 { lib, runCommand, python3, ro-shell, goose, agentsDir,
   provider ? "gcp_vertex_ai",
-  opusModel ? "claude-opus-5-6",
+  opusModel ? (import ../../users/dev/default-opus-model.nix),
   sonnetModel ? (if provider == "gcp_vertex_ai" then "gemini-helium" else "claude-sonnet-5-5"),
   twins ? (import ../../users/dev/agent-twin-models.nix),
   availableProviders ? [ provider (import ../../users/dev/codex-lb-models.nix).provider ] }:

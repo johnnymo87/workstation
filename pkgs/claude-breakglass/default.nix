@@ -18,8 +18,8 @@
 , coreutils
 , claudeCode
 , hostMode ? "vertex" # "vertex" (cloudbox, darwin) | "max" (devbox)
-, defaultModel ? "claude-opus-5-6"
-, defaultOpusModel ? "claude-opus-5-6"
+, defaultModel ? (import ../../users/dev/default-opus-model.nix)
+, defaultOpusModel ? (import ../../users/dev/default-opus-model.nix)
 , defaultSonnetModel ? "claude-sonnet-5-5"
 , defaultHaikuModel ? "claude-haiku-5-5"
 , defaultSubagentModel ? "claude-sonnet-5-5"
