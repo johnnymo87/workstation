@@ -1,14 +1,11 @@
 {
   lib,
-  buildGo126Module,
+  buildGoModule,
   fetchFromGitHub,
   icu,
 }:
 
-# Beads requires Go 1.26.x (go.mod declares `go 1.26.2`). Our pinned nixpkgs
-# (nixos-25.11) still ships go_1_25 as the default `buildGoModule`, but ships
-# `buildGo126Module` (backed by go_1_26) alongside. Use that explicitly.
-buildGo126Module rec {
+buildGoModule rec {
   pname = "beads";
   version = "1.3.4";
 

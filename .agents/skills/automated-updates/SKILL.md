@@ -149,12 +149,15 @@ systemctl --user start pull-workstation
 
 ### "Working tree not clean" error
 
-The pull script refuses to run if there are uncommitted changes:
+The pull script skips if tracked files have uncommitted or staged changes
+(`git status --porcelain --untracked-files=no`). Untracked files alone do not
+trigger this skip; if a non-ignored untracked file collides with an incoming
+tracked path, `git pull --ff-only` fails loudly instead.
 
 ```bash
 cd ~/projects/workstation
 git status
-# Either commit, stash, or discard changes
+# Preserve any WIP into a worktree or ~/wip-backups/ (never `git stash` in the shared root)
 ```
 
 ### SSH errors in pull-workstation
