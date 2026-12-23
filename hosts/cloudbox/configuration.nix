@@ -4342,6 +4342,8 @@ EOF
     # indefinitely and block new tunnel connections from binding.
     ClientAliveInterval = 30;
     ClientAliveCountMax = 3;
+    # Log SSH auth/session details (cdbo.18.2.4 pre-check before enforcing PQ-only KexAlgorithms).
+    LogLevel = "VERBOSE";
   };
 
   # Host firewall (overrides google-compute-config.nix's default-off setting).

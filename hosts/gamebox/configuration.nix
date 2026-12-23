@@ -71,6 +71,8 @@
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       AllowUsers = [ "dev" ];
+      # Log SSH auth/session details (cdbo.18.2.4 pre-check before enforcing PQ-only KexAlgorithms).
+      LogLevel = "VERBOSE";
     };
   };
 
