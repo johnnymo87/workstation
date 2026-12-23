@@ -74,9 +74,26 @@ local HAPPY = {
 -- 1. Command path: env override, else the default under $HOME.
 do
   check(source.items_cmd({ [source.ENV] = "/x/items.sh" }) == "/x/items.sh", "env override wins")
-  check(source.items_cmd({}) == vim.fn.expand("~/projects/eng-agent-platform/stallwatch/items.sh"), "default path")
-  check(source.items_cmd({ [source.ENV] = "" }) == source.items_cmd({}), "empty env var -> default")
+  local NONE = { executable = function() return 0 end, exepath = function() return "" end }
+  check(source.items_cmd({}, NONE) == vim.fn.expand("~/projects/eng-agent-platform/stallwatch/items.sh"), "default path")
+  check(source.items_cmd({ [source.ENV] = "" }, NONE) == source.items_cmd({}, NONE), "empty env var -> default")
   check(source.available({ [source.ENV] = "/definitely/not/here/items.sh" }) == false, "missing command -> unavailable")
+
+  -- Pinned wrapper: preferred only when the checkout default exists.
+  local default = vim.fn.expand(source.DEFAULT_CMD)
+  local function probe(present)
+    return {
+      executable = function(p) return present[p] and 1 or 0 end,
+      exepath = function(p) return present[p] and ("/profile/bin/" .. p) or "" end,
+    }
+  end
+  check(source.items_cmd({}, probe({ [default] = true, ["stallwatch-items"] = true }))
+    == "/profile/bin/stallwatch-items", "checkout + wrapper -> wrapper")
+  check(source.items_cmd({}, probe({ [default] = true })) == default, "checkout, no wrapper -> checkout script")
+  check(source.items_cmd({}, probe({ ["stallwatch-items"] = true })) == default,
+    "wrapper but no checkout -> default (stays unavailable)")
+  check(source.items_cmd({ [source.ENV] = "/x/items.sh" }, probe({ [default] = true, ["stallwatch-items"] = true }))
+    == "/x/items.sh", "env override beats wrapper")
 end
 
 -- 2. Happy path: one snapshot, three steps, the right argv.
@@ -327,8 +344,14 @@ end
 -- 17. WAKE: command path and spawn args.
 do
   check(source.wake_cmd({ [source.WAKE_ENV] = "/x/wake.sh" }) == "/x/wake.sh", "wake env override wins")
-  check(source.wake_cmd({}) == vim.fn.expand("~/projects/eng-agent-platform/stallwatch/wake.sh"), "default wake path")
-  check(source.wake_cmd({ [source.WAKE_ENV] = "" }) == source.wake_cmd({}), "empty wake env var -> default")
+  local WNONE = { executable = function() return 0 end, exepath = function() return "" end }
+  check(source.wake_cmd({}, WNONE) == vim.fn.expand("~/projects/eng-agent-platform/stallwatch/wake.sh"), "default wake path")
+  check(source.wake_cmd({ [source.WAKE_ENV] = "" }, WNONE) == source.wake_cmd({}, WNONE), "empty wake env var -> default")
+  local wdefault = vim.fn.expand(source.DEFAULT_WAKE_CMD)
+  check(source.wake_cmd({}, {
+    executable = function(p) return (p == wdefault or p == "stallwatch-wake") and 1 or 0 end,
+    exepath = function(p) return "/profile/bin/" .. p end,
+  }) == "/profile/bin/stallwatch-wake", "wake: checkout + wrapper -> wrapper")
 
   local wake_calls = {}
   local fake_sys = function(argv, _o, on_exit)
