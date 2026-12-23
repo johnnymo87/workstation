@@ -22,7 +22,7 @@ honk launch ~/projects/workstation/.worktrees/bugfix-123 "implement the fix"
 honk launch --no-attach ~/projects/pigeon "run the build and fix any type errors"
 
 # Launch with an explicit tag and model
-honk launch --tag billing --model claude-opus-5-5 ~/projects/monorepo "audit invoices"
+honk launch --tag billing --model claude-opus-5-6 ~/projects/monorepo "audit invoices"
 ```
 
 ## What `honk launch` Does

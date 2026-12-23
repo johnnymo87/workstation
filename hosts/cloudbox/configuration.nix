@@ -764,7 +764,7 @@ in
         # goose sends Gemini 3 no thinkingConfig, and Vertex's default for
         # gemini-3.8-flash measured about medium (bead workstation-6w7i.18).
         # Recipes have no per-role effort field, so this is serve-wide. For
-        # claude-opus-5-5 (always-on adaptive) it changes nothing: goose already
+        # claude-opus-5-5/5-6 (always-on adaptive) it changes nothing: goose already
         # maps an unset effort to adaptive `high`. It WOULD turn thinking on for
         # adaptive-mode or non-adaptive Claude models (opus-5, sonnet, haiku-4-5),
         # which is why it is set here and not in config.yaml: the CLI and honk's

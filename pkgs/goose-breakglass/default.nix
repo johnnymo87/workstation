@@ -13,7 +13,7 @@
 #       from /run/secrets/google_cloud_project, GOOGLE_CLOUD_PROJECT env, or
 #       macOS Keychain (google-cloud-project).
 #     * devbox: anthropic via cfp-shaper -> teamclaude (http://127.0.0.1:3457),
-#       defaulting to claude-opus-5-5, covering goose binary/sessions.db/honkd
+#       defaulting to claude-opus-5-6, covering goose binary/sessions.db/honkd
 #       failures; claude-breakglass (direct Claude Max OAuth) covers local
 #       proxy outages on devbox.
 #
@@ -23,7 +23,7 @@
 , coreutils
 , hostMode ? "vertex" # "vertex" (cloudbox, darwin) | "devbox"
 , pinnedGooseBin ? ""
-, defaultModel ? (if hostMode == "devbox" then "claude-opus-5-5" else "gemini-4-neon")
+, defaultModel ? (if hostMode == "devbox" then "claude-opus-5-6" else "gemini-4-neon")
 }:
 
 writeShellApplication {

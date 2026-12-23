@@ -127,7 +127,7 @@ workstation wrapper currently wires the single-token env var only.
 ## Paged-About-Rollbar Triage Flow
 
 This MCP is the Rollbar half of the on-call flow; PagerDuty is the other half
-(see `pagerduty-mcp-setup`). Launch a Claude session with both connected (e.g. `honk launch --model claude-opus-5-5 ...` then enable via `swarm__mcp_enable`), then:
+(see `pagerduty-mcp-setup`). Launch a Claude session with both connected (e.g. `honk launch --model claude-opus-5-6 ...` then enable via `swarm__mcp_enable`), then:
 
 1. **PagerDuty:** `get_incident` / `list_alerts_from_incident` for the paging
    incident.

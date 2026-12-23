@@ -706,7 +706,7 @@ in
         # are only defaults; goose 1.54 switches provider/model per session via
         # ACP set_config_option.
         "GOOSE_PROVIDER=anthropic"
-        "GOOSE_MODEL=claude-opus-5-5"
+        "GOOSE_MODEL=claude-opus-5-6"
         # Route Anthropic requests through cfp-shaper -> TeamClaude.
         "ANTHROPIC_HOST=http://127.0.0.1:3457"
         # Goose requires a non-empty key; cfp-shaper discards it and TeamClaude

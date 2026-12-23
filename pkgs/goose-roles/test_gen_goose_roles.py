@@ -296,12 +296,12 @@ class GenTest(unittest.TestCase):
         twins = self._load_deployed_twins()
         sonnet_tier = {"implementer", "code-reviewer", "spec-reviewer"}
         host_cfg = {
-            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-helium"),
-            "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}, "claude-sonnet-5-5"),
+            "DEPLOYED_ROLES_CLOUDBOX": ("gcp_vertex_ai", {"gcp_vertex_ai", "codex_lb"}, "gemini-helium", "claude-opus-5-6"),
+            "DEPLOYED_ROLES_DEVBOX": ("anthropic", {"anthropic", "codex_lb"}, "claude-sonnet-5-5", "claude-opus-5-6"),
         }
-        for var, (base_provider, avail, sonnet_model) in host_cfg.items():
+        for var, (base_provider, avail, sonnet_model, opus_model) in host_cfg.items():
             roles_dir = os.path.join(os.environ[var], "roles")
-            expected = {r: (sonnet_model if r in sonnet_tier else "claude-opus-5-5") for r in g.ROLES}
+            expected = {r: (sonnet_model if r in sonnet_tier else opus_model) for r in g.ROLES}
             for twin_name, cfg in twins.items():
                 resolved_provider = cfg.get("provider") or base_provider
                 if resolved_provider in avail:
