@@ -35,7 +35,7 @@ set -o errexit -o nounset -o pipefail
 # Total assertions this suite makes when nothing is skipped. Bump it in the same
 # commit that adds or removes an assertion -- a diff that changes coverage
 # without touching this number is exactly the silent drift this pins down.
-EXPECTED_ASSERTIONS=120
+EXPECTED_ASSERTIONS=128
 
 ASSERT_COUNT=0
 SKIP_COUNT=0
@@ -1120,6 +1120,134 @@ EOF
     printf 'FAIL  repair_path mutated PATH despite failing\n        out: %s\n' "$PATH"
     exit 1
   ) && pass 'repair_path leaves PATH untouched when derivation fails'
+
+  # ---- scrub_project_env (caller's direnv/devenv/venv must not reach panes) --
+  # Run under the PRODUCTION interpreter: the shebang bash of the built
+  # oc-auto-attach, which is writeShellApplication's NON-interactive bash. The
+  # runner's bash is bash-interactive, and a first version of this function
+  # used `compgen`, which exists only there: every case passed here while the
+  # shipped binary silently kept DEVENV_*/DIRENV_*. Each case gets the
+  # production options and a cleared marker set, so the developer's own
+  # environment cannot leak in.
+  prod_bash=""
+  if oc_aa_bin="$(command -v oc-auto-attach 2>/dev/null)"; then
+    prod_bash="$(head -1 "$oc_aa_bin")"; prod_bash="${prod_bash#\#!}"
+  fi
+  if [ -n "$prod_bash" ] && [ -x "$prod_bash" ]; then
+    pass "scrub cases run under the production bash ($prod_bash)"
+  elif [ -n "${OC_AA_REQUIRE_ALL_TOOLS:-}" ]; then
+    printf 'FAIL  production bash not found from oc-auto-attach shebang but OC_AA_REQUIRE_ALL_TOOLS is set\n'
+    exit 1
+  else
+    printf 'SKIP  production bash not found; scrub cases run under %s\n' "$BASH"
+    SKIP_COUNT=$((SKIP_COUNT + 1))
+    prod_bash="$BASH"
+  fi
+  # scrub_run <snippet>: source canonical-path.sh and eval <snippet> in a fresh
+  # production-bash process; the snippet exits 0 on pass.
+  scrub_run() {
+    "$prod_bash" --noprofile --norc -c '
+      set -o errexit -o nounset -o pipefail
+      unset DIRENV_DIFF DIRENV_DIR DIRENV_FILE DIRENV_WATCHES VIRTUAL_ENV DEVENV_ROOT \
+            DEVENV_STATE IN_NIX_SHELL PYTHONPATH PYTHONHOME OC_AA_DIRENV
+      . "$1"
+      eval "$2"
+    ' _ "$canonical_src" "$1"
+  }
+  export cpath_tmpdir cpath_home derived_path
+
+  # 1. direnv pass: whatever direnv's unload script says is applied, and the
+  #    pinned runtimeInputs go back in front (no login PATH derivable here).
+  fake_direnv="$cpath_tmpdir/fake-direnv"
+  # Absolute shebang: the fixture PATH below has no bash on it.
+  printf '#!%s\n' "$prod_bash" > "$fake_direnv"
+  cat >> "$fake_direnv" <<'FAKE'
+[ "$1 $2" = "export bash" ] || exit 9
+[ "$PWD" = / ] || exit 8
+printf 'export PATH=/restored/bin;unset DIRENV_DIFF DIRENV_DIR VIRTUAL_ENV;\n'
+FAKE
+  chmod +x "$fake_direnv"
+  export fake_direnv
+  scrub_run '
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/nonexistent"
+    export PATH="/proj/.devenv/state/venv/bin:/x/bin" DIRENV_DIFF=fake DIRENV_DIR=-/proj \
+      VIRTUAL_ENV=/proj/.devenv/state/venv OC_AA_DIRENV="$fake_direnv" OC_AA_PINNED_PATH=/pinned/bin
+    here="$PWD"; rc=0; scrub_project_env || rc=$?
+    [ "$rc" = 1 ] && [ "$PATH" = "/pinned/bin:/restored/bin" ] && [ -z "${VIRTUAL_ENV:-}${DIRENV_DIR:-}" ] && [ "$PWD" = "$here" ] && exit 0
+    printf "FAIL  scrub_project_env direnv pass\n        rc=%s PATH=%s\n" "$rc" "$PATH"; exit 1
+  ' && pass 'scrub_project_env applies direnv unload, re-pins runtimeInputs, keeps cwd'
+
+  # 2. markers set, login PATH derivable: PATH replaced, every marker unset.
+  scrub_run '
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/set-environment"
+    export PATH="/proj/.venv/bin:/oc-aa-test-decoy/bin" VIRTUAL_ENV=/proj/.venv DEVENV_ROOT=/proj \
+      DEVENV_STATE=/proj/.devenv/state DIRENV_FILE=/proj/.envrc IN_NIX_SHELL=impure \
+      PYTHONPATH=/proj/lib OC_AA_PINNED_PATH=/pinned/bin
+    scrub_project_env
+    [ "$PATH" = "/pinned/bin:$derived_path" ] \
+      && [ -z "${VIRTUAL_ENV:-}${DEVENV_ROOT:-}${DEVENV_STATE:-}${DIRENV_FILE:-}${IN_NIX_SHELL:-}${PYTHONPATH:-}" ] && exit 0
+    printf "FAIL  scrub_project_env markers+canonical\n        PATH=%s left=%s\n" "$PATH" "$(env | grep -E "^(DEVENV_|DIRENV_|VIRTUAL_ENV)" | tr "\n" " ")"; exit 1
+  ' && pass 'scrub_project_env replaces PATH with pinned+login PATH and unsets every marker'
+
+  # 3. markerless pollution (what tmux hands a pane: PATH only) is still reset.
+  scrub_run '
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/set-environment"
+    export PATH="/proj/.devenv/state/venv/bin:/oc-aa-test-decoy/bin" OC_AA_PINNED_PATH=/pinned/bin
+    scrub_project_env
+    [ "$PATH" = "/pinned/bin:$derived_path" ] && exit 0
+    printf "FAIL  scrub_project_env markerless\n        PATH=%s\n" "$PATH"; exit 1
+  ' && pass 'scrub_project_env resets a polluted PATH that carries no marker variables'
+
+  # 4. no login PATH (macOS): only venv/devenv entries are dropped.
+  scrub_run '
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/nonexistent"
+    export PATH="/proj/.venv/bin:/proj/.devenv/profile/bin:/keep/bin" VIRTUAL_ENV=/proj/.venv \
+      DEVENV_ROOT=/proj OC_AA_PINNED_PATH=/pinned/bin
+    rc=0; scrub_project_env || rc=$?
+    [ "$rc" = 1 ] && [ "$PATH" = "/keep/bin" ] && [ -z "${VIRTUAL_ENV:-}${DEVENV_ROOT:-}" ] && exit 0
+    printf "FAIL  scrub_project_env strip fallback\n        rc=%s PATH=%s\n" "$rc" "$PATH"; exit 1
+  ' && pass 'scrub_project_env strips venv/devenv entries when no login PATH is derivable'
+
+  # 5. no login PATH and a clean caller: left exactly alone.
+  scrub_run '
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/nonexistent"
+    export PATH="/oc-aa-test-decoy/bin" OC_AA_PINNED_PATH=/pinned/bin
+    rc=0; scrub_project_env || rc=$?
+    [ "$rc" = 1 ] && [ "$PATH" = "/oc-aa-test-decoy/bin" ] && exit 0
+    printf "FAIL  scrub_project_env clean caller\n        rc=%s PATH=%s\n" "$rc" "$PATH"; exit 1
+  ' && pass 'scrub_project_env leaves a clean caller alone when no login PATH is derivable'
+
+  # 6. the real thing: a direnv-loaded project env is reverted by real direnv.
+  if require_tool direnv 'scrub_project_env real-direnv revert'; then
+    direnv_dir="$cpath_tmpdir/direnv"
+    mkdir -p "$direnv_dir/proj/.venv/bin" "$direnv_dir/xdg-data" "$direnv_dir/xdg-config" "$direnv_dir/xdg-cache"
+    export direnv_dir
+    scrub_run '
+      export XDG_DATA_HOME="$direnv_dir/xdg-data" XDG_CONFIG_HOME="$direnv_dir/xdg-config" XDG_CACHE_HOME="$direnv_dir/xdg-cache"
+      export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/nonexistent"
+      printf "export VIRTUAL_ENV=\"\$PWD/.venv\"\nPATH_add .venv/bin\n" > "$direnv_dir/proj/.envrc"
+      (cd "$direnv_dir/proj" && direnv allow . >/dev/null 2>&1)
+      before="$PATH"
+      eval "$(cd "$direnv_dir/proj" && direnv export bash 2>/dev/null)"
+      [ -n "${VIRTUAL_ENV:-}" ] && [ -n "${DIRENV_DIFF:-}" ] || { printf "FAIL  fixture: direnv did not load\n"; exit 1; }
+      export OC_AA_PINNED_PATH=/pinned/bin
+      scrub_project_env || true
+      [ "$PATH" = "/pinned/bin:$before" ] && [ -z "${VIRTUAL_ENV:-}${DIRENV_DIR:-}${DIRENV_DIFF:-}" ] && exit 0
+      printf "FAIL  real direnv revert\n        PATH=%s\n        before=%s\n" "$PATH" "$before"; exit 1
+    ' && pass 'scrub_project_env reverts a real direnv-loaded project env'
+  fi
+
+  # 7. production wiring: default.nix scrubs BEFORE it repairs PATH (and so
+  #    before any tmux call), with the pinned runtimeInputs supplied.
+  scrub_line="$(grep -n 'if scrub_project_env' "$script_dir/default.nix" | head -1 | cut -d: -f1)"
+  repair_line="$(grep -n 'if repair_path' "$script_dir/default.nix" | head -1 | cut -d: -f1)"
+  if [ -n "$scrub_line" ] && [ -n "$repair_line" ] && [ "$scrub_line" -lt "$repair_line" ] \
+     && grep -q 'OC_AA_PINNED_PATH="${pkgs.lib.makeBinPath runtimeInputs}"' "$script_dir/default.nix"; then
+    pass 'default.nix scrubs the project env before repair_path, with pinned runtimeInputs'
+  else
+    printf 'FAIL  default.nix wiring: scrub=%s repair=%s\n' "$scrub_line" "$repair_line"
+    exit 1
+  fi
 
   rm -rf "$cpath_tmpdir"
 else

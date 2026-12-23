@@ -1,7 +1,6 @@
 { pkgs }:
 
-pkgs.writeShellApplication {
-  name = "oc-auto-attach";
+let
   runtimeInputs = with pkgs; [
     curl
     jq
@@ -9,7 +8,12 @@ pkgs.writeShellApplication {
     coreutils      # timeout
     gawk           # awk (used in the "find existing window by name" branch)
     util-linux     # flock
+    direnv         # scrub_project_env: revert a caller's direnv project env
   ] ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.iproute2;  # ss: orphaned-server detection
+in
+pkgs.writeShellApplication {
+  name = "oc-auto-attach";
+  inherit runtimeInputs;
   text = ''
     # oc-auto-attach <session-id>
     #
@@ -58,7 +62,13 @@ ${builtins.readFile ./canonical-path.sh}
     # Best-effort by design: a host without /etc/set-environment (macOS, a
     # container) keeps the inherited PATH and everything downstream behaves
     # exactly as it did before this call existed.
-    if repair_path; then
+    # Scrub a caller's per-project env (direnv/devenv/venv) first, so panes
+    # we create do not start inside another project's toolchain, and give
+    # them the login PATH. Details in canonical-path.sh (scrub_project_env).
+    OC_AA_PINNED_PATH="${pkgs.lib.makeBinPath runtimeInputs}"
+    if scrub_project_env; then
+      log "PATH reset to pinned tools + canonical login PATH; caller project env scrubbed"
+    elif repair_path; then
       log "PATH repaired with canonical login entries"
     else
       log "could not derive canonical login PATH; continuing with inherited PATH"
