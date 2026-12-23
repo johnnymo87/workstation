@@ -24,7 +24,7 @@
 # PATH, the repo's devenv venv (EM_PY), SSH for git, gh, bd, pigeon on
 # 127.0.0.1:4731 with /run/secrets/pigeon_daemon_auth_token.
 #
-# SPEND. One claude-opus-5-5 agent run a week, about 300-600K input tokens. An
+# SPEND. One claude-opus-5-6 agent run a week, about 300-600K input tokens. An
 # open skills-audit PR skips the run before any model call.
 #
 # HOLD: touch ~/.local/state/em-skill-auditor/hold. Status:
