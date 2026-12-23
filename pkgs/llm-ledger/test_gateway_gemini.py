@@ -274,6 +274,9 @@ class TestCommitmentSpend(GatewayBase):
         self.assertEqual(got["agy"], "gcp-commitment")
         self.assertEqual(got["vertex"], "claude-vertex")
         self.assertEqual(got["max"], "max")
+        self.assertEqual(got["codex"], "codex")
+        self.assertEqual(got["enterprise"], "enterprise")
+        self.assertEqual(got["enterprise-seat"], "enterprise-seat")
 
 
 class TestFeedComplete(GatewayBase):

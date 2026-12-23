@@ -4384,6 +4384,105 @@ class TestRemoteProgramHourly(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_fleet_program_hourly_residual_reconciliation_and_model_normalization(self):
+        # Hour 11:00Z has remote_hourly=$30 (12 reqs) and remote_program_hourly=$20 (10 reqs),
+        # with @default suffix on the program model name. Residual should be $10 (2 reqs), NOT $30.
+        with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "account": "johnnymo872@gmail.com",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 12, "input": 2400, "output": 1200, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                "cost_usd": 30.0,
+            }) + "\n")
+        with open(os.path.join(self.repo_dir, "devbox", "programs-2026-W48.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "tag": "eternal-machinery",
+                "backend": "max", "model": "claude-opus-5-5@default",
+                "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write": 0,
+                "cost_usd": 20.0,
+            }) + "\n")
+
+        llm_ledger.import_remote(db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False)
+        conn = llm_ledger.open_ledger_db(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT program, backend, n, ROUND(cost_usd, 2) FROM fleet_program_hourly ORDER BY program"
+            ).fetchall()
+            self.assertEqual(rows, [
+                ("eternal-machinery", "max", 10, 20.0),
+                ("fleet:devbox", "max", 2, 10.0),
+            ])
+        finally:
+            conn.close()
+
+    def test_import_remote_reclassifies_enterprise_seat_and_prices(self):
+        with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "host": "devbox", "hour_utc": "2026-11-23T10:00Z", "account": "jmohrbacher@wonder.com",
+                "backend": "max", "model": "claude-opus-5-5",
+                "requests": 1, "input": 1_000_000, "output": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+            }) + "\n")
+        llm_ledger.import_remote(db_path=self.db_path, repo_dir=self.repo_dir, local_host="cloudbox", take_lock=False)
+        conn = llm_ledger.open_ledger_db(self.db_path)
+        try:
+            rh = conn.execute("SELECT backend, cost_usd FROM remote_hourly").fetchone()
+            self.assertEqual(rh[0], "enterprise-seat")
+            self.assertGreater(rh[1], 0.0)
+            acct = conn.execute("SELECT account FROM fleet_account_hourly").fetchone()
+            self.assertEqual(acct, ("jmohrbacher",))
+        finally:
+            conn.close()
+
+    def test_reclassify_enterprise_seat_matches_and_updates_hourly(self):
+        conn = llm_ledger.open_ledger_db(self.db_path)
+        try:
+            h = llm_ledger.parse_iso_ts("2026-12-10T10:00Z")
+            # Request 1: served by jmohrbacher@wonder.com (model has @default suffix)
+            # Request 2: served by personal gmail account (stays max)
+            conn.executemany(
+                "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
+                "VALUES (?, ?, 'cloudbox', ?, ?, 'max', ?, ?, ?, ?, ?, ?, 200, 1000)",
+                [
+                    ("r1", h + 10_000, "ses_ent", "ses_ent", "claude-opus-5-5@default", 10, 200, 5000, 1000, 1.50),
+                    ("r2", h + 20_000, "ses_pers", "ses_pers", "claude-opus-5-5", 10, 300, 6000, 2000, 2.50),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO teamclaude_usage (line_hash, ts, host, account, model, session_id, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                "VALUES (?, ?, 'cloudbox', ?, 'claude-opus-5-5', ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("h1", h + 12_000, "jmohrbacher@wonder.com", "ses_ent", 10, 200, 5000, 400, 600, 1.50),
+                    # Keep-warm poke on wonder.com with no matching request in requests
+                    ("h_kw", h + 15_000, "jmohrbacher@wonder.com", None, 2, 0, 10000, 0, 0, 0.01),
+                    ("h2", h + 22_000, "johnnymo872@gmail.com", "ses_pers", 10, 300, 6000, 2000, 0, 2.50),
+                ],
+            )
+            conn.commit()
+            llm_ledger.step_hourly_rollup(conn, {h})
+
+            count, touched = llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
+            self.assertEqual(count, 1)
+            self.assertEqual(touched, {h})
+            llm_ledger.step_hourly_rollup(conn, touched)
+
+            backends = dict(conn.execute("SELECT request_id, backend FROM requests").fetchall())
+            self.assertEqual(backends, {"r1": "enterprise-seat", "r2": "max"})
+
+            hourly_rows = conn.execute(
+                "SELECT attr_key, backend, ROUND(cost_usd, 2) FROM hourly ORDER BY attr_key"
+            ).fetchall()
+            self.assertEqual(hourly_rows, [
+                ("ses_ent", "enterprise-seat", 1.50),
+                ("ses_pers", "max", 2.50),
+            ])
+
+            # Idempotent second run changes nothing
+            count2, touched2 = llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
+            self.assertEqual(count2, 0)
+            self.assertEqual(touched2, set())
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
