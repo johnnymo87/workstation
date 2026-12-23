@@ -107,3 +107,70 @@ repair_path() {
   fi
   return 1
 }
+
+# scrub_project_env: drop a caller's per-project environment (direnv, devenv,
+# a Python venv) before we spawn panes.
+#
+# WHY. oc-auto-attach is often run from inside an nvim (session switcher,
+# :terminal), and that nvim was often started in a direnv project. tmux then
+# stamps that PATH into the pane it creates, whatever the pane's project (see
+# the top of this file); and when this call STARTS the tmux server, the server
+# adopts our whole environment as its global one. Either way every auto-opened
+# pane began with the other project's toolchain first: on 2026-12-22 a pane in
+# stall-watch's coord-sessions resolved python3 to eternal-machinery's
+# .devenv/state/venv (3.12) instead of the system 3.14, and the stall-watch
+# picker crashed in it. The pane's own direnv still loads when it cd's into its
+# project, because the DIRENV_* bookkeeping is gone with the rest.
+#
+# HOW. Two passes, most exact first:
+#   1. direnv's own revert. If DIRENV_DIFF is set, `direnv export bash` run
+#      from / (no .envrc there) prints the unload script that restores every
+#      variable direnv changed -- PATH back to what it was before the project
+#      loaded. Exact, and it covers the devenv vars (NIX_CC, UV_*, ...) we
+#      would otherwise have to enumerate.
+#   2. Fallback for an environment entered without direnv (`devenv shell`,
+#      `nix develop`, `source .venv/bin/activate`): if VIRTUAL_ENV, DEVENV_ROOT
+#      or IN_NIX_SHELL is still set, rebuild PATH from the canonical login PATH
+#      (or, where that cannot be derived, just drop the entries under the venv
+#      and devenv root) and unset the markers plus PYTHONPATH/PYTHONHOME.
+# Then $OC_AA_PINNED_PATH -- the script's own runtimeInputs, which the
+# writeShellApplication prologue had put first -- goes back in front, so tool
+# resolution inside this script is unchanged.
+#
+# Returns 0 if it changed anything, 1 if there was nothing to scrub.
+scrub_project_env() {
+  local scrubbed=1 direnv_bin="${OC_AA_DIRENV:-direnv}" unload canonical
+  if [ -n "${DIRENV_DIFF:-}" ] && command -v "$direnv_bin" >/dev/null 2>&1; then
+    # cd in a subshell: this must not move our own cwd.
+    if unload="$(cd / && "$direnv_bin" export bash 2>/dev/null)" && [ -n "$unload" ]; then
+      eval "$unload"
+      scrubbed=0
+    fi
+  fi
+  if [ -n "${VIRTUAL_ENV:-}${DEVENV_ROOT:-}${IN_NIX_SHELL:-}" ]; then
+    if canonical="$(canonical_login_path)"; then
+      PATH="$canonical"
+    else
+      local kept="" entry rest="$PATH:"
+      while [ -n "$rest" ]; do
+        entry="${rest%%:*}"; rest="${rest#*:}"
+        case "$entry" in
+          "") continue ;;
+          "${VIRTUAL_ENV:-/nonexistent-venv}"/*) continue ;;
+          "${DEVENV_ROOT:-/nonexistent-devenv}"/*) continue ;;
+        esac
+        kept="${kept:+$kept:}$entry"
+      done
+      PATH="$kept"
+    fi
+    local v
+    for v in $(compgen -v DEVENV_) $(compgen -v DIRENV_); do unset "$v"; done
+    unset VIRTUAL_ENV IN_NIX_SHELL PYTHONPATH PYTHONHOME
+    scrubbed=0
+  fi
+  if [ "$scrubbed" -eq 0 ] && [ -n "${OC_AA_PINNED_PATH:-}" ]; then
+    PATH="$OC_AA_PINNED_PATH:$PATH"
+  fi
+  export PATH
+  return "$scrubbed"
+}

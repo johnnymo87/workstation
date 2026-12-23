@@ -3435,7 +3435,7 @@
         touch $out
       '';
 
-      # workstation-pscu. pkgs/oc-auto-attach/test-project-key.sh is a 120-assertion
+      # workstation-pscu. pkgs/oc-auto-attach/test-project-key.sh is a 126-assertion
       # suite covering project_key/window_name derivation, pool-aware serve
       # resolution, the tmux window/session name collision that once leaked
       # `main`'s panes into confined sessions, and an `nvim -l` unit test of the
@@ -3461,6 +3461,7 @@
           devboxPkgs.tmux
           devboxPkgs.neovim
           devboxPkgs.gnugrep
+          devboxPkgs.direnv
           (localPkgsFor devboxSystem).oc-auto-attach
         ];
         # Positive control: this runner promises every tool above, so a missing
@@ -3480,8 +3481,8 @@
         # Assert the assertions RAN, not merely that the script exited 0 -- the
         # store-prefix / oc-session-list-bin lesson. The count is the gate: any
         # block that goes dark changes it.
-        grep -q '^ALL PASS (oc-auto-attach): 120 assertions' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: the suite did not report its full 120-assertion tally." >&2
+        grep -q '^ALL PASS (oc-auto-attach): 126 assertions' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: the suite did not report its full 126-assertion tally." >&2
           echo "If you deliberately changed coverage, update EXPECTED_ASSERTIONS in" >&2
           echo "pkgs/oc-auto-attach/test-project-key.sh and this gate together." >&2
           exit 1

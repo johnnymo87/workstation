@@ -35,7 +35,7 @@ set -o errexit -o nounset -o pipefail
 # Total assertions this suite makes when nothing is skipped. Bump it in the same
 # commit that adds or removes an assertion -- a diff that changes coverage
 # without touching this number is exactly the silent drift this pins down.
-EXPECTED_ASSERTIONS=120
+EXPECTED_ASSERTIONS=126
 
 ASSERT_COUNT=0
 SKIP_COUNT=0
@@ -1120,6 +1120,108 @@ EOF
     printf 'FAIL  repair_path mutated PATH despite failing\n        out: %s\n' "$PATH"
     exit 1
   ) && pass 'repair_path leaves PATH untouched when derivation fails'
+
+  # ---- scrub_project_env (caller's direnv/devenv/venv must not reach panes) --
+  # Each case runs in a subshell under errexit+nounset, the production shell
+  # options, with every marker variable cleared first so the developer's own
+  # environment cannot leak into the fixture.
+  scrub_clean_env='unset DIRENV_DIFF DIRENV_DIR DIRENV_FILE DIRENV_WATCHES VIRTUAL_ENV DEVENV_ROOT IN_NIX_SHELL PYTHONPATH PYTHONHOME OC_AA_DIRENV'
+
+  # 1. direnv pass: whatever direnv's unload script says is applied, and the
+  #    pinned runtimeInputs go back in front.
+  fake_direnv="$cpath_tmpdir/fake-direnv"
+  # Absolute shebang: the fixture PATH below has no bash on it.
+  printf '#!%s\n' "$BASH" > "$fake_direnv"
+  cat >> "$fake_direnv" <<'FAKE'
+[ "$1 $2" = "export bash" ] || exit 9
+[ "$PWD" = / ] || exit 8
+printf 'export PATH=/restored/bin;unset DIRENV_DIFF DIRENV_DIR VIRTUAL_ENV;\n'
+FAKE
+  chmod +x "$fake_direnv"
+  (
+    set -o errexit -o nounset
+    eval "$scrub_clean_env"
+    export PATH="/proj/.devenv/state/venv/bin:/x/bin" DIRENV_DIFF=fake DIRENV_DIR=-/proj \
+      VIRTUAL_ENV=/proj/.devenv/state/venv OC_AA_DIRENV="$fake_direnv" OC_AA_PINNED_PATH=/pinned/bin
+    here="$PWD"
+    scrub_project_env
+    [ "$PATH" = "/pinned/bin:/restored/bin" ] && [ -z "${VIRTUAL_ENV:-}${DIRENV_DIR:-}" ] && [ "$PWD" = "$here" ] && exit 0
+    printf 'FAIL  scrub_project_env direnv pass\n        PATH=%s VIRTUAL_ENV=%s\n' "$PATH" "${VIRTUAL_ENV:-}"
+    exit 1
+  ) && pass 'scrub_project_env applies direnv unload, re-pins runtimeInputs, keeps cwd'
+
+  # 2. no direnv, venv/devenv markers set: PATH rebuilt from the canonical one.
+  (
+    set -o errexit -o nounset
+    eval "$scrub_clean_env"
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/set-environment"
+    export PATH="/proj/.venv/bin:/oc-aa-test-decoy/bin" VIRTUAL_ENV=/proj/.venv DEVENV_ROOT=/proj \
+      DEVENV_STATE=/proj/.devenv/state IN_NIX_SHELL=impure PYTHONPATH=/proj/lib OC_AA_PINNED_PATH=/pinned/bin
+    scrub_project_env
+    [ "$PATH" = "/pinned/bin:$derived_path" ] \
+      && [ -z "${VIRTUAL_ENV:-}${DEVENV_ROOT:-}${DEVENV_STATE:-}${IN_NIX_SHELL:-}${PYTHONPATH:-}" ] && exit 0
+    printf 'FAIL  scrub_project_env canonical fallback\n        PATH=%s\n' "$PATH"
+    exit 1
+  ) && pass 'scrub_project_env rebuilds PATH from the login PATH and unsets venv/devenv markers'
+
+  # 3. ...and where no login PATH can be derived, drops only the project entries.
+  (
+    set -o errexit -o nounset
+    eval "$scrub_clean_env"
+    export HOME="$cpath_home" OC_AA_SET_ENVIRONMENT="$cpath_tmpdir/nonexistent"
+    export PATH="/proj/.venv/bin:/proj/.devenv/profile/bin:/keep/bin" VIRTUAL_ENV=/proj/.venv \
+      DEVENV_ROOT=/proj OC_AA_PINNED_PATH=/pinned/bin
+    scrub_project_env
+    [ "$PATH" = "/pinned/bin:/keep/bin" ] && exit 0
+    printf 'FAIL  scrub_project_env strip fallback\n        PATH=%s\n' "$PATH"
+    exit 1
+  ) && pass 'scrub_project_env strips venv/devenv entries when no login PATH is derivable'
+
+  # 4. a clean caller (pigeon-daemon's locked-down unit) is left exactly alone.
+  (
+    set -o errexit -o nounset
+    eval "$scrub_clean_env"
+    export PATH="/oc-aa-test-decoy/bin" OC_AA_PINNED_PATH=/pinned/bin
+    if scrub_project_env; then
+      printf 'FAIL  scrub_project_env reported a scrub for a clean caller\n'; exit 1
+    fi
+    [ "$PATH" = "/oc-aa-test-decoy/bin" ] && exit 0
+    printf 'FAIL  scrub_project_env changed a clean PATH\n        PATH=%s\n' "$PATH"
+    exit 1
+  ) && pass 'scrub_project_env leaves a clean caller untouched'
+
+  # 5. the real thing: a direnv-loaded project env is reverted by real direnv.
+  if require_tool direnv 'scrub_project_env real-direnv revert'; then
+    (
+      set -o errexit -o nounset
+      eval "$scrub_clean_env"
+      d="$cpath_tmpdir/direnv"
+      mkdir -p "$d/proj/.venv/bin" "$d/xdg-data" "$d/xdg-config" "$d/xdg-cache"
+      export XDG_DATA_HOME="$d/xdg-data" XDG_CONFIG_HOME="$d/xdg-config" XDG_CACHE_HOME="$d/xdg-cache"
+      printf 'export VIRTUAL_ENV="$PWD/.venv"\nPATH_add .venv/bin\n' > "$d/proj/.envrc"
+      (cd "$d/proj" && direnv allow . >/dev/null 2>&1)
+      before="$PATH"
+      eval "$(cd "$d/proj" && direnv export bash 2>/dev/null)"
+      [ -n "${VIRTUAL_ENV:-}" ] && [ -n "${DIRENV_DIFF:-}" ] || { printf 'FAIL  fixture: direnv did not load\n'; exit 1; }
+      export OC_AA_PINNED_PATH=/pinned/bin
+      scrub_project_env
+      [ "$PATH" = "/pinned/bin:$before" ] && [ -z "${VIRTUAL_ENV:-}${DIRENV_DIR:-}${DIRENV_DIFF:-}" ] && exit 0
+      printf 'FAIL  real direnv revert\n        PATH=%s\n        before=%s\n' "$PATH" "$before"
+      exit 1
+    ) && pass 'scrub_project_env reverts a real direnv-loaded project env'
+  fi
+
+  # 6. production wiring: default.nix scrubs BEFORE it repairs PATH (and so
+  #    before any tmux call), with the pinned runtimeInputs supplied.
+  scrub_line="$(grep -n 'if scrub_project_env' "$script_dir/default.nix" | head -1 | cut -d: -f1)"
+  repair_line="$(grep -n 'if repair_path' "$script_dir/default.nix" | head -1 | cut -d: -f1)"
+  if [ -n "$scrub_line" ] && [ -n "$repair_line" ] && [ "$scrub_line" -lt "$repair_line" ] \
+     && grep -q 'OC_AA_PINNED_PATH="${pkgs.lib.makeBinPath runtimeInputs}"' "$script_dir/default.nix"; then
+    pass 'default.nix scrubs the project env before repair_path, with pinned runtimeInputs'
+  else
+    printf 'FAIL  default.nix wiring: scrub=%s repair=%s\n' "$scrub_line" "$repair_line"
+    exit 1
+  fi
 
   rm -rf "$cpath_tmpdir"
 else
