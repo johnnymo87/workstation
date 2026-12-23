@@ -10,9 +10,9 @@ PR**. Built for the goose rollout's stage-1 measurement (bead
     worker-scorecard goose --json
     worker-scorecard goose --include ses_... --exclude goose:20261117_4
 
-Read-only everywhere: opencode.db and goose's sessions.db are opened `mode=ro`,
-the gateway ledger is SELECTed through psql, lgtm's attribution cache is read,
-and GitHub is queried with `gh api graphql`.
+Read-only everywhere: goose's sessions.db, stall-watch's state.db, and
+agent-wait's waits.db are opened `mode=ro`, the gateway ledger is SELECTed
+through psql, and GitHub is queried with `gh api graphql`.
 
 ## Headline
 
@@ -97,17 +97,16 @@ of it.
 
 ## PRs and outcomes
 
-PR discovery is lgtm's: its attribution cache
-(`~/.local/state/lgtm/shepherd/attribution-cache.json`, written by
-eng-agent-platform's `shepherd/src/prAttribution.ts` and
-`shepherd/src/gooseAttribution.ts` from both stores). For each
-PR any worker has evidence for (a branch-only candidate whose create named no
-`--repo` is found by searching GitHub for my PRs from that head), the scorecard
-applies a port of lgtm's
-`selectAttribution` / `resolveAttribution` against GitHub's `createdAt` and
-`headRefName`, so a PR counts for a worker exactly when lgtm would route that
-PR's wakes to it. Keep the port in step with
-eng-agent-platform's `shepherd/src/prAttribution.ts` (lgtm's own copy is frozen).
+PR discovery reads the wait registry's owner records
+(`~/.local/state/agent-wait/waits.db`, `--waits-db`, written by
+`agent-wait add --pr <owner>/<repo>#<n> --watch`). Open `kind = 'owner'`
+session records — and records closed only by the 90-day age expiry
+(`close_reason = 'expired'`, when no open owner exists for that PR) — attribute
+a PR to its owning root session (`waiter`), deduplicated case-insensitively on
+`object` so a PR is counted at most once. Superseded and cancelled owner records
+are ignored, matching `lgtm-shepherd`'s registry-only routing (the
+transcript-scan fallback and `attribution-cache.json` were retired in
+`eng-agent-platform-0q1b.87`).
 
 Per PR, from GitHub:
 

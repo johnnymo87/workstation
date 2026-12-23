@@ -1553,27 +1553,12 @@ in
       # is the worse case to leave unbounded: a hang stops rollout watching,
       # merge notices AND every author wake simultaneously.
       #
-      # 1500s, anchored on the max over the FULL 12-day journal: 690s
-      # (2026-08-31 16:20, n=1175, median 35s / p90 127s / p99 219s). An earlier
-      # 24h sample showed max 332s and would have justified 900s; that sample
-      # was too short and missed all three >480s runs, which fell on one day.
-      #
-      # The anchor is NOT MAX_ROLLOUT_SWEEP_MS (480s), and NOT the open-PR loop.
-      # The 690s run spent ~11 minutes before its first PR log line, consuming
-      # 20.7s CPU while reading 8.4 GB from disk with 1 MB of network traffic:
-      # that is the SYNCHRONOUS sqlite attribution scan (prAttribution.ts doing
-      # an unindexed scan of the session DB), disk-bound, not GitHub. The network
-      # figure is what rules GitHub out -- 42 gh calls do not move 1 MB.
-      #
-      # Per-call timeouts cannot help here at all: synchronous work is not
-      # interruptible by a timeout or an AbortSignal. Only this bound covers it.
-      #
-      # 1500s is ~2.2x that 690s. Headroom is deliberately generous because the
-      # scan cost scales with DB size and with page
-      # cache coldness, so the tail moves on its own without any code change. A
-      # kill lands BEFORE any PR work, wasting the whole sweep, so a too-tight
-      # bound here is worse than a slow sweep. Track the scan itself in the
-      # follow-up bead rather than by tightening this.
+      # Historically anchored at 1500s (~2.2x a 690s run on 2026-08-31 caused
+      # by the former synchronous sqlite transcript-scan attribution fallback,
+      # prAttribution.ts). That scan was retired in eng-agent-platform-0q1b.87
+      # (registry-only attribution via agent-wait owner); TimeoutStartSec=1500
+      # is kept as generous headroom over MAX_ROLLOUT_SWEEP_MS (480s) + open-PR
+      # GitHub calls until re-measured.
       TimeoutStartSec = 1500;
       User = "dev";
       Group = "dev";
@@ -1733,9 +1718,10 @@ in
   # core REST requests, ~24 GraphQL points and 6 searches, so 12 sweeps an
   # hour are ~430 core and ~290 GraphQL of the 5,000/h each (the shared token
   # was at ~3,100 core that hour). Sweeps since 2026-11-21: p50 79s, p99 181s,
-  # max 222s. Type=oneshot means a sweep longer than the gap (the 480s rollout
-  # budget, or a slow attribution scan -- 1352s on 2026-11-19) makes systemd
-  # skip the next tick; it never overlaps.
+  # max 222s. Type=oneshot means a sweep longer than the gap (e.g. the 480s
+  # rollout budget; the former transcript attribution scan that hit 1352s on
+  # 2026-11-19 was retired in eng-agent-platform-0q1b.87) makes systemd skip
+  # the next tick; it never overlaps.
   #
   # FIXED SLOTS, NO JITTER, CLEAR OF LEGACY lgtm-run'S SEARCHES (lgtm-0re;
   # lgtm-run retired 2026-12-05, slot offset retained).
@@ -1985,16 +1971,12 @@ While it is failing, NOBODY is woken about their own PRs: no author wakes,
 no rollout watching, and no merge notices. This fails quietly by nature -- the
 symptom is an author who is simply never told, so it will not self-report.
 
-Result=timeout means the sweep hit TimeoutStartSec=1500. The most likely cause is
-the synchronous sqlite attribution scan, not GitHub: the worst run on record
-(690s) spent 11 minutes before its first PR line, reading 8.4 GB from disk while
-moving only 1 MB over the network. Result=exit-code means it crashed.
+Result=timeout means the sweep hit TimeoutStartSec=1500 (e.g. a wedged gh,
+kubectl, or agent-wait subprocess). Result=exit-code means it crashed.
 
 Check, in this order:
   systemctl show lgtm-shepherd -p Result --value
   journalctl -u lgtm-shepherd -n 80 --no-pager
-  # 'read from disk' on the Consumed line is the cheapest tell for the scan:
-  journalctl -u lgtm-shepherd --no-pager | grep 'read from disk' | tail -5
   # a day with fewer than 288 runs means fires were swallowed by a long run:
   journalctl -u lgtm-shepherd --no-pager -o short-iso | grep -c Starting" \
           900 14400

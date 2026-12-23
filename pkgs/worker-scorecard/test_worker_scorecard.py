@@ -30,6 +30,15 @@ T0 = 1_794_000_000_000  # 2026-11-06-ish, ms
 # --------------------------------------------------------------------------
 
 
+class TempDir(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
 def make_goose_db(path: str) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.executescript("""
@@ -41,6 +50,64 @@ def make_goose_db(path: str) -> sqlite3.Connection:
                                    input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER);
     """)
     return con
+
+
+def make_waits_db(path: str) -> sqlite3.Connection:
+    con = sqlite3.connect(path)
+    con.executescript("""
+        CREATE TABLE wait (
+            id TEXT PRIMARY KEY,
+            kind TEXT,
+            object TEXT,
+            params TEXT,
+            waiter_kind TEXT,
+            waiter TEXT,
+            registered_by TEXT,
+            host TEXT,
+            status TEXT,
+            close_reason TEXT,
+            created_at INT,
+            updated_at INT,
+            closed_at INT
+        );
+    """)
+    return con
+
+
+def insert_owner(
+    con: sqlite3.Connection,
+    wid: str,
+    repo: str,
+    number: int,
+    waiter: str,
+    *,
+    status: str = "open",
+    close_reason: str | None = None,
+    created_at: int = 1_798_000_000,
+    kind: str = "owner",
+    waiter_kind: str = "session",
+    obj: str | None = None,
+    host: str = "cloudbox",
+) -> None:
+    con.execute(
+        "INSERT INTO wait (id, kind, object, params, waiter_kind, waiter, registered_by, host, status, close_reason, created_at, updated_at, closed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            wid,
+            kind,
+            obj if obj is not None else f"pr:{repo}#{number}",
+            json.dumps({"repo": repo, "number": number}),
+            waiter_kind,
+            waiter,
+            waiter.removeprefix("goose:") if waiter else "",
+            host,
+            status,
+            close_reason,
+            created_at,
+            created_at,
+            None if status == "open" else created_at + 60,
+        ),
+    )
 
 
 def text(t, **kw):
@@ -66,20 +133,18 @@ class FakeRun:
 
 
 class FakeGitHub(ws.GitHub):
-    def __init__(self, prs=None, heads=None, searches=None):
+    def __init__(self, prs=None, searches=None, pr_errors=None):
         self.prs = prs or {}
-        self.heads = heads or {}
         self.searches = searches or []
+        self.pr_errors = pr_errors or {}
+        self.pr_calls = []
         self.queries = []
 
     def pr(self, repo, number):
+        self.pr_calls.append((repo, number))
+        if (repo, number) in self.pr_errors:
+            raise self.pr_errors[(repo, number)]
         return self.prs.get((repo, number))
-
-    def prs_for_head(self, repo, branch):
-        return self.heads.get((repo, branch), [])
-
-    def search_heads(self, branch):
-        return []
 
     def search_prs(self, query):
         self.queries.append(query)
@@ -332,69 +397,93 @@ class TestPricing(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
-# attribution (port of eng-agent-platform shepherd/src/prAttribution.ts)
+# PR ownership (agent-wait waits.db)
 # --------------------------------------------------------------------------
 
 
-def cand(root, t, **kw):
-    return {"repo": "o/r", "prNumber": 1, "rootSessionId": root, "originSessionId": root, "parentage": "main", "createdAt": t, **kw}
+class TestOwnerRegistry(TempDir):
+    def test_open_owner_loaded(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        insert_owner(con, "w1", "o/r", 1, "goose:20261223_1")
+        insert_owner(con, "w2", "o/r", 2, "gse_remote_uuid", host="devbox")
+        con.commit()
+        con.close()
+        w = []
+        owners = ws.load_pr_owners(p, w)
+        self.assertEqual(owners, {("o/r", 1): "goose:20261223_1", ("o/r", 2): "gse_remote_uuid"})
+        self.assertEqual(w, [])
 
+    def test_ignores_non_owner_and_non_session_rows(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        insert_owner(con, "w1", "o/r", 1, "goose:20261223_1")
+        insert_owner(con, "w2", "o/r", 2, "goose:20261223_1", kind="pr")
+        insert_owner(con, "w3", "o/r", 3, "shepherd", waiter_kind="program")
+        con.commit()
+        con.close()
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:20261223_1"})
 
-class TestAttribution(unittest.TestCase):
-    def test_latest_before_created_wins(self):
-        pick, why = ws.select_attribution([cand("A", 1000), cand("B", 5000), cand("C", 20_000)], iso(10_000))
-        self.assertEqual(pick["rootSessionId"], "B")
-        self.assertIsNone(why)
+    def test_ignores_superseded_and_cancelled_owners(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        # Handed off: A superseded by B -> only B owns o/r#1 (no double count).
+        insert_owner(con, "w1", "o/r", 1, "goose:A", status="closed", close_reason="superseded", created_at=100)
+        insert_owner(con, "w2", "o/r", 1, "goose:B", status="open", created_at=200)
+        # Cancelled (e.g. mistaken --watch on wrong PR): excluded.
+        insert_owner(con, "w3", "o/r", 2, "goose:A", status="cancelled", close_reason="cancelled", created_at=100)
+        con.commit()
+        con.close()
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:B"})
 
-    def test_skew_pass_only_without_an_earlier_part(self):
-        pick, _ = ws.select_attribution([cand("A", 12_000)], iso(10_000))
-        self.assertEqual(pick["rootSessionId"], "A")
-        pick, why = ws.select_attribution([cand("A", 16_000)], iso(10_000))
-        self.assertIsNone(pick)
-        self.assertEqual(why, "foreign")
+    def test_expired_owner_counts_unless_open_owner_exists(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        # Expired after 90 days with no newer open owner: still counts for historical reports.
+        insert_owner(con, "w1", "o/r", 1, "goose:A", status="closed", close_reason="expired", created_at=100)
+        # Expired row superseded later by a new open owner (different repo casing): open owner wins globally.
+        insert_owner(con, "w2", "o/r", 2, "goose:A", status="closed", close_reason="expired", created_at=100)
+        insert_owner(con, "w3", "O/R", 2, "goose:X", status="open", created_at=200)
+        con.commit()
+        con.close()
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:A", ("O/R", 2): "goose:X"})
 
-    def test_tie_between_roots_is_ambiguous(self):
-        self.assertEqual(ws.select_attribution([cand("A", 1000), cand("B", 1000)], iso(10_000)), (None, "ambiguous"))
+    def test_case_insensitive_dedup_latest_created_then_id_wins(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        insert_owner(con, "wa", "Org/Repo", 7, "goose:A", created_at=100)
+        insert_owner(con, "wb", "org/repo", 7, "goose:B", created_at=200)
+        # Same created_at: higher id wins (matches agentwait/cli.py ORDER BY created_at DESC, id DESC).
+        insert_owner(con, "w1", "o/r", 8, "goose:A", created_at=300)
+        insert_owner(con, "w2", "o/r", 8, "goose:B", created_at=300)
+        con.commit()
+        con.close()
+        self.assertEqual(ws.load_pr_owners(p, []), {("org/repo", 7): "goose:B", ("o/r", 8): "goose:B"})
 
-    def test_no_created_at(self):
-        self.assertEqual(ws.select_attribution([cand("A", 1000)], None), (None, "no-created-at"))
+    def test_skips_malformed_object_and_empty_waiter(self):
+        p = os.path.join(self.dir, "waits.db")
+        con = make_waits_db(p)
+        insert_owner(con, "w1", "o/r", 1, "goose:A")
+        insert_owner(con, "w2", "o/r", 2, "goose:A", obj="pr:no-slash#2")
+        insert_owner(con, "w3", "o/r", 3, "goose:A", obj="pr:o/r#0")
+        insert_owner(con, "w4", "o/r", 4, "goose:A", obj="not-a-pr")
+        insert_owner(con, "w5", "o/r", 5, "")
+        con.commit()
+        con.close()
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:A"})
 
-    def test_weak_evidence_is_not_strict(self):
-        self.assertEqual(ws.select_attribution([cand("A", 1000, evidence="loose-url")], iso(10_000)), (None, "none"))
+    def test_missing_waits_db_warns_and_returns_empty(self):
+        w = []
+        self.assertEqual(ws.load_pr_owners(os.path.join(self.dir, "missing.db"), w), {})
+        self.assertTrue(any("PRs not counted" in m for m in w))
 
-    def test_resolve_loose_url_within_part(self):
-        cache = {"candidates": {"o/r#1": [cand("A", 9_000, evidence="loose-url", endedAt=12_000)]}}
-        pick, _ = ws.resolve_attribution(cache, "o/r", 1, iso(10_000))
-        self.assertEqual(pick["rootSessionId"], "A")
-
-    def test_resolve_loose_url_long_part_refused(self):
-        cache = {"candidates": {"o/r#1": [cand("A", 0, evidence="loose-url", endedAt=11 * 60_000)]}}
-        self.assertIsNone(ws.resolve_attribution(cache, "o/r", 1, iso(10_000))[0])
-
-    def test_resolve_branch(self):
-        cache = {"candidates": {}, "branchCandidates": {"feat": [
-            {"repo": "o/r", "branch": "feat", "rootSessionId": "G", "originSessionId": "G", "parentage": "main",
-             "createdAt": 9_000, "endedAt": 11_000, "harness": "goose"}]}}
-        pick, _ = ws.resolve_attribution(cache, "o/r", 7, iso(10_000), "feat")
-        self.assertEqual(ws.cache_root_id(pick), "goose:G")
-        self.assertIsNone(ws.resolve_attribution(cache, "o/other", 7, iso(10_000), "feat")[0])
-
-    def test_resolve_two_weak_roots_ambiguous(self):
-        cache = {"candidates": {"o/r#1": [cand("A", 9_000, evidence="loose-url", endedAt=12_000),
-                                          cand("B", 9_500, evidence="loose-url", endedAt=12_000)]}}
-        self.assertEqual(ws.resolve_attribution(cache, "o/r", 1, iso(10_000)), (None, "ambiguous"))
-
-    def test_resolve_strict_wins_over_weak(self):
-        cache = {"candidates": {"o/r#1": [cand("A", 9_000), cand("B", 9_500, evidence="loose-url", endedAt=12_000)]}}
-        self.assertEqual(ws.resolve_attribution(cache, "o/r", 1, iso(10_000))[0]["rootSessionId"], "A")
-
-    def test_candidate_prs_maps_goose_ids(self):
-        cache = {"candidates": {"o/r#3": [cand("20261117_4", 1, harness="goose")], "o/r#4": [cand("other", 1)]},
-                 "branchCandidates": {"b": [{"repo": "o/r", "branch": "b", "rootSessionId": "ses_x", "createdAt": 1},
-                                            {"repo": None, "branch": "b", "rootSessionId": "ses_x", "createdAt": 1}]}}
-        keys, heads = ws.candidate_prs(cache, {"goose:20261117_4", "ses_x"})
-        self.assertEqual(keys, {("o/r", 3)})
-        self.assertEqual(heads, {("o/r", "b"), (None, "b")})
+    def test_corrupt_waits_db_warns_and_returns_empty(self):
+        p = os.path.join(self.dir, "corrupt.db")
+        with open(p, "w") as f:
+            f.write("not a sqlite database")
+        w = []
+        self.assertEqual(ws.load_pr_owners(p, w), {})
+        self.assertTrue(any("PRs not counted" in m for m in w))
 
 
 # --------------------------------------------------------------------------
@@ -428,37 +517,35 @@ class TestOutcome(unittest.TestCase):
         self.assertFalse(ws.is_revert_of({"title": "Fix it again", "body": "#5"}, "o/r", 5, "Fix it"))
 
     def test_attribute_prs_end_to_end(self):
-        cache = {"candidates": {
-            "o/r#1": [cand("W", 1_000)],
-            "o/r#2": [cand("W", 1_000), cand("X", 3_000)],  # X created it later; W only printed it
-        }}
+        owners = {("o/r", 1): "goose:W", ("o/r", 2): "goose:X"}
         gh = FakeGitHub(
             prs={("o/r", 1): pr_node(1, iso(2_000), merged=iso(100_000)),
                  ("o/r", 2): pr_node(2, iso(4_000), state="OPEN")},
             searches=[{"number": 9, "title": 'Revert "Fix it"', "body": "", "createdAt": iso(200_000)}])
-        out = ws.attribute_prs(cache, {"W"}, gh, [])
-        self.assertEqual([(p["number"], p["state"], p["reverted"]) for p in out["W"]], [(1, "merged", True)])
+        out = ws.attribute_prs(owners, {"goose:W"}, gh, [])
+        self.assertEqual([(p["number"], p["state"], p["reverted"]) for p in out["goose:W"]], [(1, "merged", True)])
+        self.assertEqual(gh.pr_calls, [("o/r", 1)])
         self.assertIn("repo:o/r is:pr revert in:title", gh.queries[0])
 
     def test_revert_outside_seven_days_does_not_count(self):
-        cache = {"candidates": {"o/r#1": [cand("W", 1_000)]}}
+        owners = {("o/r", 1): "goose:W"}
         gh = FakeGitHub(prs={("o/r", 1): pr_node(1, iso(2_000), merged=iso(100_000))},
                         searches=[{"number": 9, "title": 'Revert "Fix it"', "body": "", "createdAt": iso(100_000 + 8 * 86400_000)}])
-        self.assertFalse(ws.attribute_prs(cache, {"W"}, gh, [])["W"][0]["reverted"])
+        self.assertFalse(ws.attribute_prs(owners, {"goose:W"}, gh, [])["goose:W"][0]["reverted"])
+
+    def test_github_lookup_error_warns_and_continues(self):
+        owners = {("o/r", 1): "goose:W", ("o/r", 2): "goose:W"}
+        gh = FakeGitHub(prs={("o/r", 2): pr_node(2, iso(2_000), merged=iso(10_000))},
+                        pr_errors={("o/r", 1): RuntimeError("boom")})
+        w = []
+        out = ws.attribute_prs(owners, {"goose:W"}, gh, w)
+        self.assertEqual([p["number"] for p in out["goose:W"]], [2])
+        self.assertTrue(any("o/r#1: GitHub lookup failed" in m for m in w))
 
 
 # --------------------------------------------------------------------------
 # harness loaders
 # --------------------------------------------------------------------------
-
-
-class TempDir(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = self.tmp.name
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
 
 class TestGooseLoader(TempDir):
@@ -554,17 +641,6 @@ class TestReviewFixes(unittest.TestCase):
                {"client_session_id": "20261117_1", "ts_ms": 90_000, "model": "gemini-3.8-flash", "dollars": 50.0}]
         r = ws.build_row(sess, led, [], [])
         self.assertAlmostEqual(r.gemini_usd, 1.0)
-
-    def test_null_repo_branch_found_by_search(self):
-        class GH(FakeGitHub):
-            def search_heads(self, branch):
-                return [("o/r", 7)] if branch == "feat" else []
-        cache = {"candidates": {}, "branchCandidates": {"feat": [
-            {"repo": None, "branch": "feat", "rootSessionId": "W", "originSessionId": "W", "parentage": "main",
-             "createdAt": 9_000, "endedAt": 11_000}]}}
-        gh = GH(prs={("o/r", 7): pr_node(7, iso(10_000), merged=iso(20_000), head="feat")})
-        out = ws.attribute_prs(cache, {"W"}, gh, [])
-        self.assertEqual([p["number"] for p in out["W"]], [7])
 
     def test_stallwatch_payload_from_coordinator_id(self):
         self.assertEqual(ws.classify_user_text(
@@ -663,18 +739,20 @@ class TestMain(TempDir):
         gc.execute(L, ("20261117_w1_sub", (t + 2) // 1000, "gemini-3.8-flash", 1_000_000, 0, 0, 0))
         gc.commit()
         gc.close()
-        cache = os.path.join(self.dir, "cache.json")
-        with open(cache, "w") as f:
-            json.dump({"version": 3, "scannedThrough": 0, "candidates": {"o/r#1": [cand("goose:20261117_w1", t + 5)]}}, f)
+        waits = os.path.join(self.dir, "waits.db")
+        wc = make_waits_db(waits)
+        insert_owner(wc, "w1", "o/r", 1, "goose:20261117_w1", created_at=(t + 5) // 1000)
+        wc.commit()
+        wc.close()
         run = FakeRun(tagged=["goose:20261117_w1", "goose:20261117_human", "goose:20261117_w2", "goose:20261117_old", "goose:missing"],
                       ledger_lines=[f"20261117_w1_sub\t{t + 10_000}\tgemini-3.8-flash\t2.0"])
         gh = FakeGitHub(prs={("o/r", 1): pr_node(1, iso(t + 10), merged=iso(t + 100))})
-        return g, cache, run, gh, dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc)
+        return g, waits, run, gh, dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc)
 
     def test_markdown(self):
-        g, cache, run, gh, now = self.build()
+        g, waits, run, gh, now = self.build()
         out = io.StringIO()
-        ws.main(["goose", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
+        ws.main(["goose", "--goose-db", g, "--waits-db", waits, "--psql", "psql"],
                 run=run, gh=gh, now=now, out=out)
         text_out = out.getvalue()
         # 20 Claude + 2.00 ledger Gemini + 0.75 carded Gemini from before the first ledger row
@@ -686,9 +764,9 @@ class TestMain(TempDir):
         self.assertNotIn("20261117_old", text_out)
 
     def test_json_include_exclude(self):
-        g, cache, run, gh, now = self.build()
+        g, waits, run, gh, now = self.build()
         out = io.StringIO()
-        ws.main(["goose", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
+        ws.main(["goose", "--json", "--goose-db", g, "--waits-db", waits, "--psql", "psql",
                  "--include", "goose:20261117_human", "--exclude", "goose:20261117_w2"], run=run, gh=gh, now=now, out=out)
         d = json.loads(out.getvalue())
         ids = sorted(w["worker_id"] for w in d["workers"])
@@ -699,13 +777,22 @@ class TestMain(TempDir):
         self.assertAlmostEqual(base["usd_per_merged_pr"], 42.75)
 
     def test_ledger_down_still_reports(self):
-        g, cache, run, gh, now = self.build()
+        g, waits, run, gh, now = self.build()
         run.psql_rc = 1
         out = io.StringIO()
-        ws.main(["goose", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"],
+        ws.main(["goose", "--json", "--goose-db", g, "--waits-db", waits, "--psql", "psql"],
                 run=run, gh=gh, now=now, out=out)
         d = json.loads(out.getvalue())
         self.assertIn("gateway ledger unavailable: all Gemini priced from the card", d["warnings"])
+
+    def test_missing_waits_db_still_reports_with_warning(self):
+        g, _, run, gh, now = self.build()
+        out = io.StringIO()
+        ws.main(["goose", "--json", "--goose-db", g, "--waits-db", os.path.join(self.dir, "nope.db"), "--psql", "psql"],
+                run=run, gh=gh, now=now, out=out)
+        d = json.loads(out.getvalue())
+        self.assertTrue(any("PRs not counted" in w for w in d["warnings"]))
+        self.assertEqual(sum(a["prs"] for a in d["summary"]), 0)
 
 
 # Real post-#502 brief openings (2026-11-24/25), trimmed.
@@ -794,18 +881,17 @@ class TestLaunchRecord(TempDir):
             gc.execute(M, (sid, role, cj, t // 1000 + late, "{}"))
         gc.commit()
         gc.close()
-        cache = os.path.join(self.dir, "cache.json")
-        with open(cache, "w") as f:
-            json.dump({"version": 3, "scannedThrough": 0, "candidates": {}}, f)
+        waits = os.path.join(self.dir, "waits.db")
+        make_waits_db(waits).close()
         run = FakeRun(tagged=["goose:20261125_10", "goose:20261125_human", "goose:20261125_subworker",
                               "goose:20261125_mentioned", "goose:20261125_before",
                               "goose:20261125_30", "goose:20261125_31", "goose:20261125_1"])
-        return g, cache, run, now
+        return g, waits, run, now
 
     def test_launch_record_counts_post_502_workers_only(self):
-        g, cache, run, now = self.build()
+        g, waits, run, now = self.build()
         out = io.StringIO()
-        ws.main(["stall-watcher", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql",
+        ws.main(["stall-watcher", "--json", "--goose-db", g, "--waits-db", waits, "--psql", "psql",
                  "--sw-state", self.sw], run=run, gh=FakeGitHub(), now=now, out=out)
         d = json.loads(out.getvalue())
         self.assertEqual(sorted(w["worker_id"] for w in d["workers"]), ["goose:20261125_10", "goose:20261125_30"])
@@ -814,9 +900,9 @@ class TestLaunchRecord(TempDir):
                           "goose:20261125_mentioned", "goose:20261125_subworker"])
 
     def test_renamed_program_uses_state_db_coordinator(self):
-        g, cache, run, now = self.build()
+        g, waits, run, now = self.build()
         run.tagged = ["goose:20261125_2", "goose:20261125_31"]
-        args = ["supply-chain-inputs", "--json", "--goose-db", g, "--lgtm-cache", cache, "--psql", "psql"]
+        args = ["supply-chain-inputs", "--json", "--goose-db", g, "--waits-db", waits, "--psql", "psql"]
         out = io.StringIO()
         ws.main(args + ["--sw-state", self.sw], run=run, gh=FakeGitHub(), now=now, out=out)
         d = json.loads(out.getvalue())

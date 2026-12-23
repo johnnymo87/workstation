@@ -2076,8 +2076,8 @@
         export HOME="$TMPDIR"
         # unittest writes its summary to STDERR, so 2>&1 is load-bearing here.
         python3 pkgs/worker-scorecard/test_worker_scorecard.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 55 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 55 tests'. If you added or removed" >&2
+        grep -q '^Ran 53 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 53 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
