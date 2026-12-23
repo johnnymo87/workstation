@@ -71,6 +71,15 @@
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       AllowUsers = [ "dev" ];
+      # Enforce post-quantum hybrid KEX only (no classical fallback); every
+      # authorized_keys entry is ssh-mldsa44-ed25519 (OpenSSH 10.x), so all
+      # legitimate clients negotiate mlkem768x25519-sha256.
+      KexAlgorithms = [
+        "mlkem768x25519-sha256"
+        "sntrup761x25519-sha512"
+        "sntrup761x25519-sha512@openssh.com"
+      ];
+      LogLevel = "VERBOSE";
     };
   };
 
