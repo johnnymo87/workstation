@@ -180,12 +180,20 @@ sudo nixos-rebuild switch --flake ".#$hostname"
 
 This rebuilds the NixOS system. May require reboot if kernel changed.
 
-**Before any devbox reboot**, stop the eternal-machinery live game stack first
-so its pre-restart map snapshot can run and live characters are not dropped
-mid-scene: run `~/projects/eternal-machinery/bin/shutdown-all`, or message the
-game stack's runner session (`gse_36af393b` as of 2026-12-24; the
-`eternal-machinery` program coordinator can name the current one) and let it
-stop the stack.
+**Before any planned devbox reboot**, stop the eternal-machinery live game stack
+cleanly so the cartography map is saved and live characters are not dropped
+mid-scene. **Preferred:** message the game stack's runner session (`gse_36af393b`
+as of 2026-12-24; if it does not answer, ask the `eternal-machinery` program
+coordinator — see `finding-program-coordinators`) and wait for it to confirm the
+stack is down. If nobody answers, stop it by hand from
+`~/projects/eternal-machinery`, in order:
+
+1. `bin/map-snapshot save --label pre-reboot` while the stack is still up
+   (`shutdown-all` stops Postgres, so the save fails afterwards).
+2. Put each in-world character to sleep and wait for the account menu
+   (`docs/runbooks/two-accounts-window.md`, "End").
+3. `bin/shutdown-all` — reboot only if it exits 0 (it exits 3 if a nightly
+   curator run is live, and 1 if AgentOS did not stop cleanly).
 
 **Why `cfp-prefetch` (NixOS hosts).** The system closures contain
 claude-failover-proxy (cloudbox) and cfp-shaper (devbox), whose binaries are

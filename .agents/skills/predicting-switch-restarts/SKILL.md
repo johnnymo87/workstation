@@ -90,12 +90,10 @@ pull-workstation switches on its own. To hold one through a live window, stop
 the timer with `systemctl --user stop pull-workstation.timer`. That is a
 hand-stop: any later switch starts the timer again.
 
-**Before any devbox reboot** (e.g. after a kernel update), stop the
-eternal-machinery live game stack first so its pre-restart map snapshot can run
-and live characters are not dropped mid-scene: run
-`~/projects/eternal-machinery/bin/shutdown-all`, or message the game stack's
-runner session (`gse_36af393b` as of 2026-12-24; the `eternal-machinery`
-program coordinator can name the current one) and let it stop the stack.
+**Before any planned devbox reboot** (e.g. after a kernel update), get the
+eternal-machinery live game stack stopped cleanly first (preferred: ask its
+runner session; fallback: snapshot, sleep characters, `bin/shutdown-all`) — see
+the `rebuilding` skill for the exact sequence.
 
 ## cloudbox
 
