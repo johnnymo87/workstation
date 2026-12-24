@@ -58,14 +58,16 @@
 # whether the repo is still private, and refuses to start (or stops) the
 # runner if it is not. A repo made public later stops getting jobs here.
 #
-# RUNNER VERSION. GitHub stops queueing jobs to a runner more than 30 days
-# behind the latest release, and these checks are REQUIRED with no hosted
-# fallback, so a stale runner blocks every merge in these repos. The package
-# is stable nixpkgs' (2.338.2 = latest at authoring), refreshed by the weekly
-# flake.lock update. If a release outruns it by weeks, take
-# nixpkgs-unstable's, as em-ci-runners.nix does. Check:
-#   gh api repos/actions/runner/releases --jq '.[0].tag_name'
-#   nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-cfp.config.services.github-runners.pci.package.version
+# RUNNER VERSION. GitHub deprecates old runner versions after a grace window
+# (~63 days after a newer release becomes available) and stops queueing jobs,
+# and these checks are REQUIRED with no hosted fallback, so a stale runner
+# blocks every merge in these repos. The package is stable nixpkgs'
+# (`pkgs.github-runner`), whose flake.lock pin is refreshed weekly by
+# update-flake-lock.yml — a manual `nixos-rebuild switch` on cloudbox is still
+# required to deploy it. If a release outruns stable nixpkgs, override only
+# this package (same as em-ci-runners.nix). Check:
+#   ver=$(nix eval --raw .#nixosConfigurations.cloudbox.config.containers.pci-cfp.config.services.github-runners.pci.package.version)
+#   gh api "repos/johnnymo87/eng-agent-platform/actions/runners/deprecations/$ver"
 #
 # CREDENTIAL. Each repo gets its own fine-grained PAT (single-repo access,
 # Administration read/write for runner registration, Metadata read-only for the

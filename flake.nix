@@ -3563,10 +3563,8 @@
     # NixOS system configuration
     nixosConfigurations.devbox = nixpkgs.lib.nixosSystem {
       system = devboxSystem;
-      # em-ci.nix: github-runner from unstable (the stable pin is too old for
-      # GitHub's 30-day runner policy) and the same devenv dev uses.
+      # em-ci.nix: the same devenv dev uses.
       specialArgs = {
-        inherit (inputs) nixpkgs-unstable;
         devenvPkg = devenv.packages.${devboxSystem}.devenv;
       };
       modules = [
@@ -3596,7 +3594,6 @@
       system = devboxSystem;  # aarch64-linux (same as devbox)
       # em-ci.nix: as for devbox.
       specialArgs = {
-        inherit (inputs) nixpkgs-unstable;
         devenvPkg = devenv.packages.${devboxSystem}.devenv;
       };
       modules = [

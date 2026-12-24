@@ -50,31 +50,33 @@
 # treats the root as dangling and may collect the closure between runs. The
 # cost is a re-download, not a failure.
 #
-# RUNNER VERSION. GitHub stops queueing jobs to a runner more than 30 days
-# behind the latest release, and the NixOS module disables auto-update. The
-# package therefore comes from nixpkgs-unstable, which tracks releases more
-# closely than the stable channel. MONTHLY BUMP: check
-#   gh api repos/actions/runner/releases --jq '.[0].tag_name'
-# against `nix eval --raw .#nixosConfigurations.{devbox,gamebox}.config.containers.em-ci-1.config.services.github-runners.em-ci.package.version`
-# and if the runner is behind, `nix flake update nixpkgs-unstable` (note this
-# also rebuilds gamebox's Sunshine locally (CUDA), so lift gamebox's nix-daemon
-# cap for that switch:
-#   sudo systemctl set-property --runtime nix-daemon MemoryMax=infinity CPUQuota=
-# ), check the runner version on both hosts and rebuild both.
-# If unstable has not caught up yet, override only this package.
+# RUNNER VERSION. GitHub deprecates old runner versions after a grace window
+# (currently ~63 days after a newer version becomes available) and stops
+# queueing jobs to them; the NixOS module disables auto-update. The package
+# comes from stable nixpkgs (`pkgs.github-runner`, as in
+# modules/private-ci-runners.nix), whose flake.lock pin is refreshed weekly by
+# update-flake-lock.yml — a manual `nixos-rebuild switch` on each host is still
+# required to deploy the newer runner. (nixpkgs-unstable is pinned for gamebox's
+# CUDA Sunshine and excluded from weekly updates, so taking github-runner from
+# it let the runner fall behind stable and hit GitHub's deprecation cutoff.)
+# CHECK: inspect the evaluated version and ask GitHub for its cutoff date:
+#   ver=$(nix eval --raw .#nixosConfigurations.cloudbox.config.containers.em-ci-1.config.services.github-runners.em-ci.package.version)
+#   gh api "repos/johnnymo87/eternal-machinery/actions/runners/deprecations/$ver"
+# If stable nixpkgs has not caught up yet, override only this package rather
+# than bumping nixpkgs-unstable (which also rebuilds gamebox's CUDA Sunshine).
 #
 # VERIFY after a deploy (see the bead for the full list):
 #   gh api repos/johnnymo87/eternal-machinery/actions/runners \
 #     --jq '.runners[]|.name+" "+.status'                      # all online
 #   sudo nixos-container run em-ci-1 -- curl -sm3 10.233.71.1:5434; echo $?  # must fail
 #   sudo nixos-container run em-ci-1 -- runuser -u em-ci -- cat /run/em-ci/pat  # denied
-{ config, lib, pkgs, nixpkgs-unstable, devenvPkg, ... }:
+{ config, lib, pkgs, devenvPkg, ... }:
 
 let
   cfg = config.services.em-ci-runners;
   inherit (lib) mkOption mkEnableOption mkIf types;
 
-  runnerPkg = nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.github-runner;
+  runnerPkg = pkgs.github-runner;
 
   # Fixed so files on the container state filesystem (stateDevice, else root)
   # keep a stable owner across rebuilds. Not used by anything on the host
@@ -134,8 +136,7 @@ let
     services.github-runners.em-ci = {
       enable = true;
       package = runnerPkg;
-      # The unstable package supports only node24 (upstream dropped node20);
-      # the stable module's default asks for both.
+      # Upstream dropped node20; the NixOS module default may still ask for both.
       nodeRuntimes = [ "node24" ];
       url = "https://github.com/johnnymo87/eternal-machinery";
       # Explicit and distinct: the module defaults the name to the attr name,

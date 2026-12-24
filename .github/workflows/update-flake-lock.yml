@@ -33,7 +33,7 @@ jobs:
           # Update stable-channel inputs only. Explicitly excluded:
           # - devenv: tag-pinned to match eternal-machinery's devenv.yaml / CI
           # - honk: bumped alongside feature PRs
-          # - nixpkgs-unstable: rolling unstable for gamebox Sunshine / devbox runner
+          # - nixpkgs-unstable: rolling unstable for gamebox Sunshine / Claude Code
           # - nixpkgs-cloudflared: single-purpose overlay input meant to be retired
           nix flake update nixpkgs home-manager nix-darwin sops-nix disko
 
