@@ -1971,8 +1971,9 @@ While it is failing, NOBODY is woken about their own PRs: no author wakes,
 no rollout watching, and no merge notices. This fails quietly by nature -- the
 symptom is an author who is simply never told, so it will not self-report.
 
-Result=timeout means the sweep hit TimeoutStartSec=1500 (e.g. a wedged gh,
-kubectl, or agent-wait subprocess). Result=exit-code means it crashed.
+Result=timeout means the sweep hit TimeoutStartSec=1500 (e.g. many slow or
+timed-out calls adding up, or a synchronous stall; the last journal lines show
+where it stopped). Result=exit-code means it crashed.
 
 Check, in this order:
   systemctl show lgtm-shepherd -p Result --value

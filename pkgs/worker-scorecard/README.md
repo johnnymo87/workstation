@@ -99,14 +99,27 @@ of it.
 
 PR discovery reads the wait registry's owner records
 (`~/.local/state/agent-wait/waits.db`, `--waits-db`, written by
-`agent-wait add --pr <owner>/<repo>#<n> --watch`). Open `kind = 'owner'`
-session records — and records closed only by the 90-day age expiry
-(`close_reason = 'expired'`, when no open owner exists for that PR) — attribute
-a PR to its owning root session (`waiter`), deduplicated case-insensitively on
-`object` so a PR is counted at most once. Superseded and cancelled owner records
-are ignored, matching `lgtm-shepherd`'s registry-only routing (the
-transcript-scan fallback and `attribution-cache.json` were retired in
-`eng-agent-platform-0q1b.87`).
+`agent-wait add --pr <owner>/<repo>#<n> --watch`). For each PR (deduplicated
+case-insensitively on `object`, so a PR is counted at most once), winning owner
+precedence is:
+
+1. open `kind = 'owner'` session records;
+2. 90-day age-expired records (`status = 'closed'`, `close_reason = 'expired'`);
+3. `status = 'cancelled'` records only when `closed_at >= mergedAt` (preserving
+   post-merge `--watch` housekeeping while excluding mistaken or pre-merge
+   cancellations).
+
+Superseded records (`close_reason = 'superseded'`) are ignored so handed-off
+PRs credit only the final owner.
+
+**Coverage limits:** only PRs registered with `agent-wait --watch` appear in
+`waits.db` (the transcript-scan fallback and `attribution-cache.json` were
+retired in `eng-agent-platform-0q1b.87`). The registry's earliest owner record
+is `2026-11-15` and consistent registration began around `2026-12-09`; windows
+starting before `2026-12-09` emit a warning, and any counted worker with spend
+and zero owned PRs is listed in the warnings so unregistered PRs cannot
+silently inflate `$/merged PR`. Closed owner records are also garbage-collected
+by `agent-wait` 90 days after closing (`OWNER_KEEP_DAYS` + `CLOSED_KEEP_DAYS`).
 
 Per PR, from GitHub:
 

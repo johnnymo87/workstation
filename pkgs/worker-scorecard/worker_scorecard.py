@@ -535,6 +535,17 @@ def fetch_gemini_ledger(session_ids: Iterable[str], psql: str, run=subprocess.ru
 # --------------------------------------------------------------------------
 
 _OWNER_PR_RE = re.compile(r"^pr:([^/\s]+/[^#\s]+)#([1-9]\d*)$")
+# Earliest owner record in waits.db is 2026-11-15, and workers did not register
+# `--watch` consistently until 2026-12-09 (the date anchored in eap#709).
+OWNER_COVERAGE_FROM_DATE = "2026-12-09"
+OWNER_COVERAGE_FROM_MS = int(dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+@dataclass(frozen=True)
+class OwnerRecord:
+    waiter: str
+    status: str  # "open" | "expired" | "cancelled"
+    closed_at_ms: int | None = None
 
 
 def _parse_iso_ms(s: str | None) -> int | None:
@@ -546,50 +557,58 @@ def _parse_iso_ms(s: str | None) -> int | None:
         return None
 
 
-def load_pr_owners(path: str, warnings: list[str]) -> dict[tuple[str, int], str]:
-    """Read PR -> owning root session id from agent-wait's waits.db (mode=ro).
+def load_pr_owners(path: str, warnings: list[str]) -> dict[tuple[str, int], OwnerRecord] | None:
+    """Read PR -> winning OwnerRecord from agent-wait's waits.db (mode=ro).
 
-    Includes open `kind='owner'` session records and records closed only by the
-    90-day age expiry (`close_reason='expired'`), so historical scorecard
-    windows do not drop merged PRs. An open owner always beats an expired one,
-    and records are deduplicated case-insensitively on repo so a PR is never
-    counted twice. Superseded and cancelled owner records are ignored, matching
-    lgtm-shepherd's registry-only routing.
+    Returns None (and appends a warning) when the store is missing or unreadable.
+    Precedence per PR (case-insensitive on repo, matching agentwait/cli.py):
+      1. `status='open'`
+      2. `status='closed'` with `close_reason='expired'` (90-day age expiry)
+      3. `status='cancelled'` (counted in attribute_prs only if cancelled at or
+         after `mergedAt`, preserving post-merge housekeeping while excluding
+         mistaken `--watch` cancellations)
+    Superseded records (`close_reason='superseded'`) are ignored so handed-off
+    PRs are credited once. Tie-breaker within a tier: `(created_at DESC, id DESC)`.
     """
     if not os.path.exists(path):
         warnings.append(f"no agent-wait store at {path}: PRs not counted")
-        return {}
+        return None
     try:
         con = _ro(path)
         try:
             rows = con.execute(
-                "SELECT id, object, waiter, status, close_reason, created_at "
+                "SELECT id, object, waiter, status, close_reason, created_at, closed_at "
                 "FROM wait "
                 "WHERE kind = 'owner' AND waiter_kind = 'session' "
-                "AND (status = 'open' OR (status = 'closed' AND close_reason = 'expired'))"
+                "AND (status = 'open' OR (status = 'closed' AND close_reason = 'expired') OR status = 'cancelled')"
             ).fetchall()
         finally:
             con.close()
     except sqlite3.Error as e:
         warnings.append(f"agent-wait store unreadable at {path} ({e}): PRs not counted")
-        return {}
+        return None
 
-    # Deduplicate case-insensitively on (repo.lower(), number) matching
-    # agentwait/cli.py's `lower(object) = lower(?) ORDER BY created_at DESC, id DESC`,
-    # with an open owner always taking precedence over an expired one.
-    best: dict[tuple[str, int], tuple[tuple[int, int, str], str, str]] = {}
+    best: dict[tuple[str, int], tuple[tuple[int, int, str], str, OwnerRecord]] = {}
     for r in rows:
         m = _OWNER_PR_RE.match(r["object"] or "")
         waiter = (r["waiter"] or "").strip()
         if not m or not waiter:
             continue
         repo, num = m.group(1), int(m.group(2))
+        if r["status"] == "open":
+            tier, norm_status = 2, "open"
+        elif r["status"] == "closed" and r["close_reason"] == "expired":
+            tier, norm_status = 1, "expired"
+        else:
+            tier, norm_status = 0, "cancelled"
+        closed_at = r["closed_at"]
+        closed_at_ms = int(closed_at) * 1000 if closed_at is not None else None
         key = (repo.lower(), num)
-        rank = (1 if r["status"] == "open" else 0, int(r["created_at"] or 0), str(r["id"] or ""))
+        rank = (tier, int(r["created_at"] or 0), str(r["id"] or ""))
         prev = best.get(key)
         if prev is None or rank > prev[0]:
-            best[key] = (rank, repo, waiter)
-    return {(repo, num): waiter for (_, num), (_, repo, waiter) in best.items()}
+            best[key] = (rank, repo, OwnerRecord(waiter, norm_status, closed_at_ms))
+    return {(repo, num): rec for (_, num), (_, repo, rec) in best.items()}
 
 
 # --------------------------------------------------------------------------
@@ -662,10 +681,11 @@ def check_reverted(gh: GitHub, repo: str, pr: dict) -> bool:
     return False
 
 
-def attribute_prs(owners: dict[tuple[str, int], str], workers: set[str], gh: GitHub, warnings: list[str]) -> dict[str, list[dict]]:
+def attribute_prs(owners: dict[tuple[str, int], OwnerRecord], workers: set[str], gh: GitHub, warnings: list[str]) -> dict[str, list[dict]]:
     """worker id -> [PR facts], for PRs owned by that worker in agent-wait."""
     out: dict[str, list[dict]] = {}
-    for (repo, n), root in sorted(owners.items()):
+    for (repo, n), rec in sorted(owners.items()):
+        root = rec.waiter
         if root not in workers:
             continue
         try:
@@ -675,6 +695,10 @@ def attribute_prs(owners: dict[tuple[str, int], str], workers: set[str], gh: Git
             continue
         if not node:
             continue
+        if rec.status == "cancelled":
+            merged_ms = _parse_iso_ms(node.get("mergedAt"))
+            if merged_ms is None or rec.closed_at_ms is None or rec.closed_at_ms < merged_ms:
+                continue
         facts = {"repo": repo, "number": n, "title": node.get("title") or "", **pr_outcome(node)}
         facts["reverted"] = False
         if facts["state"] == "merged":
@@ -886,8 +910,20 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, gh: GitHub | None
     if ledger is None:
         warnings.append("gateway ledger unavailable: all Gemini priced from the card")
     owners = load_pr_owners(a.waits_db, warnings)
+    if owners is not None and start < end and start < OWNER_COVERAGE_FROM_MS:
+        warnings.append(
+            f"window starts before {OWNER_COVERAGE_FROM_DATE}: agent-wait owner records are incomplete "
+            f"before then (earliest owner 2026-11-15); earlier PRs may be missing and $/merged PR inflated"
+        )
     prs = attribute_prs(owners, {s.worker_id for s in everyone}, gh or GitHub(run), warnings) if owners else {}
     rows = [build_row(s, ledger, prs.get(s.worker_id, []), warnings) for s in sessions]
+    if owners is not None:
+        no_pr = [r.worker_id for r in sorted(rows, key=lambda r: r.created_ms) if r.total_usd > 0 and not r.prs]
+        if no_pr:
+            warnings.append(
+                f"{len(no_pr)} worker(s) with spend have no owned PR in waits.db ({', '.join(no_pr)}): "
+                f"any PRs opened without agent-wait --watch are not counted"
+            )
     # Shown, not counted: what was left out, so a reviewer can see its weight.
     ex_rows = {i: build_row(s, ledger, prs.get(i, []), []) for i, s in excluded_sessions.items()}
     excluded = [(i, f"{why}; ${ex_rows[i].total_usd:.2f}, {len(ex_rows[i].prs)} PR(s)" if i in ex_rows else why)

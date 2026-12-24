@@ -84,11 +84,14 @@ def insert_owner(
     status: str = "open",
     close_reason: str | None = None,
     created_at: int = 1_798_000_000,
+    closed_at: int | None = -1,
     kind: str = "owner",
     waiter_kind: str = "session",
     obj: str | None = None,
     host: str = "cloudbox",
 ) -> None:
+    if closed_at == -1:
+        closed_at = None if status == "open" else created_at + 60
     con.execute(
         "INSERT INTO wait (id, kind, object, params, waiter_kind, waiter, registered_by, host, status, close_reason, created_at, updated_at, closed_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -105,7 +108,7 @@ def insert_owner(
             close_reason,
             created_at,
             created_at,
-            None if status == "open" else created_at + 60,
+            closed_at,
         ),
     )
 
@@ -411,7 +414,10 @@ class TestOwnerRegistry(TempDir):
         con.close()
         w = []
         owners = ws.load_pr_owners(p, w)
-        self.assertEqual(owners, {("o/r", 1): "goose:20261223_1", ("o/r", 2): "gse_remote_uuid"})
+        self.assertEqual(owners, {
+            ("o/r", 1): ws.OwnerRecord("goose:20261223_1", "open", None),
+            ("o/r", 2): ws.OwnerRecord("gse_remote_uuid", "open", None),
+        })
         self.assertEqual(w, [])
 
     def test_ignores_non_owner_and_non_session_rows(self):
@@ -422,31 +428,45 @@ class TestOwnerRegistry(TempDir):
         insert_owner(con, "w3", "o/r", 3, "shepherd", waiter_kind="program")
         con.commit()
         con.close()
-        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:20261223_1"})
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): ws.OwnerRecord("goose:20261223_1", "open", None)})
 
-    def test_ignores_superseded_and_cancelled_owners(self):
+    def test_ignores_superseded_and_ranks_open_over_expired_over_cancelled(self):
         p = os.path.join(self.dir, "waits.db")
         con = make_waits_db(p)
         # Handed off: A superseded by B -> only B owns o/r#1 (no double count).
         insert_owner(con, "w1", "o/r", 1, "goose:A", status="closed", close_reason="superseded", created_at=100)
         insert_owner(con, "w2", "o/r", 1, "goose:B", status="open", created_at=200)
-        # Cancelled (e.g. mistaken --watch on wrong PR): excluded.
-        insert_owner(con, "w3", "o/r", 2, "goose:A", status="cancelled", close_reason="cancelled", created_at=100)
+        # Cancelled record kept with closed_at_ms so attribute_prs can gate on post-merge cleanup.
+        insert_owner(con, "w3", "o/r", 2, "goose:A", status="cancelled", close_reason="PR merged", created_at=100, closed_at=500)
+        # Expired beats cancelled even if cancelled has a later created_at.
+        insert_owner(con, "w4", "o/r", 3, "goose:A", status="closed", close_reason="expired", created_at=100, closed_at=900)
+        insert_owner(con, "w5", "o/r", 3, "goose:B", status="cancelled", close_reason="cancelled", created_at=200, closed_at=210)
+        # Open beats cancelled even if cancelled has a later created_at.
+        insert_owner(con, "w6", "o/r", 4, "goose:A", status="open", created_at=100)
+        insert_owner(con, "w7", "o/r", 4, "goose:B", status="cancelled", close_reason="cancelled", created_at=200, closed_at=210)
         con.commit()
         con.close()
-        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:B"})
+        self.assertEqual(ws.load_pr_owners(p, []), {
+            ("o/r", 1): ws.OwnerRecord("goose:B", "open", None),
+            ("o/r", 2): ws.OwnerRecord("goose:A", "cancelled", 500_000),
+            ("o/r", 3): ws.OwnerRecord("goose:A", "expired", 900_000),
+            ("o/r", 4): ws.OwnerRecord("goose:A", "open", None),
+        })
 
     def test_expired_owner_counts_unless_open_owner_exists(self):
         p = os.path.join(self.dir, "waits.db")
         con = make_waits_db(p)
         # Expired after 90 days with no newer open owner: still counts for historical reports.
-        insert_owner(con, "w1", "o/r", 1, "goose:A", status="closed", close_reason="expired", created_at=100)
+        insert_owner(con, "w1", "o/r", 1, "goose:A", status="closed", close_reason="expired", created_at=100, closed_at=200)
         # Expired row superseded later by a new open owner (different repo casing): open owner wins globally.
-        insert_owner(con, "w2", "o/r", 2, "goose:A", status="closed", close_reason="expired", created_at=100)
+        insert_owner(con, "w2", "o/r", 2, "goose:A", status="closed", close_reason="expired", created_at=100, closed_at=200)
         insert_owner(con, "w3", "O/R", 2, "goose:X", status="open", created_at=200)
         con.commit()
         con.close()
-        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:A", ("O/R", 2): "goose:X"})
+        self.assertEqual(ws.load_pr_owners(p, []), {
+            ("o/r", 1): ws.OwnerRecord("goose:A", "expired", 200_000),
+            ("O/R", 2): ws.OwnerRecord("goose:X", "open", None),
+        })
 
     def test_case_insensitive_dedup_latest_created_then_id_wins(self):
         p = os.path.join(self.dir, "waits.db")
@@ -458,7 +478,10 @@ class TestOwnerRegistry(TempDir):
         insert_owner(con, "w2", "o/r", 8, "goose:B", created_at=300)
         con.commit()
         con.close()
-        self.assertEqual(ws.load_pr_owners(p, []), {("org/repo", 7): "goose:B", ("o/r", 8): "goose:B"})
+        self.assertEqual(ws.load_pr_owners(p, []), {
+            ("org/repo", 7): ws.OwnerRecord("goose:B", "open", None),
+            ("o/r", 8): ws.OwnerRecord("goose:B", "open", None),
+        })
 
     def test_skips_malformed_object_and_empty_waiter(self):
         p = os.path.join(self.dir, "waits.db")
@@ -470,19 +493,19 @@ class TestOwnerRegistry(TempDir):
         insert_owner(con, "w5", "o/r", 5, "")
         con.commit()
         con.close()
-        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): "goose:A"})
+        self.assertEqual(ws.load_pr_owners(p, []), {("o/r", 1): ws.OwnerRecord("goose:A", "open", None)})
 
-    def test_missing_waits_db_warns_and_returns_empty(self):
+    def test_missing_waits_db_warns_and_returns_none(self):
         w = []
-        self.assertEqual(ws.load_pr_owners(os.path.join(self.dir, "missing.db"), w), {})
+        self.assertIsNone(ws.load_pr_owners(os.path.join(self.dir, "missing.db"), w))
         self.assertTrue(any("PRs not counted" in m for m in w))
 
-    def test_corrupt_waits_db_warns_and_returns_empty(self):
+    def test_corrupt_waits_db_warns_and_returns_none(self):
         p = os.path.join(self.dir, "corrupt.db")
         with open(p, "w") as f:
             f.write("not a sqlite database")
         w = []
-        self.assertEqual(ws.load_pr_owners(p, w), {})
+        self.assertIsNone(ws.load_pr_owners(p, w))
         self.assertTrue(any("PRs not counted" in m for m in w))
 
 
@@ -517,7 +540,10 @@ class TestOutcome(unittest.TestCase):
         self.assertFalse(ws.is_revert_of({"title": "Fix it again", "body": "#5"}, "o/r", 5, "Fix it"))
 
     def test_attribute_prs_end_to_end(self):
-        owners = {("o/r", 1): "goose:W", ("o/r", 2): "goose:X"}
+        owners = {
+            ("o/r", 1): ws.OwnerRecord("goose:W", "open", None),
+            ("o/r", 2): ws.OwnerRecord("goose:X", "open", None),
+        }
         gh = FakeGitHub(
             prs={("o/r", 1): pr_node(1, iso(2_000), merged=iso(100_000)),
                  ("o/r", 2): pr_node(2, iso(4_000), state="OPEN")},
@@ -527,14 +553,40 @@ class TestOutcome(unittest.TestCase):
         self.assertEqual(gh.pr_calls, [("o/r", 1)])
         self.assertIn("repo:o/r is:pr revert in:title", gh.queries[0])
 
+    def test_cancelled_owner_counts_only_after_merge(self):
+        owners = {
+            # Cancelled post-merge (housekeeping): counts.
+            ("o/r", 1): ws.OwnerRecord("goose:W", "cancelled", 150_000),
+            # Cancelled right at merge second: counts.
+            ("o/r", 2): ws.OwnerRecord("goose:W", "cancelled", 100_000),
+            # Cancelled BEFORE merge (mistaken --watch undone): excluded.
+            ("o/r", 3): ws.OwnerRecord("goose:W", "cancelled", 90_000),
+            # Cancelled on unmerged closed PR (wrong PR number): excluded.
+            ("o/r", 4): ws.OwnerRecord("goose:W", "cancelled", 150_000),
+            # Cancelled with missing closed_at: excluded.
+            ("o/r", 5): ws.OwnerRecord("goose:W", "cancelled", None),
+        }
+        gh = FakeGitHub(prs={
+            ("o/r", 1): pr_node(1, iso(2_000), merged=iso(100_000)),
+            ("o/r", 2): pr_node(2, iso(2_000), merged=iso(100_000)),
+            ("o/r", 3): pr_node(3, iso(2_000), merged=iso(100_000)),
+            ("o/r", 4): pr_node(4, iso(2_000), merged=None, state="CLOSED"),
+            ("o/r", 5): pr_node(5, iso(2_000), merged=iso(100_000)),
+        })
+        out = ws.attribute_prs(owners, {"goose:W"}, gh, [])
+        self.assertEqual([p["number"] for p in out["goose:W"]], [1, 2])
+
     def test_revert_outside_seven_days_does_not_count(self):
-        owners = {("o/r", 1): "goose:W"}
+        owners = {("o/r", 1): ws.OwnerRecord("goose:W", "open", None)}
         gh = FakeGitHub(prs={("o/r", 1): pr_node(1, iso(2_000), merged=iso(100_000))},
                         searches=[{"number": 9, "title": 'Revert "Fix it"', "body": "", "createdAt": iso(100_000 + 8 * 86400_000)}])
         self.assertFalse(ws.attribute_prs(owners, {"goose:W"}, gh, [])["goose:W"][0]["reverted"])
 
     def test_github_lookup_error_warns_and_continues(self):
-        owners = {("o/r", 1): "goose:W", ("o/r", 2): "goose:W"}
+        owners = {
+            ("o/r", 1): ws.OwnerRecord("goose:W", "open", None),
+            ("o/r", 2): ws.OwnerRecord("goose:W", "open", None),
+        }
         gh = FakeGitHub(prs={("o/r", 2): pr_node(2, iso(2_000), merged=iso(10_000))},
                         pr_errors={("o/r", 1): RuntimeError("boom")})
         w = []
@@ -792,7 +844,27 @@ class TestMain(TempDir):
                 run=run, gh=gh, now=now, out=out)
         d = json.loads(out.getvalue())
         self.assertTrue(any("PRs not counted" in w for w in d["warnings"]))
+        self.assertFalse(any("no owned PR in waits.db" in w for w in d["warnings"]))
         self.assertEqual(sum(a["prs"] for a in d["summary"]), 0)
+
+    def test_coverage_warnings_pre_and_post_reliable_date(self):
+        g, waits, run, gh, now = self.build()
+        # build() window is 2026-10-18 .. 2026-11-17 (before 2026-12-09), and w2 has $20 with 0 PRs.
+        out = io.StringIO()
+        ws.main(["goose", "--json", "--goose-db", g, "--waits-db", waits, "--psql", "psql"],
+                run=run, gh=gh, now=now, out=out)
+        d = json.loads(out.getvalue())
+        self.assertTrue(any(ws.OWNER_COVERAGE_FROM_DATE in w for w in d["warnings"]))
+        self.assertTrue(any("goose:20261117_w2" in w and "no owned PR in waits.db" in w for w in d["warnings"]))
+        self.assertFalse(any("goose:20261117_w1" in w and "no owned PR in waits.db" in w for w in d["warnings"]))
+
+        # Window starting on/after OWNER_COVERAGE_FROM_DATE emits no pre-coverage warning.
+        out2 = io.StringIO()
+        ws.main(["goose", "--json", "--since", "2026-12-09", "--until", "2026-12-20",
+                 "--goose-db", g, "--waits-db", waits, "--psql", "psql"],
+                run=run, gh=gh, now=dt.datetime(2026, 12, 20, tzinfo=dt.timezone.utc), out=out2)
+        d2 = json.loads(out2.getvalue())
+        self.assertFalse(any(ws.OWNER_COVERAGE_FROM_DATE in w for w in d2["warnings"]))
 
 
 # Real post-#502 brief openings (2026-11-24/25), trimmed.
