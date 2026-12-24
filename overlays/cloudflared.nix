@@ -12,7 +12,7 @@
 # toolchain bump ("Bump go to 1.27.3"), and 2026.10.3+ declares `go 1.27.3` in
 # go.mod, so the binary must be built with Go >= 1.27.3. Stable has Go 1.25;
 # the existing `nixpkgs-unstable` lock has 1.27.1 and also feeds gamebox's
-# Sunshine and devbox's github-runner, which this should not move. The
+# Sunshine, which this should not move. The
 # dedicated input is locked to a nixos-unstable revision whose go_1_27 is
 # 1.27.3, and is used for nothing else.
 #
