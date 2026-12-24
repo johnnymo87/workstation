@@ -1,6 +1,6 @@
 ---
 name: rebuilding
-description: How to apply configuration changes to NixOS hosts (devbox, cloudbox) and the macOS host (home-switch with no root, darwin-switch inside an Admin By Request window). Use when you need to rebuild the system, apply home-manager changes, or recover from issues.
+description: How to apply configuration changes to NixOS hosts (devbox, cloudbox) and the macOS host (home-switch with no root, darwin-switch inside an Admin By Request window). Use when you need to rebuild the system, reboot a host after a kernel update, apply home-manager changes, or recover from issues.
 ---
 
 # Rebuilding NixOS Hosts
@@ -179,6 +179,13 @@ sudo nixos-rebuild switch --flake ".#$hostname"
 ```
 
 This rebuilds the NixOS system. May require reboot if kernel changed.
+
+**Before any devbox reboot**, stop the eternal-machinery live game stack first
+so its pre-restart map snapshot can run and live characters are not dropped
+mid-scene: run `~/projects/eternal-machinery/bin/shutdown-all`, or message the
+game stack's runner session (`gse_36af393b` as of 2026-12-24; the
+`eternal-machinery` program coordinator can name the current one) and let it
+stop the stack.
 
 **Why `cfp-prefetch` (NixOS hosts).** The system closures contain
 claude-failover-proxy (cloudbox) and cfp-shaper (devbox), whose binaries are
