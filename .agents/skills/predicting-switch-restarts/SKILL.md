@@ -1,6 +1,6 @@
 ---
 name: predicting-switch-restarts
-description: Predicts which systemd units a nixos-rebuild switch or home-manager switch would stop, start, restart or reload on devbox or cloudbox, and what that does to live agent turns (goose, honk game characters, opencode) and to their model path (teamclaude, cfp-shaper, claude-failover-proxy). Use before switching while agent sessions or a live window are running, when asked whether a switch restarts goose, honkd or the opencode serves, when choosing a moment to deploy, or when a turn failed around the time of a deploy.
+description: Predicts which systemd units a nixos-rebuild switch or home-manager switch would stop, start, restart or reload on devbox or cloudbox, and what that does to live agent turns (goose, honk game characters, opencode) and to their model path (teamclaude, cfp-shaper, claude-failover-proxy). Use before switching while agent sessions or a live window are running, before rebooting devbox, when asked whether a switch restarts goose, honkd or the opencode serves, when choosing a moment to deploy, or when a turn failed around the time of a deploy.
 ---
 
 # Predicting switch restarts
@@ -89,6 +89,11 @@ Waiting for an idle moment does not hold back an HM change, because
 pull-workstation switches on its own. To hold one through a live window, stop
 the timer with `systemctl --user stop pull-workstation.timer`. That is a
 hand-stop: any later switch starts the timer again.
+
+**Before any planned devbox reboot** (e.g. after a kernel update), get the
+eternal-machinery live game stack stopped cleanly first (preferred: ask its
+runner session; fallback: snapshot, sleep characters, `bin/shutdown-all`) — see
+the `rebuilding` skill for the exact sequence.
 
 ## cloudbox
 
