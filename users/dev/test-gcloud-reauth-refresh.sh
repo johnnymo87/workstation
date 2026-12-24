@@ -50,19 +50,23 @@ make_sandbox() {
 JSON
 
   # Mock osascript (no GUI alerts; records invocations)
-  cat >"$sb/bin/osascript" <<'SH'
-#!/usr/bin/env bash
+  # Use #!$BASH (not #!/usr/bin/env bash): Linux Nix sandboxes lack /usr/bin/env.
+  {
+    printf '#!%s\n' "$BASH"
+    cat <<'SH'
 [ -n "${MOCK_ALERT_LOG:-}" ] && echo "$*" >> "$MOCK_ALERT_LOG"
 echo "OK"
 SH
+  } >"$sb/bin/osascript"
   chmod +x "$sb/bin/osascript"
 
   # Mock curl:
   #   - /json/version: CDP check always succeeds
   #   - /netcheck: fails first MOCK_NET_FAIL_COUNT calls, then succeeds
   #   - /token: controlled by MOCK_TOKEN_HTTP and MOCK_TOKEN_BODY
-  cat >"$sb/bin/curl" <<'SH'
-#!/usr/bin/env bash
+  {
+    printf '#!%s\n' "$BASH"
+    cat <<'SH'
 set -euo pipefail
 out=""
 write_code=no
@@ -110,11 +114,13 @@ fi
 [ "$code" = "000" ] && exit 7
 exit 0
 SH
+  } >"$sb/bin/curl"
   chmod +x "$sb/bin/curl"
 
   # Mock gcloud: handles local config, application-default login, set-quota-project, print-access-token
-  cat >"$sb/bin/gcloud" <<'SH'
-#!/usr/bin/env bash
+  {
+    printf '#!%s\n' "$BASH"
+    cat <<'SH'
 set -euo pipefail
 adc="${LOCAL_ADC:-$HOME/.config/gcloud/application_default_credentials.json}"
 cmd="$*"
@@ -153,11 +159,13 @@ JSON
     ;;
 esac
 SH
+  } >"$sb/bin/gcloud"
   chmod +x "$sb/bin/gcloud"
 
   # Mock ssh: counts invocations; can fail until LOCAL_ADC is rotated or always fail
-  cat >"$sb/bin/ssh" <<'SH'
-#!/usr/bin/env bash
+  {
+    printf '#!%s\n' "$BASH"
+    cat <<'SH'
 set -euo pipefail
 echo "call" >> "${MOCK_SSH_LOG:?}"
 if [ "${MOCK_SSH_MODE:-ok}" = "always_fail" ]; then
@@ -200,11 +208,13 @@ fi
 echo "unexpected mock ssh command: $remote_cmd" >&2
 exit 98
 SH
+  } >"$sb/bin/ssh"
   chmod +x "$sb/bin/ssh"
 
   # Mock node: simulates e2e.mjs and idp-session-probe.mjs
-  cat >"$sb/bin/node" <<'SH'
-#!/usr/bin/env bash
+  {
+    printf '#!%s\n' "$BASH"
+    cat <<'SH'
 set -euo pipefail
 script="$1"
 if grep -Fq 'idp-session-probe.mjs' <<<"$script"; then
@@ -232,6 +242,7 @@ fi
 echo "unexpected mock node script: $script" >&2
 exit 97
 SH
+  } >"$sb/bin/node"
   chmod +x "$sb/bin/node"
   touch "$sb/lib/e2e.mjs"
 
@@ -409,16 +420,10 @@ cat >"$sb/home/.ssh/config" <<'SSH'
 Host cloudbox 203.0.113.42
     HostName 203.0.113.42
 SSH
-cat >"$sb/home/.nix-profile/bin/gcloud" <<'SH'
-#!/usr/bin/env bash
-exit 1
-SH
+printf '#!%s\nexit 1\n' "$BASH" >"$sb/home/.nix-profile/bin/gcloud"
 chmod +x "$sb/home/.nix-profile/bin/gcloud"
 # Mock hcloud/security so script runs hermetically without macOS Keychain or Hetzner
-cat >"$sb/bin/hcloud" <<'SH'
-#!/usr/bin/env bash
-exit 1
-SH
+printf '#!%s\nexit 1\n' "$BASH" >"$sb/bin/hcloud"
 chmod +x "$sb/bin/hcloud"
 
 HOME="$sb/home" USER="tester" PATH="$sb/bin:$sb/home/.nix-profile/bin:$PATH" bash "$UPDATE_SSH_SH" >"$sb/update.out" 2>"$sb/update.err"

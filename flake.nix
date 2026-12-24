@@ -3306,7 +3306,7 @@
       # assets/gcloud-reauth/refresh.sh and ADC-backed IAP ProxyCommand in
       # scripts/update-ssh-config.sh.
       gcloud-reauth-refresh-tests = devboxPkgs.runCommand "gcloud-reauth-refresh-tests" {
-        nativeBuildInputs = with devboxPkgs; [ bash coreutils gawk gnugrep gnused jq python3 ];
+        nativeBuildInputs = with devboxPkgs; [ bash coreutils findutils gawk gnugrep gnused jq python3 ];
       } ''
         cd ${self}
         bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
@@ -3601,7 +3601,7 @@
       gcloud-reauth-refresh-tests =
         let darwinPkgs = nixpkgs.legacyPackages.${darwinSystem};
         in darwinPkgs.runCommand "gcloud-reauth-refresh-tests" {
-          nativeBuildInputs = with darwinPkgs; [ bash coreutils gawk gnugrep gnused jq python3 ];
+          nativeBuildInputs = with darwinPkgs; [ bash coreutils findutils gawk gnugrep gnused jq python3 ];
         } ''
           cd ${self}
           bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
