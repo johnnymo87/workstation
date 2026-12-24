@@ -46,6 +46,8 @@
 #   REAUTH_TOKEN_URL     default https://oauth2.googleapis.com/token
 #   REAUTH_ACCOUNT       override account email (for tests)
 #   REAUTH_SSH_RETRY_SLEEP         seconds between SSH account-read retries (default 15)
+#   REAUTH_NET_CHECK_URL           URL probed for post-wake network wait (default https://oauth2.googleapis.com/)
+#   REAUTH_NET_RETRY_SLEEP         seconds between network preflight retries (default 15)
 #
 # Usage: gcloud-reauth-refresh [--force]
 #   --force   refresh every credential now, however recently it was refreshed
@@ -152,7 +154,7 @@ PY
   LAST_OUTCOME="$outcome"
   echo "credential=$cred outcome=$outcome ${detail:+detail=$detail}"
   case "$outcome" in
-    refreshed|not_due|skipped) ;;
+    refreshed|not_due|skipped|unreachable) ;;
     # The Mac slept mid-step: nothing is wrong, and the next run retries with
     # no backoff (QUIET in cred_status).
     interrupted) ;;
@@ -261,7 +263,7 @@ LOCAL_ADC="${REAUTH_LOCAL_ADC:-$HOME/.config/gcloud/application_default_credenti
 TOKEN_URL="${REAUTH_TOKEN_URL:-https://oauth2.googleapis.com/token}"
 
 local_adc_live() {
-  local resp code
+  local resp code err
   if [ ! -s "$LOCAL_ADC" ] || ! jq -e 'select(.type == "authorized_user" and (.refresh_token // "") != ""
                                               and (.client_id // "") != "" and (.client_secret // "") != "")' \
        "$LOCAL_ADC" >/dev/null 2>&1; then
@@ -271,15 +273,18 @@ local_adc_live() {
   resp="$(umask 077; mktemp "$STATE/token-resp.XXXXXX")" || { echo offline; return; }
   code="$(jq -r '"grant_type=refresh_token&client_id=\(.client_id|@uri)&client_secret=\(.client_secret|@uri)&refresh_token=\(.refresh_token|@uri)"' "$LOCAL_ADC" \
     | curl -sS -m 30 -o "$resp" -w '%{http_code}' -d @- "$TOKEN_URL" 2>/dev/null)"
+  err="$(jq -r '.error // empty' "$resp" 2>/dev/null)"
   if [ "$code" = 200 ] && jq -e '(.access_token // "") != ""' "$resp" >/dev/null 2>&1; then
     rm -f "$resp"
     echo live
-  elif [ -z "$code" ] || [ "$code" = 000 ]; then
-    rm -f "$resp"
-    echo offline
-  else
+  elif [ "$err" = invalid_grant ]; then
     rm -f "$resp"
     echo dead
+  else
+    # Network error, 429, 5xx, or captive-portal HTML: do not force a browser
+    # login on a healthy credential.
+    rm -f "$resp"
+    echo offline
   fi
 }
 
@@ -366,9 +371,22 @@ while read -r cred due age last since; do
   elif [ "$due" = backoff ]; then
     record "$cred" "backing_off" "Last attempt failed ($last) $((since / 60)) min ago; next try after $((RETRY_AFTER / 60)) min, or run gcloud-reauth-refresh --force"
   elif [ "$cred" = mac-adc ] && [ "$(local_adc_live)" = dead ]; then
-    echo "mac-adc appeared fresh ($((age / 60)) min ago) but token exchange failed; refreshing now"
-    CREDENTIALS+=("$cred")
-    waiting_on_human=no
+    case "$last" in
+      refreshed|none|human_required|waiting_for_human)
+        echo "mac-adc appeared fresh ($((age / 60)) min ago) but token exchange failed; refreshing now"
+        CREDENTIALS+=("$cred")
+        case "$last" in human_required|waiting_for_human) ;; *) waiting_on_human=no ;; esac
+        ;;
+      *)
+        if [ "$since" -lt "$RETRY_AFTER" ]; then
+          record "$cred" "backing_off" "Last attempt failed ($last) $((since / 60)) min ago; next try after $((RETRY_AFTER / 60)) min, or run gcloud-reauth-refresh --force"
+        else
+          echo "mac-adc appeared fresh ($((age / 60)) min ago) but token exchange failed; refreshing now"
+          CREDENTIALS+=("$cred")
+          waiting_on_human=no
+        fi
+        ;;
+    esac
   else
     record "$cred" "not_due" "Refreshed $((age / 60)) min ago; due after $((REFRESH_AFTER / 60)) min"
   fi
@@ -409,6 +427,34 @@ if [ "$have_lock" != yes ]; then
     record "$cred" "skipped" "Another reauth run has held $LOCK for over 3 minutes"
   done
   exit 0
+fi
+
+# A failure before any login starts applies to every credential: record it once
+# per credential, so neither row stream ever has a silent gap, then stop.
+fail_all() {
+  local outcome="$1" detail="$2" cred
+  for cred in "${CREDENTIALS[@]}"; do record "$cred" "$outcome" "$detail"; done
+  exit 1
+}
+
+# --- preflight: network reachability after wake ------------------------------
+# mac-adc runs locally before any SSH, so without this wait a calendar run
+# firing seconds after wake hits Google offline in e2e.mjs, records
+# no_authcode, and puts every credential into a 2h backoff (and suppresses
+# the sign-in alert). Poll up to ~75s for a route to Google before touching
+# the IdP probe or browser; if still offline, record `unreachable` (quiet,
+# no alert, no backoff) so the next hourly run retries cleanly.
+NET_CHECK_URL="${REAUTH_NET_CHECK_URL:-https://oauth2.googleapis.com/}"
+NET_RETRY_SLEEP="${REAUTH_NET_RETRY_SLEEP:-15}"
+net_up=no
+for _net_i in 1 2 3 4 5 6; do
+  if timeout 10 curl -s -m 10 -o /dev/null "$NET_CHECK_URL" 2>/dev/null; then
+    net_up=yes; break
+  fi
+  [ "$_net_i" -lt 6 ] && sleep "$NET_RETRY_SLEEP"
+done
+if [ "$net_up" != yes ]; then
+  fail_all "unreachable" "Could not reach Google ($NET_CHECK_URL) after wake; retrying next run"
 fi
 
 # --- the IdP session ----------------------------------------------------------
@@ -458,14 +504,6 @@ if [ "$waiting_on_human" = yes ] && [ "$FORCE" = no ] && [ "$(idp_session)" = no
   echo "IdP session is back; refreshing"
   sleep 10   # let the human's tab finish its redirect before a flow closes it
 fi
-
-# A failure before any login starts applies to every credential: record it once
-# per credential, so neither row stream ever has a silent gap, then stop.
-fail_all() {
-  local outcome="$1" detail="$2" cred
-  for cred in "${CREDENTIALS[@]}"; do record "$cred" "$outcome" "$detail"; done
-  exit 1
-}
 
 # --- preflight: the local browser ------------------------------------------
 # A refresh cannot work without the isolated Chrome, and finding that out after

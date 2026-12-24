@@ -49,14 +49,18 @@ make_sandbox() {
 }
 JSON
 
-  # Mock osascript (no GUI alerts)
+  # Mock osascript (no GUI alerts; records invocations)
   cat >"$sb/bin/osascript" <<'SH'
 #!/usr/bin/env bash
+[ -n "${MOCK_ALERT_LOG:-}" ] && echo "$*" >> "$MOCK_ALERT_LOG"
 echo "OK"
 SH
   chmod +x "$sb/bin/osascript"
 
-  # Mock curl: CDP version check always succeeds; token endpoint controlled by MOCK_TOKEN_HTTP
+  # Mock curl:
+  #   - /json/version: CDP check always succeeds
+  #   - /netcheck: fails first MOCK_NET_FAIL_COUNT calls, then succeeds
+  #   - /token: controlled by MOCK_TOKEN_HTTP and MOCK_TOKEN_BODY
   cat >"$sb/bin/curl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -76,12 +80,28 @@ if grep -Fq '/json/version' <<<"$url"; then
   [ -n "$out" ] && printf '{"Browser":"MockChrome"}\n' >"$out"
   exit 0
 fi
+if grep -Fq '/netcheck' <<<"$url"; then
+  cnt_file="${MOCK_NET_COUNT_FILE:?}"
+  n=0
+  [ -f "$cnt_file" ] && n="$(cat "$cnt_file")"
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$cnt_file"
+  fail_n="${MOCK_NET_FAIL_COUNT:-0}"
+  if [ "$n" -le "$fail_n" ]; then
+    exit 7
+  fi
+  exit 0
+fi
 code="${MOCK_TOKEN_HTTP:-200}"
 if [ -n "$out" ]; then
-  if [ "$code" = "200" ]; then
+  if [ -n "${MOCK_TOKEN_BODY:-}" ]; then
+    printf '%s\n' "$MOCK_TOKEN_BODY" >"$out"
+  elif [ "$code" = "200" ]; then
     printf '{"access_token":"mock-access-tok"}\n' >"$out"
+  elif [ "$code" = "400" ]; then
+    printf '{"error":"invalid_grant","error_subtype":"invalid_rapt"}\n' >"$out"
   else
-    printf '{"error":"invalid_grant"}\n' >"$out"
+    printf '{"error":"transient_error"}\n' >"$out"
   fi
 fi
 if [ "$write_code" = yes ]; then
@@ -182,11 +202,15 @@ exit 98
 SH
   chmod +x "$sb/bin/ssh"
 
-  # Mock node: simulates e2e.mjs and records REAUTH_FLOW + SPIKE_ACCOUNT
+  # Mock node: simulates e2e.mjs and idp-session-probe.mjs
   cat >"$sb/bin/node" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 script="$1"
+if grep -Fq 'idp-session-probe.mjs' <<<"$script"; then
+  printf '{"has_session":%s,"error":null}\n' "${MOCK_IDP_HAS_SESSION:-true}"
+  exit 0
+fi
 if grep -Fq 'e2e.mjs' <<<"$script"; then
   printf '%s %s\n' "${REAUTH_FLOW:-UNSET}" "${SPIKE_ACCOUNT:-UNSET}" >> "${MOCK_E2E_LOG:?}"
   case "${REAUTH_FLOW:-}" in
@@ -228,10 +252,14 @@ run_refresh() {
     REAUTH_OSASCRIPT="$sb/bin/osascript" \
     REAUTH_LOCAL_ADC="$sb/home/.config/gcloud/application_default_credentials.json" \
     REAUTH_TOKEN_URL="http://mock.invalid/token" \
+    REAUTH_NET_CHECK_URL="http://mock.invalid/netcheck" \
+    REAUTH_NET_RETRY_SLEEP="0" \
     REAUTH_HUMAN_WAIT_SECONDS="0" \
     REAUTH_SSH_RETRY_SLEEP="0" \
     MOCK_SSH_LOG="$sb/ssh.log" \
     MOCK_E2E_LOG="$sb/e2e.log" \
+    MOCK_ALERT_LOG="$sb/alert.log" \
+    MOCK_NET_COUNT_FILE="$sb/net.count" \
     MOCK_LOCAL_ADC="$sb/home/.config/gcloud/application_default_credentials.json" \
     "$@" \
     bash "$REFRESH_SH" >"$sb/run.out" 2>"$sb/run.err" || rc=$?
@@ -287,7 +315,8 @@ assert_eq "T3 zero ssh calls when only mac-adc due" "0" "$([ -f "$sb/ssh.log" ] 
 rm -rf "$sb"
 
 # --- Test 4: Dead-ADC self-heal promotion when refresh.jsonl says mac-adc is fresh ---
-for case_spec in "200:not_due:0" "000:not_due:0" "400:refreshed:1"; do
+# 200 -> live (not_due); 000/429/500 -> offline (not_due); 400 invalid_grant -> dead (refreshed)
+for case_spec in "200:not_due:0" "000:not_due:0" "429:not_due:0" "500:not_due:0" "400:refreshed:1"; do
   IFS=: read -r http_code want_outcome want_e2e <<<"$case_spec"
   sb="$(make_sandbox)"
   now_iso="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
@@ -306,6 +335,39 @@ JSON
   rm -rf "$sb"
 done
 
+# --- Test 4b: "Fresh but dead" respects backoff and human-wait gate ---
+sb="$(make_sandbox)"
+now_iso="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
+cat >"$sb/state/refresh.jsonl" <<JSON
+{"ts":"$now_iso","credential":"mac-adc","outcome":"refreshed"}
+{"ts":"$now_iso","credential":"mac-adc","outcome":"verify_failed"}
+{"ts":"$now_iso","credential":"cli","outcome":"refreshed"}
+{"ts":"$now_iso","credential":"adc","outcome":"refreshed"}
+JSON
+rc=0
+run_refresh "$sb" MOCK_TOKEN_HTTP=400 MOCK_SSH_MODE=always_fail || rc=$?
+assert_eq "T4b(backoff) exit 1" "1" "$rc"
+got_mac="$(tail -n 3 "$sb/state/refresh.jsonl" | python3 -c 'import json,sys; print([json.loads(l)["outcome"] for l in sys.stdin if json.loads(l)["credential"]=="mac-adc"][-1])')"
+assert_eq "T4b(backoff) mac-adc backs off instead of hourly retry" "backing_off" "$got_mac"
+assert_eq "T4b(backoff) zero e2e calls" "0" "$([ -f "$sb/e2e.log" ] && wc -l <"$sb/e2e.log" | tr -d ' ' || echo 0)"
+rm -rf "$sb"
+
+sb="$(make_sandbox)"
+now_iso="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
+cat >"$sb/state/refresh.jsonl" <<JSON
+{"ts":"$now_iso","credential":"mac-adc","outcome":"refreshed"}
+{"ts":"$now_iso","credential":"mac-adc","outcome":"human_required"}
+{"ts":"$now_iso","credential":"cli","outcome":"refreshed"}
+{"ts":"$now_iso","credential":"adc","outcome":"refreshed"}
+JSON
+rc=0
+run_refresh "$sb" MOCK_TOKEN_HTTP=400 MOCK_IDP_HAS_SESSION=false IDP_ORIGIN="https://idp.example" IDP_SESSION_PATH="/api/v1/sessions/me" MOCK_SSH_MODE=always_fail || rc=$?
+assert_eq "T4b(human_wait) exit 1" "1" "$rc"
+got_mac="$(tail -n 3 "$sb/state/refresh.jsonl" | python3 -c 'import json,sys; print([json.loads(l)["outcome"] for l in sys.stdin if json.loads(l)["credential"]=="mac-adc"][-1])')"
+assert_eq "T4b(human_wait) mac-adc stays in waiting_for_human without closing IdP tab" "waiting_for_human" "$got_mac"
+assert_eq "T4b(human_wait) zero e2e calls" "0" "$([ -f "$sb/e2e.log" ] && wc -l <"$sb/e2e.log" | tr -d ' ' || echo 0)"
+rm -rf "$sb"
+
 # --- Test 5: Human handoff on mac-adc skips cli/adc without touching SSH ---
 sb="$(make_sandbox)"
 rc=0
@@ -313,6 +375,31 @@ run_refresh "$sb" MOCK_E2E_MODE=idp_login_required MOCK_SSH_MODE=always_fail || 
 assert_eq "T5 exit 1 on human_required" "1" "$rc"
 assert_eq "T5 all three human_required" "mac-adc:human_required,cli:human_required,adc:human_required" "$(outcomes_of "$sb/state/refresh.jsonl")"
 assert_eq "T5 zero ssh calls on mac-adc human handoff" "0" "$([ -f "$sb/ssh.log" ] && wc -l <"$sb/ssh.log" | tr -d ' ' || echo 0)"
+rm -rf "$sb"
+
+# --- Test 5b: Post-wake network wait (down then recovers, and stays down) ---
+sb="$(make_sandbox)"
+rc=0
+run_refresh "$sb" MOCK_NET_FAIL_COUNT=2 MOCK_SSH_MODE=require_new_mac_adc || rc=$?
+assert_eq "T5b(recover) exit 0 after transient offline wake" "0" "$rc"
+assert_eq "T5b(recover) net probed 3 times before proceeding" "3" "$(cat "$sb/net.count")"
+assert_eq "T5b(recover) all three refreshed" "mac-adc:refreshed,cli:refreshed,adc:refreshed" "$(outcomes_of "$sb/state/refresh.jsonl")"
+rm -rf "$sb"
+
+sb="$(make_sandbox)"
+rc=0
+run_refresh "$sb" MOCK_NET_FAIL_COUNT=10 MOCK_SSH_MODE=always_fail || rc=$?
+assert_eq "T5b(stay_down) exit 1 when still offline" "1" "$rc"
+assert_eq "T5b(stay_down) net probed 6 times" "6" "$(cat "$sb/net.count")"
+assert_eq "T5b(stay_down) records quiet unreachable for all 3" "mac-adc:unreachable,cli:unreachable,adc:unreachable" "$(outcomes_of "$sb/state/refresh.jsonl")"
+assert_eq "T5b(stay_down) zero e2e calls while offline" "0" "$([ -f "$sb/e2e.log" ] && wc -l <"$sb/e2e.log" | tr -d ' ' || echo 0)"
+assert_eq "T5b(stay_down) zero alerts raised for unreachable" "0" "$([ -f "$sb/alert.log" ] && wc -l <"$sb/alert.log" | tr -d ' ' || echo 0)"
+# Next run once network is back must NOT be in backoff:
+rc=0
+run_refresh "$sb" MOCK_NET_FAIL_COUNT=0 MOCK_SSH_MODE=require_new_mac_adc || rc=$?
+assert_eq "T5b(next_run) exit 0 with no backoff after unreachable" "0" "$rc"
+last3="$(tail -n 3 "$sb/state/refresh.jsonl" | python3 -c "import json,sys; print(','.join(r['credential']+':'+r['outcome'] for r in (json.loads(l) for l in sys.stdin)))")"
+assert_eq "T5b(next_run) all three refreshed immediately" "mac-adc:refreshed,cli:refreshed,adc:refreshed" "$last3"
 rm -rf "$sb"
 
 # --- Test 6: scripts/update-ssh-config.sh emits ADC override on all cloudbox IAP blocks ---

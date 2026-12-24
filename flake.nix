@@ -3310,8 +3310,8 @@
       } ''
         cd ${self}
         bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^PASS: 27 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 27 assertions." >&2
+        grep -q '^PASS: 49 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 49 assertions." >&2
           exit 1
         }
         touch $out
@@ -3605,8 +3605,8 @@
         } ''
           cd ${self}
           bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
-          grep -q '^PASS: 27 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
-            echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 27 assertions." >&2
+          grep -q '^PASS: 49 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
+            echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 49 assertions." >&2
             exit 1
           }
           touch $out

@@ -69,6 +69,15 @@ In order. Stop at the first one that works.
      gcloud auth application-default login
      ```
 
+   - **Does `~/.ssh/config` have the ADC override ProxyCommand?** `home-switch` does not
+     rewrite `~/.ssh/config`. Verify `grep CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE ~/.ssh/config`
+     returns all four `cloudbox*` IAP stanzas; if not, regenerate it:
+
+     ```bash
+     ./scripts/update-ssh-config.sh
+     ssh cloudbox true
+     ```
+
    - **Is the isolated project config intact?** `~/.config/gcloud-tunnel/config` (0700)
      pins `[core] project` for `cloudbox` independently of your default `gcloud config`:
 
