@@ -194,22 +194,6 @@ fi
 CLOUDBOX_MARKER_START="# BEGIN cloudbox managed block"
 CLOUDBOX_MARKER_END="# END cloudbox managed block"
 
-CLOUDBOX_IP=$(gcloud compute instances describe cloudbox \
-    --zone=us-east1-b \
-    --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null) || true
-if [ -z "$CLOUDBOX_IP" ] && [ -f "$SSH_CONFIG" ]; then
-    # Match `Host cloudbox` with or without the trailing IP alias -- the block
-    # emitted below is `Host cloudbox <IP>` (for mosh; see there), and anchoring
-    # on `cloudbox$` would stop matching the file this very script writes,
-    # silently disabling IP rediscovery exactly when gcloud auth has expired and
-    # this fallback is the only thing left.
-    CLOUDBOX_IP=$(awk '/^Host cloudbox( |$)/{flag=1; next} flag && /HostName/{print $2; exit}' "$SSH_CONFIG" 2>/dev/null || true)
-fi
-if [ -z "$CLOUDBOX_IP" ]; then
-    echo "Warning: Could not get IP for cloudbox (gcloud not configured and no existing SSH config entry)"
-    echo "Skipping cloudbox block"
-fi
-
 # --- IAP transport for cloudbox ---
 #
 # Every cloudbox host block reaches sshd through an IAP TCP forwarding tunnel
@@ -220,23 +204,23 @@ fi
 # together, while ICMP kept answering because default-allow-icmp is 0.0.0.0/0.
 # IAP's source range (35.235.240.0/20) is fixed, so source IP stops mattering.
 #
-# Authenticated by a dedicated service account, NOT by your user credentials:
-# user creds are subject to the daily Google session-control reauth, so a
-# user-cred tunnel would break every morning -- which is the very thing the
-# forwarded CDP port exists to automate away. The SA lives in an isolated
-# CLOUDSDK_CONFIG so activating it cannot disturb your normal gcloud account.
-# It can do exactly two things: read this one instance, and open an IAP tunnel
-# to port 22 (an IAM condition, verified: port 4710 returns 4033 not-authorized).
+# Authenticated by the Mac's local gcloud Application Default Credentials
+# (CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE -> application_default_credentials.json),
+# NOT by the legacy tunnel service-account key: GCP org policies
+# (constraints/iam.disableServiceAccountKeyUpload and ...KeyCreation) now block
+# rotating the 90-day SA key, and `gcloud-reauth-refresh` keeps the Mac's local
+# ADC fresh directly on the Mac (before any SSH to cloudbox, so there is no
+# circular dependency).
+#
+# CLOUDSDK_CONFIG stays pinned to the isolated ~/.config/gcloud-tunnel/config so
+# [core] project for cloudbox stays independent of normal `gcloud config set
+# project` usage -- and so the org-identifying project name stays out of this
+# public repo.
 #
 # `--listen-on-stdin` is a HIDDEN flag -- it is absent from `gcloud compute
 # start-iap-tunnel --help` on 537.0.0, but it is real and is what `gcloud
 # compute ssh --tunnel-through-iap` uses internally. Verified working here.
 # Without it you would need a listening port plus nc, which races on startup.
-#
-# No --project flag: this repo is public and the project name is
-# org-identifying, so it stays out of the tree. The isolated CLOUDSDK_CONFIG
-# already carries `project` in its [core] section, which is where a
-# machine-local identifier belongs.
 #
 # The gcloud path is a profile symlink, deliberately NOT the /nix/store path it
 # points at: a store path baked into ~/.ssh/config would be garbage-collected
@@ -249,22 +233,49 @@ fi
 # generated before it must be regenerated after `home-switch`, or every IAP
 # cloudbox block (and with it the cloudbox tunnels) breaks.
 GCLOUD_BIN=""
-for cand in "$HOME/.nix-profile/bin/gcloud" "/etc/profiles/per-user/$USER/bin/gcloud"; do
+for cand in "$HOME/.nix-profile/bin/gcloud" ${USER:+"/etc/profiles/per-user/$USER/bin/gcloud"}; do
     if [ -x "$cand" ]; then GCLOUD_BIN="$cand"; break; fi
 done
 if [ -z "$GCLOUD_BIN" ]; then
     GCLOUD_BIN="$HOME/.nix-profile/bin/gcloud"
-    echo "Warning: gcloud not found in ~/.nix-profile or /etc/profiles/per-user/$USER;"
+    echo "Warning: gcloud not found in ~/.nix-profile or /etc/profiles/per-user/${USER:-<user>};"
     echo "         emitting $GCLOUD_BIN anyway. Run home-switch, then re-run this script."
 fi
 IAP_CONFIG="$HOME/.config/gcloud-tunnel/config"
-IAP_PROXY="    ProxyCommand env CLOUDSDK_CONFIG=$IAP_CONFIG $GCLOUD_BIN compute start-iap-tunnel cloudbox 22 --listen-on-stdin --zone=us-east1-b"
+IAP_ADC="$HOME/.config/gcloud/application_default_credentials.json"
+IAP_PROXY="    ProxyCommand env CLOUDSDK_CONFIG=$IAP_CONFIG CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$IAP_ADC $GCLOUD_BIN compute start-iap-tunnel cloudbox 22 --listen-on-stdin --zone=us-east1-b"
 
 if [ ! -d "$IAP_CONFIG" ]; then
-    echo "Warning: $IAP_CONFIG missing -- the IAP service account is not set up on this machine."
+    echo "Warning: $IAP_CONFIG missing -- isolated cloudbox GCP project config is not set up on this machine."
+    echo "         Run: CLOUDSDK_CONFIG=$IAP_CONFIG gcloud config set project <cloudbox-gcp-project>"
     echo "         Emitting cloudbox blocks WITHOUT the IAP ProxyCommand; they will only work"
-    echo "         from an allowlisted source IP. See docs/plans/2026-09-17-iap-tunnel-cutover.md."
+    echo "         from an allowlisted source IP. See docs/runbooks/cloudbox-ssh-lockout.md."
     IAP_PROXY="    # ProxyCommand omitted: $IAP_CONFIG did not exist when this was generated"
+fi
+
+CLOUDBOX_IP=""
+if [ -d "$IAP_CONFIG" ] && [ -f "$IAP_ADC" ]; then
+    CLOUDBOX_IP=$(env CLOUDSDK_CONFIG="$IAP_CONFIG" CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$IAP_ADC" \
+        "$GCLOUD_BIN" compute instances describe cloudbox \
+        --zone=us-east1-b \
+        --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null) || true
+fi
+if [ -z "$CLOUDBOX_IP" ]; then
+    CLOUDBOX_IP=$(gcloud compute instances describe cloudbox \
+        --zone=us-east1-b \
+        --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null) || true
+fi
+if [ -z "$CLOUDBOX_IP" ] && [ -f "$SSH_CONFIG" ]; then
+    # Match `Host cloudbox` with or without the trailing IP alias -- the block
+    # emitted below is `Host cloudbox <IP>` (for mosh; see there), and anchoring
+    # on `cloudbox$` would stop matching the file this very script writes,
+    # silently disabling IP rediscovery exactly when gcloud auth has expired and
+    # this fallback is the only thing left.
+    CLOUDBOX_IP=$(awk '/^Host cloudbox( |$)/{flag=1; next} flag && /HostName/{print $2; exit}' "$SSH_CONFIG" 2>/dev/null || true)
+fi
+if [ -z "$CLOUDBOX_IP" ]; then
+    echo "Warning: Could not get IP for cloudbox (gcloud not configured and no existing SSH config entry)"
+    echo "Skipping cloudbox block"
 fi
 
 # Jenkins hostname for the cloudbox RemoteForward below. Org-identifying, so it

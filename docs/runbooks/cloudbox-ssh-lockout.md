@@ -6,9 +6,17 @@ explaining *why* is below it; skip until you are back in.
 You are locked out of the box, so read this on GitHub or in a local clone — not on
 cloudbox. Every command here runs from your laptop.
 
-**Symptoms this runbook covers:** SSH to `34.24.187.96` **times out** rather than being
-refused (GCP drops rather than rejects), launchd tunnels flap and reconnect forever, and it
-works from home with WARP **off** but not with WARP **on**.
+**Symptoms this runbook covers:** `ssh cloudbox` or `mosh cloudbox` fails with
+`invalid_grant` / `Reauthentication failed`, SSH to `34.24.187.96` **times out** rather
+than being refused (GCP drops rather than rejects), launchd tunnels flap and reconnect
+forever (`~/Library/Logs/cloudbox-tunnel.state`), clipboard (`gclpr`) or Jenkins stops
+working, or it works from home with WARP **off** but not with WARP **on**.
+
+> **Dead mosh tab after a reboot?** If a running `mosh` window is frozen (status bar says
+> *"last contact … ago"*), check whether `ssh cloudbox true` works first. If SSH works,
+> you are **not** locked out — `cloudbox` (or `devbox`) just rebooted and killed the old
+> `mosh-server`. Close the dead tab with **`Ctrl-^ .`** (Ctrl+Shift+6, release, then `.`)
+> and run `mosh cloudbox -- tmux new -As main`.
 
 > **IAP is the transport. There is no WARP allowlist rule and there will not be one.**
 > `dev-ssh-warp` pinned a Cloudflare WARP egress `/32` that **rotates** — on 2026-09-15 it
@@ -19,11 +27,11 @@ works from home with WARP **off** but not with WARP **on**.
 >
 > So: **direct SSH from a WARP vnet timing out is the designed behaviour, not a lockout.**
 > Do not recreate the rule to "fix" it — that reintroduces the exact fragility the cutover
-> removed. Go to §1.2.
+> removed. Go to §1.
 
 ---
 
-## 1. Get back in
+## 1. Get back in (step-by-step, no AI needed)
 
 The commands below need cloudbox's GCP project, which this public repo does not name. Set it
 first. The isolated tunnel config holds it as its default project:
@@ -32,58 +40,148 @@ first. The isolated tunnel config holds it as its default project:
 export CLOUDBOX_GCP_PROJECT="$(CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud config get-value project)"
 ```
 
-If that config is the broken part (step 3), the project id is also recorded in the private
-`eng-agent-platform` repo, `docs/cloudbox-gcp.md`.
+If that config is missing or broken, the project id is also recorded in the private
+`eng-agent-platform` repo (`docs/cloudbox-gcp.md`), and you can recreate it with:
 
-In order. Stop at the first one that works.
+```bash
+CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud config set project "$CLOUDBOX_GCP_PROJECT"
+```
 
-1. **Turn WARP off**, connect from home. Home ISP is allowlisted directly
-   (`dev-ssh-client`), so this bypasses the WARP egress IP entirely.
+Work through the sections below in order. Stop as soon as `ssh cloudbox true` succeeds.
 
-2. **IAP tunnel** — works from any network, including every WARP vnet:
+### 1.1 Everyday case: Google / SSO session expired overnight or over a weekend
+
+Since 2026-12-24, `cloudbox` IAP SSH authenticates with your Mac's local gcloud Application
+Default Credentials (`~/.config/gcloud/application_default_credentials.json`). If your Mac
+slept overnight or over a weekend, that credential can expire before `gcloud-reauth-refresh`
+renews it.
+
+Check whether local ADC is expired:
+
+```bash
+gcloud auth application-default print-access-token >/dev/null && echo OK || echo EXPIRED
+```
+
+If it prints `EXPIRED` (or `Reauthentication failed` / `invalid_grant`):
+
+1. **Sign back in interactively on your Mac** (opens your normal browser — no isolated
+   Chrome or automation needed):
+
+   ```bash
+   gcloud auth application-default login
+   ```
+
+   Complete the work SSO / Google sign-in in the browser tab that opens.
+
+2. **Make sure the quota project is still set** (keeps local Vertex billing working):
+
+   ```bash
+   gcloud auth application-default set-quota-project "$CLOUDBOX_GCP_PROJECT"
+   ```
+
+3. **Test SSH and wake up the background tunnel immediately** (otherwise `cloudbox-dev-tunnel`
+   recovers on its own within 60s):
+
+   ```bash
+   ssh cloudbox true
+   launchctl kickstart -k "gui/$(id -u)/org.nix-community.home.cloudbox-dev-tunnel"
+   ```
+
+4. **Reconnect mosh** (if an old mosh tab is stuck, close it with `Ctrl-^ .` first):
+
+   ```bash
+   mosh cloudbox -- tmux new -As main
+   ```
+
+5. **Keep the hourly refresher happy (optional, once you're back in):**
+   - If a macOS alert popped up saying *"gcloud reauth needs you to sign in"*, click
+     **"Open sign-in page"** and sign in to your work SSO in the isolated Chrome window;
+     the refresher will finish refreshing `cloudbox`'s credentials by itself.
+   - Or if you'd rather refresh `cloudbox`'s credentials by hand too, SSH in and run:
+     ```bash
+     gcloud auth login --no-launch-browser
+     gcloud auth application-default login --no-launch-browser
+     ```
+
+### 1.2 If local ADC is `OK`, check the Mac's SSH / IAP config
+
+If step 1.1 printed `OK` (or SSH still fails after re-authenticating):
+
+1. **Verify `~/.ssh/config` carries the ADC override ProxyCommand.** `home-switch` does not
+   rewrite `~/.ssh/config`. Check that all four `cloudbox*` IAP stanzas have
+   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`:
+
+   ```bash
+   grep -n CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE ~/.ssh/config
+   ```
+
+   If fewer than 4 lines come back, regenerate `~/.ssh/config` from `~/Code/workstation`:
+
+   ```bash
+   cd ~/Code/workstation && ./scripts/update-ssh-config.sh
+   ssh cloudbox true
+   ```
+
+2. **Verify the isolated project config is intact:**
+
+   ```bash
+   CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud config get-value project
+   ```
+
+   If blank, restore it with `CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud config set project "$CLOUDBOX_GCP_PROJECT"`.
+
+3. **Check `cloudbox-dev-tunnel`'s error log** if SSH works manually but clipboard/Jenkins
+   stay down:
+
+   ```bash
+   cat ~/Library/Logs/cloudbox-tunnel.state
+   tail -n 30 ~/Library/Logs/cloudbox-dev-tunnel.err.log
+   ```
+
+4. **Did you just change an IAM binding?** Propagation takes ~60–90s and a fresh binding
+   returns `4033 'not authorized'` until it lands. Wait before chasing a second cause.
+
+### 1.3 Bypass `~/.ssh/config` (direct fallbacks)
+
+If `~/.ssh/config` or the ProxyCommand itself is broken:
+
+1. **Home ISP, WARP off (no IAP at all):** Disconnect Cloudflare WARP while on your home
+   network (which is allowlisted directly by `dev-ssh-client`) and connect straight to the
+   public IP:
+
+   ```bash
+   ssh -o ProxyCommand=none dev@34.24.187.96
+   ```
+
+2. **Manual IAP tunnel (any network, WARP on or off):** First run `gcloud auth login` if
+   your CLI login is also expired, then open a local port forward and SSH through it:
 
    ```bash
    gcloud compute start-iap-tunnel cloudbox 22 \
      --local-host-port=localhost:2222 \
      --zone us-east1-b --project "$CLOUDBOX_GCP_PROJECT"
+   # In a second terminal:
    ssh -p 2222 dev@localhost
    ```
 
-3. **If IAP itself is what broke**, the firewall is not your problem — check these in order,
-   because the failure is almost certainly auth, not network:
+### 1.4 Emergency break-glass (GCP firewall rollback)
 
-   - **Has the tunnel service-account key expired?** It is USER_PROVIDED with a 90-day life
-     and **expires 2026-12-16T22:32:47Z**. This is the single most likely future cause of a
-     total lockout, because IAP is now the only routine path in.
+If IAP itself is having a Google-side outage and you are away from home:
 
-     ```bash
-     CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config \
-       gcloud iam service-accounts keys list --managed-by=user \
-       --iam-account="cloudbox-iap-tunnel@$CLOUDBOX_GCP_PROJECT.iam.gserviceaccount.com"
-     ```
+```bash
+gcloud auth login   # if needed
+gcloud compute firewall-rules update default-allow-ssh --no-disabled \
+  --project "$CLOUDBOX_GCP_PROJECT"
+ssh -o ProxyCommand=none dev@34.24.187.96
+```
 
-   - **Is the isolated config intact?** The SA lives in `~/.config/gcloud-tunnel/config`
-     (0700), deliberately separate from your human gcloud account:
+This re-enables SSH from `0.0.0.0/0` (the GCP control plane is unaffected by a data-plane
+lockout). **Re-disable it once you are done:**
 
-     ```bash
-     CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud auth list
-     ```
-
-   - **Did you just change an IAM binding?** Propagation takes ~60–90s and a fresh binding
-     returns `4033 'not authorized'` until it lands. Wait before chasing a second cause.
-
-   Fall back to §1.1 (WARP off, from home) while you fix it — that path does not touch IAP.
-
-4. **Full rollback**, if you need the door open now and cannot diagnose:
-
-   ```bash
-   gcloud compute firewall-rules update default-allow-ssh --no-disabled \
-     --project "$CLOUDBOX_GCP_PROJECT"
-   ```
-
-   This re-enables SSH from `0.0.0.0/0`. It works from **any** network, because the GCP
-   control plane is unaffected by a data-plane lockout — you do not need to be able to
-   reach the box to run it. Re-disable it once the real rule is fixed.
+```bash
+gcloud compute firewall-rules update default-allow-ssh --disabled \
+  --project "$CLOUDBOX_GCP_PROJECT"
+```
 
 ---
 
@@ -132,7 +230,7 @@ Three of these are load-bearing in non-obvious ways:
   so that IAP break-glass still works if the instance loses its `dev-ssh` tag. Do not
   "deduplicate" it.
 - **`dev-ssh-client` is the only non-IAP way in.** Now that the WARP rule is gone, this
-  home-ISP range is what `cloudbox-tunnel-direct` and §1.1 rely on when IAP is down. It
+  home-ISP range is what `cloudbox-tunnel-direct` and §1.3 rely on when IAP is down. It
   looks like a leftover of the old pinned-IP scheme. It is not — keep it.
 - **`default-allow-ssh` is disabled, not deleted.** That is what makes step 1.4 a one-liner.
   Delete it only after about a week of stable operation.
@@ -162,12 +260,11 @@ the instance IP under `allow-mosh` — which is why §2 says not to narrow that 
 
 ## 5. Open actions (human)
 
-1. **Rotate the IAP tunnel service-account key before 2026-12-16T22:32:47Z.** IAP is now the
-   only routine way in, so an expired key is a full lockout with §1.1 (home ISP, WARP off)
-   as the sole fallback. Note the rotation touches **two** cleartext copies of the private
-   key inside `~/.config/gcloud-tunnel/config` — `credentials.db` and
-   `legacy_credentials/<sa>/adc.json` — not one; see
-   `docs/plans/2026-09-17-iap-tunnel-cutover.md`.
+1. ~~**Rotate the IAP tunnel service-account key before 2026-12-16T22:32:47Z.**~~ Superseded
+   2026-12-24: org policies `constraints/iam.disableServiceAccountKeyUpload` and
+   `constraints/iam.disableServiceAccountKeyCreation` prevent rotating the SA key. IAP now
+   authenticates via the Mac's local ADC (`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`), kept
+   fresh locally by `gcloud-reauth-refresh` (`mac-adc` runs before any SSH).
 
 2. **Decide whether to delete `default-allow-ssh`.** It has been disabled, not deleted,
    since 2026-09-13 specifically so §1.4 stays a one-liner. Week-long firewall logs to
