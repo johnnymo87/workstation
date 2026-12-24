@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Refresh the REMOTE host's gcloud credentials, driven from this Mac.
+# Refresh the Mac's local gcloud ADC and the REMOTE host's gcloud credentials,
+# driven from this Mac.
 #
-# TWO CREDENTIALS, TWO LOGINS. The remote keeps two independent user
-# credentials, and the org's session-control policy kills each separately:
-#   cli  `gcloud auth login`                     -> ~/.config/gcloud/credentials.db
-#   adc  `gcloud auth application-default login` -> application_default_credentials.json
-# The gcloud CLI uses the first. Anything built on Google's client libraries --
-# opencode's Vertex providers, most importantly -- uses the second. Refreshing
-# only the CLI credential left every opencode session on the remote failing
-# with invalid_grant/invalid_rapt (2026-10-15 ~02:40Z) while this job was green.
-# Each credential gets its own login, its own verification, its own jsonl row
-# and its own alert, so one can never hide the other.
+# THREE CREDENTIALS, THREE LOGINS. Each is independent, and the org's
+# session-control policy kills them separately:
+#   mac-adc  local  `gcloud auth application-default login` -> Mac's application_default_credentials.json
+#   cli      remote `gcloud auth login`                     -> remote credentials.db
+#   adc      remote `gcloud auth application-default login` -> remote application_default_credentials.json
+# The Mac's IAP ProxyCommand for cloudbox authenticates with `mac-adc`
+# (CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE), so `mac-adc` MUST run locally FIRST
+# before any SSH to the remote host. That breaks the circular dependency (a dead
+# Mac ADC can be refreshed locally without SSH, immediately restoring IAP SSH to
+# the remote) and means NO credential ever crosses the SSH link: what travels is
+# a public auth URL one way, and a single-use authorization code the other.
 #
 # DIRECTION IS THE WHOLE POINT. The remote host used to reach INTO this Mac over
 # a reverse tunnel to Chrome's DevTools port and drive the browser itself, which
@@ -18,28 +20,15 @@
 # session permanently reachable from a machine that runs agents with shell
 # access. Here the Mac initiates everything and nothing is forwarded remotely.
 #
-# WHY THE LOGIN STILL RUNS REMOTELY. Two tempting shortcuts are both wrong:
+# WHY THE REMOTE LOGINS STILL RUN REMOTELY. Two tempting shortcuts are both wrong:
 #   - Minting the credential here and copying it over would clobber a
-#     credentials.db holding several accounts, including service accounts.
+#     credentials.db holding several accounts, including service accounts, or
+#     couple the Mac's IAP token to the remote's Vertex token.
 #   - The flow is PKCE. The code_verifier lives in whichever gcloud process
 #     produced the auth URL, so a code obtained for a URL generated here cannot
 #     be redeemed there.
-# So each login runs on the remote host, holding its own PKCE state, and this
-# Mac performs only the browser half. No credential crosses the link: what
-# travels is a public auth URL one way, and a single-use authorization code
-# the other.
-#
-# THE MAC'S OWN ADC IS A COPY OF THE REMOTE'S. opencode on this Mac signs its
-# Vertex calls with ~/.config/gcloud/application_default_credentials.json here,
-# and nothing refreshed it: on 2026-11-19 it died (invalid_grant) while both
-# remote credentials were green. Rather than a third browser login, every run
-# copies the remote's ADC file over when the two differ (sync_mac_adc, below).
-# That deliberately relaxes "no credential crosses the link" for this one
-# file, a human decision: it is the same account's credential the remote
-# already holds, it travels over an ssh session this Mac starts, and it is
-# pulled, never pushed. Consequence worth knowing: the two hosts now share ONE
-# refresh token, so `gcloud auth application-default revoke` on either host
-# kills both.
+# So each login runs on the host that owns the credential, holding its own PKCE
+# state, and this Mac performs the browser half.
 #
 # Required env (supplied by the launchd agent from Keychain):
 #   REAUTH_REMOTE        ssh host alias of the remote machine
@@ -55,7 +44,8 @@
 #   REAUTH_HUMAN_WAIT_SECONDS      default 900; see "waiting for a human"
 #   REAUTH_LOCAL_ADC     default ~/.config/gcloud/application_default_credentials.json
 #   REAUTH_TOKEN_URL     default https://oauth2.googleapis.com/token
-#                        (both overridable for tests only)
+#   REAUTH_ACCOUNT       override account email (for tests)
+#   REAUTH_SSH_RETRY_SLEEP         seconds between SSH account-read retries (default 15)
 #
 # Usage: gcloud-reauth-refresh [--force]
 #   --force   refresh every credential now, however recently it was refreshed
@@ -130,10 +120,11 @@ for _ in $(seq 1 2880); do full_wake && break; sleep 30; done
 
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# Every credential this job manages, in order. CLI first: it is the older flow
-# and its failure modes are the better understood. CREDENTIALS, below, is the
-# subset THIS run is responsible for.
-ALL_CREDENTIALS=(cli adc)
+# Every credential this job manages, in order. mac-adc FIRST: it runs locally
+# with zero SSH and authenticates the Mac->remote IAP tunnel, so refreshing it
+# first breaks any circular dependency when local ADC has expired. CREDENTIALS,
+# below, is the subset THIS run is responsible for.
+ALL_CREDENTIALS=(mac-adc cli adc)
 CREDENTIALS=("${ALL_CREDENTIALS[@]}")
 
 # --- logging and alerting --------------------------------------------------
@@ -159,26 +150,18 @@ with open(log, "a") as f:
     }) + "\n")
 PY
   LAST_OUTCOME="$outcome"
-  [ "$cred" = adc ] && [ "$outcome" = refreshed ] && ADC_REFRESHED=yes
   echo "credential=$cred outcome=$outcome ${detail:+detail=$detail}"
   case "$outcome" in
     refreshed|not_due|skipped) ;;
-    # mac-adc (sync_mac_adc): copied, already identical, or the remote could
-    # not be reached -- offline, Vertex is unusable anyway, and the Mac's file
-    # is left exactly as it was.
-    synced|in_sync|unreachable) ;;
     # The Mac slept mid-step: nothing is wrong, and the next run retries with
     # no backoff (QUIET in cred_status).
     interrupted) ;;
     # Already alerted when the failure happened; it retries by itself.
     backing_off) failed=yes ;;
     # The alert for these is raised once per run by the caller, not per row:
-    # both credentials share one sign-in.
+    # all credentials share one sign-in.
     human_required|waiting_for_human) failed=yes ;;
-    # mac-adc alerts get their own slot: one on screen must not swallow a
-    # remote credential's alert raised later in the same run (or the reverse).
-    *) alert_human "gcloud reauth failed ($cred): $outcome" "$detail" \
-         "$([ "$cred" = mac-adc ] && echo sync || echo ok)"; failed=yes ;;
+    *) alert_human "gcloud reauth failed ($cred): $outcome" "$detail" ok; failed=yes ;;
   esac
 }
 
@@ -264,134 +247,41 @@ dismiss_alert() {
 
 failed=no
 LAST_OUTCOME=""
-ADC_REFRESHED=no
 
-# --- the Mac's own ADC --------------------------------------------------------
-# Make this Mac's ADC file carry the same refresh token as the remote's (see
-# "the Mac's own ADC is a copy" at the top). Runs on EVERY run, not only after
-# the remote ADC is refreshed, so a dead Mac file next to a live remote one --
-# the 2026-11-19 state -- is repaired within the hour, not at the next 6h
-# refresh. Needs no browser and no lock.
+# --- local ADC liveness probe -------------------------------------------------
+# mac-adc authenticates the Mac->remote IAP tunnel as well as local Vertex
+# calls. Normally it refreshes on the same 6h cadence as cli/adc, but if it was
+# revoked, deleted, or expired early inside its 6h window, cred_status alone
+# would mark it `fresh` (`not_due`) and leave IAP SSH broken for hours.
 #
-# Only a 16-char fingerprint crosses the link unless the two differ. A copy is
-# proven live (a token minted from it at Google's token endpoint) BEFORE it
-# replaces the Mac's file, so a dead remote credential can never overwrite a
-# live local one. The Mac's file is REBUILT from an allowlist of fields, not
-# copied verbatim: an authorized_user file can carry e.g. a token_uri that
-# some client libraries honour, and the remote runs agents with shell access.
-# quota_project_id comes from the remote, where the ADC login pins and checks
-# it (LOGIN_CMD_ADC, below); the Mac's own was only ever an old login's guess.
-#
-# A manual `gcloud auth application-default login` on the Mac is therefore
-# undone within the hour while the remote's credential is live. That is the
-# design: the remote's is the one being kept fresh.
-#
-# Always one `mac-adc` row. Its failures alert like any other, but count
-# separately (SYNC_FAILED): a sync fault must not stop a successful refresh
-# from dismissing the sign-in alert, nor the reverse.
+# So when cred_status says mac-adc is fresh, verify it can actually mint an
+# access token (the same stdin-form exchange every Google client library makes,
+# keeping secrets off argv). Prints live | offline | dead.
 LOCAL_ADC="${REAUTH_LOCAL_ADC:-$HOME/.config/gcloud/application_default_credentials.json}"
 TOKEN_URL="${REAUTH_TOKEN_URL:-https://oauth2.googleapis.com/token}"
-# shellcheck disable=SC2016  # expanded by the remote shell, deliberately
-REMOTE_ADC_FP_CMD='t="$(jq -r ".refresh_token // empty" "$HOME/.config/gcloud/application_default_credentials.json" 2>/dev/null)"; if [ -n "$t" ]; then printf "%s" "$t" | sha256sum | cut -c1-16; else echo none; fi'
-# shellcheck disable=SC2016
-REMOTE_ADC_CAT_CMD='cat "$HOME/.config/gcloud/application_default_credentials.json"'
-SYNC_FAILED=no
 
-local_adc_fp() {
-  local t
-  t="$(jq -r '.refresh_token // empty' "$LOCAL_ADC" 2>/dev/null)"
-  if [ -n "$t" ]; then printf '%s' "$t" | sha256sum | cut -c1-16; else echo none; fi
-}
-
-sync_mac_adc() {
-  local saved_failed="$failed" remote_fp="" local_fp tmp raw resp code err
-  record_sync() {
-    record mac-adc "$1" "$2"
-    case "$1" in
-      synced|in_sync) dismiss_alert sync ;;   # an earlier failure alert is stale
-      unreachable) ;;
-      *) SYNC_FAILED=yes ;;
-    esac
-    failed="$saved_failed"
-  }
-  # Retried like the account read below: the first run after a wake can start
-  # before the network is back.
-  for _ in 1 2 3 4; do
-    remote_fp="$(timeout 30 ssh -o ClearAllForwardings=yes "$REMOTE" "$REMOTE_ADC_FP_CMD" \
-      2>/dev/null | tr -d '\r' | tail -1)"
-    [ -n "$remote_fp" ] && break
-    sleep 15
-  done
-  if [ -z "$remote_fp" ]; then
-    record_sync unreachable "Could not reach $REMOTE to compare ADC; the Mac's file is unchanged"
+local_adc_live() {
+  local resp code
+  if [ ! -s "$LOCAL_ADC" ] || ! jq -e 'select(.type == "authorized_user" and (.refresh_token // "") != ""
+                                              and (.client_id // "") != "" and (.client_secret // "") != "")' \
+       "$LOCAL_ADC" >/dev/null 2>&1; then
+    echo dead
     return
   fi
-  if [ "$remote_fp" = none ]; then
-    record_sync sync_failed "The remote has no ADC refresh token to copy; the Mac's file is unchanged"
-    return
-  fi
-  local_fp="$(local_adc_fp)"
-  if [ "$local_fp" = "$remote_fp" ]; then
-    record_sync in_sync "The Mac's ADC already carries the remote's refresh token"
-    return
-  fi
-
-  mkdir -p "$(dirname "$LOCAL_ADC")"
-  tmp="$(umask 077; mktemp "$LOCAL_ADC.sync.XXXXXX")" || {
-    record_sync sync_failed "Cannot create a temp file beside $LOCAL_ADC"; return; }
-  resp="$(umask 077; mktemp "$STATE/token-resp.XXXXXX")" || {
-    rm -f "$tmp"; record_sync sync_failed "Cannot create a temp file in $STATE"; return; }
-  raw="$tmp.raw"
-  if ! (umask 077; timeout 30 ssh -o ClearAllForwardings=yes "$REMOTE" "$REMOTE_ADC_CAT_CMD" > "$raw" 2>/dev/null); then
-    rm -f "$tmp" "$raw" "$resp"
-    # The fingerprint read just worked, so this is a blip or a sleep: quiet,
-    # and the next run retries.
-    record_sync unreachable "Lost $REMOTE while copying its ADC; the Mac's file is unchanged"
-    return
-  fi
-  # The copy must be the file that was fingerprinted. A concurrent remote login
-  # (a manual --force) can rewrite it in between, or be caught mid-write.
-  if [ "$(LOCAL_ADC="$raw" local_adc_fp)" != "$remote_fp" ]; then
-    rm -f "$tmp" "$raw" "$resp"
-    record_sync unreachable "The remote ADC changed while it was being copied; the next run retries. The Mac's file is unchanged"
-    return
-  fi
-  if ! (umask 077; jq -e 'select(.type == "authorized_user" and (.refresh_token // "") != ""
-                                 and (.client_id // "") != "" and (.client_secret // "") != "")
-                          | {type, client_id, client_secret, refresh_token}
-                            + (if (.quota_project_id // "") != "" then {quota_project_id} else {} end)' \
-          "$raw" > "$tmp" 2>/dev/null); then
-    rm -f "$tmp" "$raw" "$resp"
-    record_sync sync_failed "The remote ADC file is not an authorized_user credential; the Mac's file is unchanged"
-    return
-  fi
-  rm -f "$raw"
-  # Live? The exchange every client library makes. The form goes on stdin, not
-  # argv, so the secret never shows up in ps; the response (an access token)
-  # goes to a 0600 file that is removed at once.
-  code="$(jq -r '"grant_type=refresh_token&client_id=\(.client_id|@uri)&client_secret=\(.client_secret|@uri)&refresh_token=\(.refresh_token|@uri)"' "$tmp" \
+  resp="$(umask 077; mktemp "$STATE/token-resp.XXXXXX")" || { echo offline; return; }
+  code="$(jq -r '"grant_type=refresh_token&client_id=\(.client_id|@uri)&client_secret=\(.client_secret|@uri)&refresh_token=\(.refresh_token|@uri)"' "$LOCAL_ADC" \
     | curl -sS -m 30 -o "$resp" -w '%{http_code}' -d @- "$TOKEN_URL" 2>/dev/null)"
-  err="$(jq -r '[.error, .error_subtype] | map(select(. != null)) | join("/")' "$resp" 2>/dev/null)"
-  if [ "$code" != 200 ] || ! jq -e '(.access_token // "") != ""' "$resp" >/dev/null 2>&1; then
-    rm -f "$tmp" "$resp"
-    if [ -z "$code" ] || [ "$code" = 000 ]; then
-      record_sync unreachable "Could not reach Google's token endpoint to check the remote ADC; the Mac's file is unchanged"
-    else
-      record_sync sync_failed "The remote ADC could not mint a token (HTTP $code${err:+, $err}); the Mac's file is unchanged. The remote ADC refresh should replace it"
-    fi
-    return
+  if [ "$code" = 200 ] && jq -e '(.access_token // "") != ""' "$resp" >/dev/null 2>&1; then
+    rm -f "$resp"
+    echo live
+  elif [ -z "$code" ] || [ "$code" = 000 ]; then
+    rm -f "$resp"
+    echo offline
+  else
+    rm -f "$resp"
+    echo dead
   fi
-  rm -f "$resp"
-  if ! mv "$tmp" "$LOCAL_ADC"; then
-    rm -f "$tmp"
-    record_sync sync_failed "Could not replace $LOCAL_ADC"
-    return
-  fi
-  record_sync synced "Copied the remote's live ADC to the Mac (refresh token $local_fp -> $remote_fp)"
 }
-
-# A sync on every run, including those where nothing is due.
-sync_mac_adc
 
 # --- which credentials are due ----------------------------------------------
 # Due = no `refreshed` row in the last REAUTH_REFRESH_AFTER_SECONDS. The
@@ -422,7 +312,7 @@ cred_status() {
   python3 - "$LOG" "$REFRESH_AFTER" "$RETRY_AFTER" "${ALL_CREDENTIALS[@]}" <<'PY'
 import json, sys, datetime
 log, after, retry, creds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
-QUIET = ("not_due", "skipped", "backing_off", "interrupted")
+QUIET = ("not_due", "skipped", "backing_off", "interrupted", "synced", "in_sync", "unreachable")
 HUMAN = ("human_required", "waiting_for_human")
 last_ok, last_outcome, last_attempt = {}, {}, {}
 parse = datetime.datetime.fromisoformat
@@ -475,12 +365,16 @@ while read -r cred due age last since; do
     case "$last" in human_required|waiting_for_human) ;; *) waiting_on_human=no ;; esac
   elif [ "$due" = backoff ]; then
     record "$cred" "backing_off" "Last attempt failed ($last) $((since / 60)) min ago; next try after $((RETRY_AFTER / 60)) min, or run gcloud-reauth-refresh --force"
+  elif [ "$cred" = mac-adc ] && [ "$(local_adc_live)" = dead ]; then
+    echo "mac-adc appeared fresh ($((age / 60)) min ago) but token exchange failed; refreshing now"
+    CREDENTIALS+=("$cred")
+    waiting_on_human=no
   else
     record "$cred" "not_due" "Refreshed $((age / 60)) min ago; due after $((REFRESH_AFTER / 60)) min"
   fi
 done <<<"$status"
 if [ "${#CREDENTIALS[@]}" -eq 0 ]; then
-  [ "$failed" = no ] && [ "$SYNC_FAILED" = no ] && exit 0   # backing_off is not "fine"
+  [ "$failed" = no ] && exit 0   # backing_off is not "fine"
   exit 1
 fi
 
@@ -590,34 +484,59 @@ if [ "$cdp_up" != yes ]; then
   fail_all "cdp_unreachable" "Isolated Chrome is not listening on $CDP_URL; check the gcloud-reauth-chrome agent (~/Library/Logs/gcloud-reauth-chrome.err.log)"
 fi
 
-# --- preflight: which account the browser should pick ----------------------
-# Both logins are for the same user, and both pages show the same account
-# chooser. Read once, before any remote login is started.
-# Retried for ~60s: the first run after a wake can start before the network
-# is back (2026-10-23: 9s after a full wake, ssh failed, and the `error` row
-# put both credentials into a 2h backoff).
-SPIKE_ACCOUNT=""
-for _ in 1 2 3 4; do
-  SPIKE_ACCOUNT="$(timeout 30 ssh -o ClearAllForwardings=yes "$REMOTE" \
-    'gcloud config get-value account' 2>/dev/null | tr -d '\r')"
-  [ -n "$SPIKE_ACCOUNT" ] && break
-  sleep 15
-done
-if [ -z "$SPIKE_ACCOUNT" ]; then
-  fail_all "error" "Could not read the remote gcloud account"
-fi
+# --- account resolution (lazy, per host) -----------------------------------
+# Deliberately NOT an upfront SSH preflight: mac-adc authenticates the IAP
+# tunnel to $REMOTE, so resolving the remote account before mac-adc refreshes
+# would deadlock whenever the Mac's local ADC has expired. mac-adc reads the
+# local gcloud account with zero SSH; remote credentials read the remote
+# account only after mac-adc has run.
+LOCAL_ACCOUNT=""
+REMOTE_ACCOUNT=""
+REMOTE_ACCOUNT_FAILED=no
+RESOLVED_ACCOUNT=""
+SSH_RETRY_SLEEP="${REAUTH_SSH_RETRY_SLEEP:-15}"
 
-# --- the remote half of each login -----------------------------------------
-# Both are run by the remote user's login shell. Single-quoted here: every $
-# is the REMOTE's to expand.
+resolve_account() {
+  local cred="$1"
+  RESOLVED_ACCOUNT=""
+  if [ -n "${REAUTH_ACCOUNT:-}" ]; then
+    RESOLVED_ACCOUNT="$REAUTH_ACCOUNT"
+    return
+  fi
+  if [ "$cred" = mac-adc ]; then
+    if [ -z "$LOCAL_ACCOUNT" ]; then
+      LOCAL_ACCOUNT="$(gcloud config get-value account 2>/dev/null | tr -d '\r')"
+    fi
+    RESOLVED_ACCOUNT="$LOCAL_ACCOUNT"
+    return
+  fi
+  # Remote credential (cli / adc). Retried for ~60s on wake; cached within an
+  # attempt so adc does not burn another 60s if cli just failed to reach $REMOTE.
+  if [ -z "$REMOTE_ACCOUNT" ] && [ "$REMOTE_ACCOUNT_FAILED" = no ]; then
+    local i
+    for i in 1 2 3 4; do
+      REMOTE_ACCOUNT="$(timeout 30 ssh -o ClearAllForwardings=yes "$REMOTE" \
+        'gcloud config get-value account' 2>/dev/null | tr -d '\r')"
+      [ -n "$REMOTE_ACCOUNT" ] && break
+      [ "$i" -lt 4 ] && sleep "$SSH_RETRY_SLEEP"
+    done
+    [ -z "$REMOTE_ACCOUNT" ] && REMOTE_ACCOUNT_FAILED=yes
+  fi
+  RESOLVED_ACCOUNT="$REMOTE_ACCOUNT"
+}
+
+# --- the gcloud half of each login -----------------------------------------
+# Remote commands are run by the remote user's login shell (single-quoted so
+# every $ expands on the remote). mac-adc runs locally in bash with LOCAL_ADC
+# and STATE exported, using the same quota_project_id pin and rotation proof.
 LOGIN_CMD_CLI='gcloud auth login --no-launch-browser'
 
-# The ADC file carries a quota_project_id, which the Vertex calls bill against.
-# The login rewrites the whole file, and gcloud 537's `application-default
+# The ADC file carries a quota_project_id, which Vertex / IAP calls bill
+# against. The login rewrites the whole file, and gcloud's `application-default
 # login` has no --quota-project flag: left alone it GUESSES one from the CLI
 # config (and silently writes none if the account lacks permission on it).
-# Correct today, but nothing pins it. So: log in with --disable-quota-project,
-# then put back exactly the value the file had before, and confirm it stuck.
+# So: log in with --disable-quota-project, then put back exactly the value the
+# file had before, and confirm it stuck.
 #
 # It also proves the login actually replaced the credential: a fingerprint of
 # the refresh token before and after must differ. print-access-token alone
@@ -625,15 +544,34 @@ LOGIN_CMD_CLI='gcloud auth login --no-launch-browser'
 # exactly the state this job exists to get ahead of; and a file mtime is
 # satisfied by any unrelated rewrite (set-quota-project itself is one).
 #
-# The value to restore is also pinned in a remote sidecar, written only when
+# The value to restore is also pinned in a sidecar, written only when
 # non-empty. Read only from the file being rewritten, one failed restore would
 # be reported once and then become the new normal: the next run would find no
 # quota project, have nothing to preserve, and call that `refreshed` forever.
 # HUP/PIPE are ignored so that losing the ssh channel after the login wrote the
 # file cannot skip the restore.
 #
-# Only marker lines reach this Mac; the project id and the token stay remote.
+# Only marker lines are emitted; the project id and the token stay on disk.
 # Not exec'd: the steps after the login are the point.
+# shellcheck disable=SC2016  # expanded by the subshell, deliberately
+LOGIN_CMD_MAC_ADC='trap "" HUP PIPE
+f="$LOCAL_ADC"
+pin="$STATE/adc-quota-project"
+fp() { jq -r ".refresh_token // empty" "$f" 2>/dev/null | sha256sum | cut -c1-16; }
+qp="$(jq -r ".quota_project_id // empty" "$f" 2>/dev/null)"
+[ -n "$qp" ] || qp="$(cat "$pin" 2>/dev/null)"
+if [ -n "$qp" ]; then mkdir -p "${pin%/*}" && printf "%s\n" "$qp" > "$pin"; fi
+before="$(fp)"
+gcloud auth application-default login --no-launch-browser --disable-quota-project || exit $?
+if [ "$(fp)" != "$before" ]; then echo "gcloud-reauth: rotated=yes"; else echo "gcloud-reauth: rotated=no"; fi
+if [ -z "$qp" ]; then echo "gcloud-reauth: quota_project=none"; exit 0; fi
+gcloud auth application-default set-quota-project "$qp" >/dev/null 2>&1
+if [ "$(jq -r ".quota_project_id // empty" "$f" 2>/dev/null)" = "$qp" ]; then
+  echo "gcloud-reauth: quota_project=kept"
+else
+  echo "gcloud-reauth: quota_project=lost"
+fi'
+
 # shellcheck disable=SC2016  # expanded by the remote shell, deliberately
 LOGIN_CMD_ADC='trap "" HUP PIPE
 f="$HOME/.config/gcloud/application_default_credentials.json"
@@ -653,14 +591,15 @@ else
   echo "gcloud-reauth: quota_project=lost"
 fi'
 
-# Verification runs a SEPARATE remote command, after the login process has
-# exited, and asks gcloud to mint a token from what is now on disk. That is the
-# only evidence that matters; the login's own exit code is not.
+# Verification runs a SEPARATE command, after the login process has exited, and
+# asks gcloud to mint a token from what is now on disk. That is the only
+# evidence that matters; the login's own exit code is not.
 VERIFY_CMD_CLI='gcloud auth print-access-token >/dev/null 2>&1 && echo ok || echo token_failed'
 
 # (That the ADC login really replaced the credential is proven by the login
 # wrapper's own rotated= marker above, checked in step 5.)
 VERIFY_CMD_ADC='gcloud auth application-default print-access-token >/dev/null 2>&1 && echo ok || echo token_failed'
+VERIFY_CMD_MAC_ADC="$VERIFY_CMD_ADC"
 
 # --- one credential, end to end --------------------------------------------
 # Never exits: every path ends in exactly one `record` for $cred.
@@ -682,15 +621,23 @@ abort_remote() {
 slept_through() { [ $(( $(date +%s) - $1 )) -gt "$2" ]; }
 
 refresh_one() {
-  local cred="$1" login_cmd verify_cmd dir answered=0 prompts node_rc reason verdict qp_mode login_rc why
+  local cred="$1" login_cmd verify_cmd is_local e2e_flow where where_lc acct dir answered=0 prompts node_rc reason verdict qp_mode login_rc why
   case "$cred" in
-    cli) login_cmd="$LOGIN_CMD_CLI"; verify_cmd="$VERIFY_CMD_CLI" ;;
-    adc) login_cmd="$LOGIN_CMD_ADC"; verify_cmd="$VERIFY_CMD_ADC" ;;
+    mac-adc) login_cmd="$LOGIN_CMD_MAC_ADC"; verify_cmd="$VERIFY_CMD_MAC_ADC"; is_local=yes; e2e_flow=adc; where=Local; where_lc=local ;;
+    cli) login_cmd="$LOGIN_CMD_CLI"; verify_cmd="$VERIFY_CMD_CLI"; is_local=no; e2e_flow=cli; where=Remote; where_lc=remote ;;
+    adc) login_cmd="$LOGIN_CMD_ADC"; verify_cmd="$VERIFY_CMD_ADC"; is_local=no; e2e_flow=adc; where=Remote; where_lc=remote ;;
     *) record "$cred" "error" "refresh.sh does not know credential '$cred'"; return ;;
   esac
 
-  # Per-credential workdir, so the second flow cannot read the first one's
-  # code, URL or result -- and both runs' artifacts survive for debugging.
+  resolve_account "$cred"
+  acct="$RESOLVED_ACCOUNT"
+  if [ -z "$acct" ]; then
+    record "$cred" "error" "Could not read the $where_lc gcloud account"
+    return
+  fi
+
+  # Per-credential workdir, so one flow cannot read another's code, URL or
+  # result -- and every run's artifacts survive for debugging.
   dir="$WORK/$cred"
   mkdir -p "$dir"
   rm -f "$dir"/authfifo "$dir"/authcode.txt "$dir"/gcloud-login.log "$dir"/e2e-url.txt "$dir"/e2e-result.json
@@ -698,12 +645,16 @@ refresh_one() {
     record "$cred" "error" "cannot create fifo in $dir"; return
   fi
 
-  # 1. Start the remote login, holding stdin open. The fifo is what keeps the
-  # remote gcloud alive between printing its URL and receiving the code. ssh
-  # forwards our stdin to it; -T because no pty is needed (verified: the URL
-  # still arrives promptly, ~5-13s).
-  timeout 300 ssh -T -o ClearAllForwardings=yes "$REMOTE" "$login_cmd" \
-    < "$dir/authfifo" > "$dir/gcloud-login.log" 2>&1 &
+  # 1. Start the login, holding stdin open. The fifo keeps gcloud alive between
+  # printing its URL and receiving the code. For remote credentials ssh -T
+  # forwards our stdin with no pty needed.
+  if [ "$is_local" = yes ]; then
+    LOCAL_ADC="$LOCAL_ADC" STATE="$STATE" timeout 300 bash -c "$login_cmd" \
+      < "$dir/authfifo" > "$dir/gcloud-login.log" 2>&1 &
+  else
+    timeout 300 ssh -T -o ClearAllForwardings=yes "$REMOTE" "$login_cmd" \
+      < "$dir/authfifo" > "$dir/gcloud-login.log" 2>&1 &
+  fi
   GPID=$!
   exec 3>"$dir/authfifo"
 
@@ -733,20 +684,19 @@ refresh_one() {
   if [ "$url_seen" != yes ] || [ ! -s "$dir/e2e-url.txt" ]; then
     abort_remote
     if slept_through "$step_t0" 180; then
-      record "$cred" "interrupted" "The Mac slept while waiting for the remote auth URL; retrying next run"
+      record "$cred" "interrupted" "The Mac slept while waiting for the $where_lc auth URL; retrying next run"
       return
     fi
-    record "$cred" "no_auth_url" "Remote gcloud never printed an auth URL in 60s (answered $answered prompt(s)); see $dir/gcloud-login.log"
+    record "$cred" "no_auth_url" "$where gcloud never printed an auth URL in 60s (answered $answered prompt(s)); see $dir/gcloud-login.log"
     return
   fi
 
   # 3. Drive the LOCAL browser. e2e.mjs validates the URL against THIS flow's
-  # exact allowlist before navigating (untrusted: it came from the remote
-  # host), clicks only account-selection and consent, and halts on any
-  # credential prompt rather than answering it.
+  # exact allowlist before navigating, clicks only account-selection and
+  # consent, and halts on any credential prompt rather than answering it.
   step_t0=$(date +%s)
-  REAUTH_FLOW="$cred" \
-  SPIKE_ACCOUNT="$SPIKE_ACCOUNT" \
+  REAUTH_FLOW="$e2e_flow" \
+  SPIKE_ACCOUNT="$acct" \
   REAUTH_WORKDIR="$dir" \
   REAUTH_CDP_URL="$CDP_URL" \
   REAUTH_SHOTS="$STATE/shots/$cred" \
@@ -754,11 +704,11 @@ refresh_one() {
     timeout 200 "$NODE" "$LIB/e2e.mjs" "$dir/e2e-url.txt"
   node_rc=$?
 
-  # 4. Hand the code back to the SAME still-open remote session.
+  # 4. Hand the code back to the SAME still-open login process.
   if [ ! -s "$dir/authcode.txt" ]; then
     abort_remote
     case "$node_rc" in
-      3) record "$cred" "url_rejected" "Remote offered an auth URL that failed validation; refused to navigate"; return ;;
+      3) record "$cred" "url_rejected" "$where gcloud offered an auth URL that failed validation; refused to navigate"; return ;;
       4) record "$cred" "error" "e2e.mjs refused to run: bad REAUTH_FLOW"; return ;;
     esac
     reason="$(python3 -c '
@@ -814,23 +764,27 @@ print(json.load(open(sys.argv[1])).get("error") or "")' "$dir/e2e-result.json" 2
   # 5. Verify, rather than trust the exit code -- but do not ignore it either.
   # A failed code exchange leaves the OLD credential in place, and an old
   # credential that has not died yet still mints a token, so a token check
-  # alone would call that `refreshed`. Exit status comes from the remote
-  # command through ssh (124 if the local timeout fired).
+  # alone would call that `refreshed`. Exit status comes from the login
+  # command (124 if the local timeout fired).
   if [ "$login_rc" -ne 0 ]; then
     # 255 is ssh's own failure: a session that died across a sleep.
-    if [ "$login_rc" -eq 255 ] && slept_through "$step_t0" 260; then
+    if [ "$is_local" = no ] && [ "$login_rc" -eq 255 ] && slept_through "$step_t0" 260; then
       record "$cred" "interrupted" "The Mac slept during the login and the remote session died; retrying next run"
       return
     fi
-    record "$cred" "verify_failed" "Remote $cred login exited $login_rc after the code was delivered; the old credential may still be in place. See $dir/gcloud-login.log"
+    record "$cred" "verify_failed" "$where $cred login exited $login_rc after the code was delivered; the old credential may still be in place. See $dir/gcloud-login.log"
     return
   fi
-  verdict="$(timeout 60 ssh -o ClearAllForwardings=yes "$REMOTE" "$verify_cmd" \
-    2>/dev/null | tr -d '\r' | tail -1)"
-  if [ "$cred" = adc ] && [ "$verdict" = ok ]; then
+  if [ "$is_local" = yes ]; then
+    verdict="$(LOCAL_ADC="$LOCAL_ADC" timeout 60 bash -c "$verify_cmd" 2>/dev/null | tr -d '\r' | tail -1)"
+  else
+    verdict="$(timeout 60 ssh -o ClearAllForwardings=yes "$REMOTE" "$verify_cmd" \
+      2>/dev/null | tr -d '\r' | tail -1)"
+  fi
+  if [ "$e2e_flow" = adc ] && [ "$verdict" = ok ]; then
     grep -q '^gcloud-reauth: rotated=yes' "$dir/gcloud-login.log" || verdict=file_not_rewritten
   fi
-  if [ "$cred" = adc ] && [ "$verdict" = ok ]; then
+  if [ "$e2e_flow" = adc ] && [ "$verdict" = ok ]; then
     qp_mode="$(grep -o 'gcloud-reauth: quota_project=[a-z]*' "$dir/gcloud-login.log" | tail -1 | sed 's/.*=//')"
     case "$qp_mode" in
       kept|none) ;;
@@ -847,21 +801,21 @@ print(json.load(open(sys.argv[1])).get("error") or "")' "$dir/e2e-result.json" 2
       if python3 -c '
 import json,sys
 sys.exit(0 if json.load(open(sys.argv[1])).get("fresh_signin") else 1)' "$dir/e2e-result.json" 2>/dev/null; then
-        record "$cred" "refreshed" "Remote $cred credential is live and freshly minted after a fresh IdP sign-in"
+        record "$cred" "refreshed" "$where $cred credential is live and freshly minted after a fresh IdP sign-in"
       else
         # Not `refreshed`: it does not reset the due clock, and it alerts. With
         # the sign-out forced, this means that mechanism broke -- the same
         # "refreshed, dead hours later" failure this exists to catch.
-        record "$cred" "refreshed_unanchored" "Remote $cred credential is live and new, but the flow did not pass through the IdP, so it expires with an earlier sign-in, possibly within hours. The forced sign-out in e2e.mjs is no longer taking effect"
+        record "$cred" "refreshed_unanchored" "$where $cred credential is live and new, but the flow did not pass through the IdP, so it expires with an earlier sign-in, possibly within hours. The forced sign-out in e2e.mjs is no longer taking effect"
       fi ;;
     file_not_rewritten)
-      record "$cred" "verify_failed" "Login reported no error but the remote ADC refresh token did not change; see $dir/gcloud-login.log" ;;
+      record "$cred" "verify_failed" "Login reported no error but the $where_lc ADC refresh token did not change; see $dir/gcloud-login.log" ;;
     quota_project_lost)
-      record "$cred" "verify_failed" "ADC is live but its previous quota_project_id could not be restored; Vertex calls may bill elsewhere or be refused. Run: gcloud auth application-default set-quota-project <project> on the remote" ;;
+      record "$cred" "verify_failed" "ADC is live but its previous quota_project_id could not be restored; Vertex calls may bill elsewhere or be refused. Run: gcloud auth application-default set-quota-project <project> ($where_lc)" ;;
     quota_project_unknown)
-      record "$cred" "verify_failed" "ADC is live but the remote login wrapper never reported its quota project step; see $dir/gcloud-login.log" ;;
+      record "$cred" "verify_failed" "ADC is live but the $where_lc login wrapper never reported its quota project step; see $dir/gcloud-login.log" ;;
     *)
-      record "$cred" "verify_failed" "Login reported no error but the remote still cannot mint a $cred token (verdict: ${verdict:-none}); see $dir/gcloud-login.log" ;;
+      record "$cred" "verify_failed" "Login reported no error but $where_lc gcloud still cannot mint a $cred token (verdict: ${verdict:-none}); see $dir/gcloud-login.log" ;;
   esac
 }
 
@@ -876,6 +830,7 @@ rm -f "$WORK"/authfifo "$WORK"/authcode.txt   # pre-ADC single-workdir layout
 attempt() {
   local cred handed_off=no
   PENDING=()
+  REMOTE_ACCOUNT_FAILED=no
   for cred in "$@"; do
     if [ "$handed_off" = yes ]; then
       record "$cred" "human_required" "Not attempted: an earlier login is waiting at the IdP sign-in. Sign in there; this run waits ${HUMAN_WAIT}s, then the next hourly run takes over."
@@ -943,15 +898,8 @@ if [ "$HANDED_OFF" = yes ] && [ "$HANDOFF_REASON" = idp_login_required ] \
   fi
 fi
 
-# The remote ADC may have just been replaced: carry it to the Mac now rather
-# than at the next hourly run.
-if [ "$ADC_REFRESHED" = yes ]; then
-  SYNC_FAILED=no   # this sync supersedes the one at the start of the run
-  sync_mac_adc
-fi
-
 if [ "$failed" = no ]; then
   dismiss_alert signin
-  [ "$SYNC_FAILED" = no ] && exit 0
+  exit 0
 fi
 exit 1

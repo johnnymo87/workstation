@@ -3277,6 +3277,46 @@
           echo "darwin-grafana-tunnel: ${toString (builtins.length (builtins.attrNames checks))} passed" > $out
         '';
 
+      # The Mac's cloudbox-dev-tunnel launchd agent uses local ADC via
+      # CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE for IAP auth classification
+      # (org policies block rotating the legacy tunnel SA key).
+      darwin-iap-adc-wiring = let
+        hm = self.homeConfigurations.${mac.hostname}.config;
+        agent = hm.launchd.agents.cloudbox-dev-tunnel or null;
+        config = if agent != null then agent.config or {} else {};
+        lib = devboxPkgs.lib;
+        script = lib.concatStringsSep "\n" (config.ProgramArguments or []);
+        checks = {
+          "cloudbox-dev-tunnel agent enabled" = agent != null && (agent.enable or false);
+          "auth classifier uses CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" =
+            lib.hasInfix "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" script;
+          "auth classifier points at application_default_credentials.json" =
+            lib.hasInfix "application_default_credentials.json" script;
+          "auth classifier drops legacy SA-key message" =
+            !(lib.hasInfix "IAP service-account credential is not usable" script);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "darwin-iap-adc-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "darwin-iap-adc-wiring" { } ''
+          echo "darwin-iap-adc-wiring: ${toString (builtins.length (builtins.attrNames checks))} passed" > $out
+        '';
+
+      # Hermetic unit tests for local-first mac-adc refresh in
+      # assets/gcloud-reauth/refresh.sh and ADC-backed IAP ProxyCommand in
+      # scripts/update-ssh-config.sh.
+      gcloud-reauth-refresh-tests = devboxPkgs.runCommand "gcloud-reauth-refresh-tests" {
+        nativeBuildInputs = with devboxPkgs; [ bash coreutils gawk gnugrep gnused jq python3 ];
+      } ''
+        cd ${self}
+        bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^PASS: 27 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 27 assertions." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # reading-jsm-portal-requests helper: GET-only, token on stdin, comments
       # paged oldest-first to the end. Hermetic (fake curl on PATH).
       jsm-request = devboxPkgs.runCommand "jsm-request-guard" {
@@ -3558,6 +3598,19 @@
     checks.${darwinSystem} = {
       home-mac = self.homeConfigurations.${mac.hostname}.activationPackage;
       darwin-system = self.darwinConfigurations.${mac.hostname}.system;
+      gcloud-reauth-refresh-tests =
+        let darwinPkgs = nixpkgs.legacyPackages.${darwinSystem};
+        in darwinPkgs.runCommand "gcloud-reauth-refresh-tests" {
+          nativeBuildInputs = with darwinPkgs; [ bash coreutils gawk gnugrep gnused jq python3 ];
+        } ''
+          cd ${self}
+          bash users/dev/test-gcloud-reauth-refresh.sh 2>&1 | tee "$TMPDIR/out.txt"
+          grep -q '^PASS: 27 assertions, FAIL: 0$' "$TMPDIR/out.txt" || {
+            echo "GATE FAILURE: gcloud-reauth-refresh suite did not report 27 assertions." >&2
+            exit 1
+          }
+          touch $out
+        '';
     };
 
     # NixOS system configuration

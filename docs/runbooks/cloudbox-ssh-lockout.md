@@ -52,21 +52,28 @@ In order. Stop at the first one that works.
 3. **If IAP itself is what broke**, the firewall is not your problem — check these in order,
    because the failure is almost certainly auth, not network:
 
-   - **Has the tunnel service-account key expired?** It is USER_PROVIDED with a 90-day life
-     and **expires 2026-12-16T22:32:47Z**. This is the single most likely future cause of a
-     total lockout, because IAP is now the only routine path in.
+   - **Has your Mac's local gcloud ADC expired?** Since 2026-12-24 (when org policies
+     `constraints/iam.disableServiceAccountKeyUpload` and `...KeyCreation` blocked rotating
+     the legacy `cloudbox-iap-tunnel` SA key), the IAP ProxyCommand authenticates with your
+     Mac's local `~/.config/gcloud/application_default_credentials.json` via
+     `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`:
 
      ```bash
-     CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config \
-       gcloud iam service-accounts keys list --managed-by=user \
-       --iam-account="cloudbox-iap-tunnel@$CLOUDBOX_GCP_PROJECT.iam.gserviceaccount.com"
+     gcloud auth application-default print-access-token >/dev/null && echo OK || echo EXPIRED
      ```
 
-   - **Is the isolated config intact?** The SA lives in `~/.config/gcloud-tunnel/config`
-     (0700), deliberately separate from your human gcloud account:
+     To refresh it without needing SSH to `cloudbox` first, run `gcloud-reauth-refresh --force`
+     (which refreshes `mac-adc` locally first), or interactively:
 
      ```bash
-     CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud auth list
+     gcloud auth application-default login
+     ```
+
+   - **Is the isolated project config intact?** `~/.config/gcloud-tunnel/config` (0700)
+     pins `[core] project` for `cloudbox` independently of your default `gcloud config`:
+
+     ```bash
+     CLOUDSDK_CONFIG=~/.config/gcloud-tunnel/config gcloud config get-value project
      ```
 
    - **Did you just change an IAM binding?** Propagation takes ~60–90s and a fresh binding
@@ -162,12 +169,11 @@ the instance IP under `allow-mosh` — which is why §2 says not to narrow that 
 
 ## 5. Open actions (human)
 
-1. **Rotate the IAP tunnel service-account key before 2026-12-16T22:32:47Z.** IAP is now the
-   only routine way in, so an expired key is a full lockout with §1.1 (home ISP, WARP off)
-   as the sole fallback. Note the rotation touches **two** cleartext copies of the private
-   key inside `~/.config/gcloud-tunnel/config` — `credentials.db` and
-   `legacy_credentials/<sa>/adc.json` — not one; see
-   `docs/plans/2026-09-17-iap-tunnel-cutover.md`.
+1. ~~**Rotate the IAP tunnel service-account key before 2026-12-16T22:32:47Z.**~~ Superseded
+   2026-12-24: org policies `constraints/iam.disableServiceAccountKeyUpload` and
+   `constraints/iam.disableServiceAccountKeyCreation` prevent rotating the SA key. IAP now
+   authenticates via the Mac's local ADC (`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`), kept
+   fresh locally by `gcloud-reauth-refresh` (`mac-adc` runs before any SSH).
 
 2. **Decide whether to delete `default-allow-ssh`.** It has been disabled, not deleted,
    since 2026-09-13 specifically so §1.4 stays a one-liner. Week-long firewall logs to

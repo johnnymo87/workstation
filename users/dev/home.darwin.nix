@@ -26,9 +26,10 @@ let
   # Google-side IAP outage degrades instead of taking the tunnel down. devbox
   # has one transport and passes nothing.
   #
-  # `iapConfig` is the isolated CLOUDSDK_CONFIG holding the tunnel service
-  # account, used only to tell an expired/broken credential apart from a network
-  # or transport fault.
+  # `iapConfig` is the isolated CLOUDSDK_CONFIG holding cloudbox's GCP project,
+  # and `iapAdc` is the Mac's local gcloud ADC file used via
+  # CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE, used only to tell an expired/broken
+  # credential apart from a network or transport fault.
   #
   # Failures are CLASSIFIED because the previous version could not say why it was
   # retrying, and the outage that motivated this work (a rotated WARP egress IP
@@ -99,7 +100,7 @@ let
                 -W 127.0.0.1:${toString remotePort} "$host"
   '';
 
-  sshTunnelCommand = { host, fallbackHost ? null, iapConfig ? null }: ''
+  sshTunnelCommand = { host, fallbackHost ? null, iapConfig ? null, iapAdc ? null }: ''
     state_file="${config.home.homeDirectory}/Library/Logs/${host}.state"
     fails=0
     delay=10
@@ -164,7 +165,11 @@ let
       # would do next, which is the only reason to distinguish them.
       if ! ${pkgs.curl}/bin/curl -s -m 10 -o /dev/null https://oauth2.googleapis.com/ ; then
         class="network (no route to Google; laptop asleep, offline, or VPN down)"
-    ${lib.optionalString (iapConfig != null) ''
+    ${lib.optionalString (iapAdc != null) ''
+      elif ! env ${lib.optionalString (iapConfig != null) ''CLOUDSDK_CONFIG="${iapConfig}" ''}CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${iapAdc}" ${pkgs.google-cloud-sdk}/bin/gcloud auth print-access-token >/dev/null 2>&1; then
+        class="auth (local gcloud ADC is not usable; run gcloud-reauth-refresh --force or sign in to IdP)"
+    ''}
+    ${lib.optionalString (iapAdc == null && iapConfig != null) ''
       elif ! env CLOUDSDK_CONFIG="${iapConfig}" ${pkgs.google-cloud-sdk}/bin/gcloud auth print-access-token >/dev/null 2>&1; then
         class="auth (IAP service-account credential is not usable; key may have expired)"
     ''}
@@ -302,7 +307,7 @@ lib.mkIf isDarwin {
     # path, whose whole job is to behave correctly on a day you cannot schedule.
     (pkgs.writeShellApplication {
       name = "gcloud-reauth-refresh";
-      runtimeInputs = [ pkgs.openssh pkgs.curl pkgs.coreutils pkgs.python3 pkgs.nodejs pkgs.jq ];
+      runtimeInputs = [ pkgs.openssh pkgs.curl pkgs.coreutils pkgs.python3 pkgs.nodejs pkgs.jq pkgs.google-cloud-sdk ];
       # bashOptions WITHOUT errexit, deliberately. writeShellApplication defaults
       # to `set -euo pipefail`, and both scripts are built on non-zero exits NOT
       # aborting: every failure is meant to reach the logging/notify path at the
@@ -1142,6 +1147,7 @@ lib.mkIf isDarwin {
             host = "cloudbox-tunnel";
             fallbackHost = "cloudbox-tunnel-direct";
             iapConfig = "${config.home.homeDirectory}/.config/gcloud-tunnel/config";
+            iapAdc = "${config.home.homeDirectory}/.config/gcloud/application_default_credentials.json";
           })
         ];
         RunAtLoad = true;
