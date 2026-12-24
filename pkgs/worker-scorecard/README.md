@@ -10,9 +10,9 @@ PR**. Built for the goose rollout's stage-1 measurement (bead
     worker-scorecard goose --json
     worker-scorecard goose --include ses_... --exclude goose:20261117_4
 
-Read-only everywhere: opencode.db and goose's sessions.db are opened `mode=ro`,
-the gateway ledger is SELECTed through psql, lgtm's attribution cache is read,
-and GitHub is queried with `gh api graphql`.
+Read-only everywhere: goose's sessions.db, stall-watch's state.db, and
+agent-wait's waits.db are opened `mode=ro`, the gateway ledger is SELECTed
+through psql, and GitHub is queried with `gh api graphql`.
 
 ## Headline
 
@@ -97,17 +97,29 @@ of it.
 
 ## PRs and outcomes
 
-PR discovery is lgtm's: its attribution cache
-(`~/.local/state/lgtm/shepherd/attribution-cache.json`, written by
-eng-agent-platform's `shepherd/src/prAttribution.ts` and
-`shepherd/src/gooseAttribution.ts` from both stores). For each
-PR any worker has evidence for (a branch-only candidate whose create named no
-`--repo` is found by searching GitHub for my PRs from that head), the scorecard
-applies a port of lgtm's
-`selectAttribution` / `resolveAttribution` against GitHub's `createdAt` and
-`headRefName`, so a PR counts for a worker exactly when lgtm would route that
-PR's wakes to it. Keep the port in step with
-eng-agent-platform's `shepherd/src/prAttribution.ts` (lgtm's own copy is frozen).
+PR discovery reads the wait registry's owner records
+(`~/.local/state/agent-wait/waits.db`, `--waits-db`, written by
+`agent-wait add --pr <owner>/<repo>#<n> --watch`). For each PR (deduplicated
+case-insensitively on `object`, so a PR is counted at most once), winning owner
+precedence is:
+
+1. open `kind = 'owner'` session records;
+2. 90-day age-expired records (`status = 'closed'`, `close_reason = 'expired'`);
+3. `status = 'cancelled'` records only when `closed_at >= mergedAt` (preserving
+   post-merge `--watch` housekeeping while excluding mistaken or pre-merge
+   cancellations).
+
+Superseded records (`close_reason = 'superseded'`) are ignored so handed-off
+PRs credit only the final owner.
+
+**Coverage limits:** only PRs registered with `agent-wait --watch` appear in
+`waits.db` (the transcript-scan fallback and `attribution-cache.json` were
+retired in `eng-agent-platform-0q1b.87`). The registry's earliest owner record
+is `2026-11-15` and consistent registration began around `2026-12-09`; windows
+starting before `2026-12-09` emit a warning, and any counted worker with spend
+and zero owned PRs is listed in the warnings so unregistered PRs cannot
+silently inflate `$/merged PR`. Closed owner records are also garbage-collected
+by `agent-wait` 90 days after closing (`OWNER_KEEP_DAYS` + `CLOSED_KEEP_DAYS`).
 
 Per PR, from GitHub:
 

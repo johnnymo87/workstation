@@ -5,9 +5,9 @@ both harnesses (opencode and goose), with a per-arm headline of total $ / merged
 Bead workstation-6w7i.4 (stage-1 measurement for moving worker launches to goose).
 See README.md for the cost basis and every heuristic, and why each one is there.
 
-Read-only against every store it touches: goose's sessions.db is
-opened `mode=ro`, the gateway ledger is SELECTed through psql, lgtm's attribution
-cache is read, and GitHub is queried through `gh api graphql`.
+Read-only against every store it touches: goose's sessions.db, stall-watch's
+state.db, and agent-wait's waits.db are opened `mode=ro`, the gateway ledger is
+SELECTed through psql, and GitHub is queried through `gh api graphql`.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ except Exception:  # pragma: no cover
     ET = None
 
 DEFAULT_GOOSE_DB = os.path.expanduser("~/.local/share/goose/sessions/sessions.db")
-DEFAULT_LGTM_CACHE = os.path.expanduser("~/.local/state/lgtm/shepherd/attribution-cache.json")
+DEFAULT_WAITS_DB = os.path.expanduser("~/.local/state/agent-wait/waits.db")
 DEFAULT_PSQL = "docker exec -i dev-postgres-1 psql -U aigateway -d aigateway"
 
 GOOSE_PREFIX = "goose:"
@@ -531,13 +531,21 @@ def fetch_gemini_ledger(session_ids: Iterable[str], psql: str, run=subprocess.ru
 
 
 # --------------------------------------------------------------------------
-# PR attribution: lgtm's cache + a port of its selection rules
+# PR ownership: agent-wait waits.db owner records (eng-agent-platform-0q1b.89)
 # --------------------------------------------------------------------------
-# Source: ~/projects/eng-agent-platform/shepherd/src/prAttribution.ts (selectAttribution,
-# resolveAttribution, attributionMatchesPr). Keep in step with it.
 
-CREATED_AT_SKEW_MS = 5_000
-WEAK_EVIDENCE_MAX_PART_MS = 10 * 60_000
+_OWNER_PR_RE = re.compile(r"^pr:([^/\s]+/[^#\s]+)#([1-9]\d*)$")
+# Earliest owner record in waits.db is 2026-11-15, and workers did not register
+# `--watch` consistently until 2026-12-09 (the date anchored in eap#709).
+OWNER_COVERAGE_FROM_DATE = "2026-12-09"
+OWNER_COVERAGE_FROM_MS = int(dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+@dataclass(frozen=True)
+class OwnerRecord:
+    waiter: str
+    status: str  # "open" | "expired" | "cancelled"
+    closed_at_ms: int | None = None
 
 
 def _parse_iso_ms(s: str | None) -> int | None:
@@ -549,88 +557,58 @@ def _parse_iso_ms(s: str | None) -> int | None:
         return None
 
 
-def _strict(c: dict) -> bool:
-    return (c.get("evidence") or "url") == "url"
+def load_pr_owners(path: str, warnings: list[str]) -> dict[tuple[str, int], OwnerRecord] | None:
+    """Read PR -> winning OwnerRecord from agent-wait's waits.db (mode=ro).
 
+    Returns None (and appends a warning) when the store is missing or unreadable.
+    Precedence per PR (case-insensitive on repo, matching agentwait/cli.py):
+      1. `status='open'`
+      2. `status='closed'` with `close_reason='expired'` (90-day age expiry)
+      3. `status='cancelled'` (counted in attribute_prs only if cancelled at or
+         after `mergedAt`, preserving post-merge housekeeping while excluding
+         mistaken `--watch` cancellations)
+    Superseded records (`close_reason='superseded'`) are ignored so handed-off
+    PRs are credited once. Tie-breaker within a tier: `(created_at DESC, id DESC)`.
+    """
+    if not os.path.exists(path):
+        warnings.append(f"no agent-wait store at {path}: PRs not counted")
+        return None
+    try:
+        con = _ro(path)
+        try:
+            rows = con.execute(
+                "SELECT id, object, waiter, status, close_reason, created_at, closed_at "
+                "FROM wait "
+                "WHERE kind = 'owner' AND waiter_kind = 'session' "
+                "AND (status = 'open' OR (status = 'closed' AND close_reason = 'expired') OR status = 'cancelled')"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        warnings.append(f"agent-wait store unreadable at {path} ({e}): PRs not counted")
+        return None
 
-def select_attribution(cands: list[dict] | None, pr_created_at: str | None) -> tuple[dict | None, str | None]:
-    pool = [c for c in (cands or []) if _strict(c)]
-    if not pool:
-        return None, "none"
-    created = _parse_iso_ms(pr_created_at)
-    if created is None:
-        return None, "no-created-at"
-
-    def latest(xs):
-        best, tied = None, False
-        for c in xs:
-            if best is None or c["createdAt"] > best["createdAt"]:
-                best, tied = c, False
-            elif c["createdAt"] == best["createdAt"] and c["rootSessionId"] != best["rootSessionId"]:
-                tied = True
-        return best, tied
-
-    best, tied = latest([c for c in pool if c["createdAt"] <= created])
-    if best is None:
-        best, tied = latest([c for c in pool if created >= c["createdAt"] - CREATED_AT_SKEW_MS])
-    if best is None:
-        return None, "foreign"
-    if tied:
-        return None, "ambiguous"
-    return best, None
-
-
-def _created_during(created: int, start: int, end: int | None) -> bool:
-    return (
-        isinstance(end, int)
-        and end - start <= WEAK_EVIDENCE_MAX_PART_MS
-        and created >= start - CREATED_AT_SKEW_MS
-        and created <= end + CREATED_AT_SKEW_MS
-    )
-
-
-def resolve_attribution(cache: dict, repo: str, number: int, pr_created_at: str | None, head: str | None = None):
-    cands = (cache.get("candidates") or {}).get(f"{repo}#{number}")
-    pick, refused = select_attribution(cands, pr_created_at)
-    if pick or refused in ("ambiguous", "no-created-at"):
-        return pick, refused
-    created = _parse_iso_ms(pr_created_at)
-    if created is None:
-        return pick, refused
-    fits = [c for c in (cands or []) if c.get("evidence") == "loose-url" and _created_during(created, c["createdAt"], c.get("endedAt"))]
-    for b in ((cache.get("branchCandidates") or {}).get(head) or []) if head else []:
-        if b.get("branch") != head or (b.get("repo") is not None and b.get("repo") != repo):
+    best: dict[tuple[str, int], tuple[tuple[int, int, str], str, OwnerRecord]] = {}
+    for r in rows:
+        m = _OWNER_PR_RE.match(r["object"] or "")
+        waiter = (r["waiter"] or "").strip()
+        if not m or not waiter:
             continue
-        if not _created_during(created, b["createdAt"], b.get("endedAt")):
-            continue
-        fits.append({**b, "repo": repo, "prNumber": number, "evidence": "branch"})
-    if not fits:
-        return pick, refused
-    if len({c["rootSessionId"] for c in fits}) > 1:
-        return None, "ambiguous"
-    return max(fits, key=lambda c: c["createdAt"]), None
-
-
-def cache_root_id(c: dict) -> str:
-    """The cache's root id in session-tags' form (goose ids are prefixed)."""
-    rid = c["rootSessionId"]
-    return GOOSE_PREFIX + rid if c.get("harness") == "goose" and not rid.startswith(GOOSE_PREFIX) else rid
-
-
-def candidate_prs(cache: dict, workers: set[str]) -> tuple[set[tuple[str, int]], set[tuple[str | None, str]]]:
-    """PR keys and (repo, branch) heads any worker has evidence for."""
-    keys: set[tuple[str, int]] = set()
-    for k, cands in (cache.get("candidates") or {}).items():
-        if any(cache_root_id(c) in workers for c in cands):
-            repo, _, n = k.rpartition("#")
-            keys.add((repo, int(n)))
-    heads: set[tuple[str | None, str]] = set()
-    for branch, bs in (cache.get("branchCandidates") or {}).items():
-        for b in bs:
-            if cache_root_id(b) in workers:
-                # repo None: the create named no --repo; GitHub is searched by head.
-                heads.add((b.get("repo"), branch))
-    return keys, heads
+        repo, num = m.group(1), int(m.group(2))
+        if r["status"] == "open":
+            tier, norm_status = 2, "open"
+        elif r["status"] == "closed" and r["close_reason"] == "expired":
+            tier, norm_status = 1, "expired"
+        else:
+            tier, norm_status = 0, "cancelled"
+        closed_at = r["closed_at"]
+        closed_at_ms = int(closed_at) * 1000 if closed_at is not None else None
+        key = (repo.lower(), num)
+        rank = (tier, int(r["created_at"] or 0), str(r["id"] or ""))
+        prev = best.get(key)
+        if prev is None or rank > prev[0]:
+            best[key] = (rank, repo, OwnerRecord(waiter, norm_status, closed_at_ms))
+    return {(repo, num): rec for (_, num), (_, repo, rec) in best.items()}
 
 
 # --------------------------------------------------------------------------
@@ -659,19 +637,6 @@ class GitHub:
         owner, name = repo.split("/", 1)
         q = f"query($o:String!,$n:String!,$num:Int!){{repository(owner:$o,name:$n){{pullRequest(number:$num){{{_PR_FIELDS}}}}}}}"
         return ((self._graphql(q, o=owner, n=name, num=number).get("repository") or {}).get("pullRequest"))
-
-    def prs_for_head(self, repo: str, branch: str) -> list[dict]:
-        owner, name = repo.split("/", 1)
-        q = (f"query($o:String!,$n:String!,$b:String!){{repository(owner:$o,name:$n){{"
-             f"pullRequests(headRefName:$b,first:10){{nodes{{{_PR_FIELDS}}}}}}}}}")
-        return ((self._graphql(q, o=owner, n=name, b=branch).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
-
-    def search_heads(self, branch: str) -> list[tuple[str, int]]:
-        """(repo, number) of PRs I authored from this head branch, any repo."""
-        q = ("query($q:String!){search(query:$q,type:ISSUE,first:20){nodes{... on PullRequest"
-             "{number repository{nameWithOwner}}}}}")
-        nodes = self._graphql(q, q=f"is:pr author:@me head:{branch}")["search"]["nodes"]
-        return [(n["repository"]["nameWithOwner"], n["number"]) for n in nodes if n]
 
     def search_prs(self, query: str) -> list[dict]:
         q = "query($q:String!){search(query:$q,type:ISSUE,first:30){nodes{... on PullRequest{number title body createdAt}}}}"
@@ -716,37 +681,24 @@ def check_reverted(gh: GitHub, repo: str, pr: dict) -> bool:
     return False
 
 
-def attribute_prs(cache: dict, workers: set[str], gh: GitHub, warnings: list[str]) -> dict[str, list[dict]]:
-    """worker id -> [PR facts], only PRs lgtm's rules attribute to that worker."""
-    keys, heads = candidate_prs(cache, workers)
-    nodes: dict[tuple[str, int], dict] = {}
-    for repo, n in sorted(keys):
+def attribute_prs(owners: dict[tuple[str, int], OwnerRecord], workers: set[str], gh: GitHub, warnings: list[str]) -> dict[str, list[dict]]:
+    """worker id -> [PR facts], for PRs owned by that worker in agent-wait."""
+    out: dict[str, list[dict]] = {}
+    for (repo, n), rec in sorted(owners.items()):
+        root = rec.waiter
+        if root not in workers:
+            continue
         try:
             node = gh.pr(repo, n)
         except Exception as e:  # noqa: BLE001
             warnings.append(f"{repo}#{n}: GitHub lookup failed ({e}); PR not counted")
             continue
-        if node:
-            nodes[(repo, n)] = node
-    for repo, branch in sorted(heads, key=lambda h: (h[0] or "", h[1])):
-        try:
-            if repo:
-                for node in gh.prs_for_head(repo, branch):
-                    nodes.setdefault((repo, node["number"]), node)
-            else:
-                for r, n in gh.search_heads(branch):
-                    if (r, n) not in nodes and (node := gh.pr(r, n)):
-                        nodes[(r, n)] = node
-        except Exception as e:  # noqa: BLE001
-            warnings.append(f"{repo or '*'} head {branch}: GitHub lookup failed ({e})")
-    out: dict[str, list[dict]] = {}
-    for (repo, n), node in sorted(nodes.items()):
-        pick, _ = resolve_attribution(cache, repo, n, node.get("createdAt"), node.get("headRefName"))
-        if not pick:
+        if not node:
             continue
-        root = cache_root_id(pick)
-        if root not in workers:
-            continue
+        if rec.status == "cancelled":
+            merged_ms = _parse_iso_ms(node.get("mergedAt"))
+            if merged_ms is None or rec.closed_at_ms is None or rec.closed_at_ms < merged_ms:
+                continue
         facts = {"repo": repo, "number": n, "title": node.get("title") or "", **pr_outcome(node)}
         facts["reverted"] = False
         if facts["state"] == "merged":
@@ -894,7 +846,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--exclude", action="append", default=[], help="never count this root id")
     p.add_argument("--json", action="store_true")
     p.add_argument("--goose-db", default=DEFAULT_GOOSE_DB)
-    p.add_argument("--lgtm-cache", default=DEFAULT_LGTM_CACHE)
+    p.add_argument("--waits-db", default=DEFAULT_WAITS_DB, help="agent-wait waits.db (PR owner records)")
     p.add_argument("--sw-state", default=DEFAULT_SW_STATE, help="stall-watch state.db (renamed programs' coordinators)")
     p.add_argument("--psql", default=DEFAULT_PSQL, help="command that runs psql against the aigateway DB")
     a = p.parse_args(argv)
@@ -957,14 +909,21 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, gh: GitHub | None
     ledger = fetch_gemini_ledger(tree_ids, a.psql, run)
     if ledger is None:
         warnings.append("gateway ledger unavailable: all Gemini priced from the card")
-    cache = {}
-    if os.path.exists(a.lgtm_cache):
-        with open(a.lgtm_cache) as f:
-            cache = json.load(f)
-    else:
-        warnings.append(f"no lgtm attribution cache at {a.lgtm_cache}: PRs not counted")
-    prs = attribute_prs(cache, {s.worker_id for s in everyone}, gh or GitHub(run), warnings) if cache else {}
+    owners = load_pr_owners(a.waits_db, warnings)
+    if owners is not None and start < end and start < OWNER_COVERAGE_FROM_MS:
+        warnings.append(
+            f"window starts before {OWNER_COVERAGE_FROM_DATE}: agent-wait owner records are incomplete "
+            f"before then (earliest owner 2026-11-15); earlier PRs may be missing and $/merged PR inflated"
+        )
+    prs = attribute_prs(owners, {s.worker_id for s in everyone}, gh or GitHub(run), warnings) if owners else {}
     rows = [build_row(s, ledger, prs.get(s.worker_id, []), warnings) for s in sessions]
+    if owners is not None:
+        no_pr = [r.worker_id for r in sorted(rows, key=lambda r: r.created_ms) if r.total_usd > 0 and not r.prs]
+        if no_pr:
+            warnings.append(
+                f"{len(no_pr)} worker(s) with spend have no owned PR in waits.db ({', '.join(no_pr)}): "
+                f"any PRs opened without agent-wait --watch are not counted"
+            )
     # Shown, not counted: what was left out, so a reviewer can see its weight.
     ex_rows = {i: build_row(s, ledger, prs.get(i, []), []) for i, s in excluded_sessions.items()}
     excluded = [(i, f"{why}; ${ex_rows[i].total_usd:.2f}, {len(ex_rows[i].prs)} PR(s)" if i in ex_rows else why)
