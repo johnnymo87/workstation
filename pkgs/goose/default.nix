@@ -162,9 +162,9 @@
 #   For 1M context models (Opus 5.5), 1.54 compacted at 0.8 * 1M = 800k tokens; 225k
 #   would compact ~3.5x earlier for long sessions. 1.54 does not read
 #   GOOSE_AUTO_COMPACT_TOKEN_LIMIT (it read GOOSE_AUTO_COMPACT_THRESHOLD instead).
-#   The port to 1.60 kept 800k; since 2026-12-25 the limit is 250k, set only in
+#   To preserve 1.54 behaviour, GOOSE_AUTO_COMPACT_TOKEN_LIMIT = "800000" is set in
 #   gooseConfigSettings in users/dev/goose-config.nix (enforced in ~/.config/goose/config.yaml
-#   for CLI and serve across all hosts), which has the reasoning.
+#   for CLI and serve across all hosts) and in goose-serve Environment.
 #
 # WHY A PINNED RELEASE AND NO AUTO-BUMP. The pigeon goose runner depends on
 # measured facts about the ACP server: the /acp path, ?token= auth, the

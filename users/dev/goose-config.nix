@@ -94,17 +94,10 @@ let
   gooseConfigSettings = {
     GOOSE_SUBAGENT_ROLES_DIR = "${config.home.homeDirectory}/${gooseRolesDeployPath}/roles";
     GOOSE_SUBAGENT_DEFAULT_RECIPE = "${config.home.homeDirectory}/${gooseRolesDeployPath}/unscoped.yaml";
-    # Cap the context of every session and delegate: goose compacts before the
-    # next model call once the context passes min(0.8 x window, this). It was
-    # 800000 (1.54's behaviour), so busy sessions and delegates, which
-    # stall-watch's idle nudge (200k, top-level only) never reaches, grew to 800k.
-    # Replaying devbox 2026-12-23..25, 225k-300k are within ~15% of each other.
-    # A session that goes idle between 200k and 250k still gets the nudge, which
-    # has it save its own state first; one that passes 250k mid-turn gets goose's
-    # summary alone. Sessions with rolling memory (coordinators) skip this limit.
-    # Set only here, not in goose-serve's env: env would win, and goose re-reads
-    # config.yaml every turn, so a change here needs no serve restart.
-    GOOSE_AUTO_COMPACT_TOKEN_LIMIT = "250000";
+    # Upstream 1.60 defaults auto-compact to 225k tokens (min(0.8, limit/context)).
+    # Preserve 1.54 behaviour (0.8 x 1M = 800k on Opus 1M) for long sessions.
+    # Inert on 1.54 (which read GOOSE_AUTO_COMPACT_THRESHOLD instead).
+    GOOSE_AUTO_COMPACT_TOKEN_LIMIT = "800000";
     # Conversation trash (fork patch 27): messages removed by honk /undo,
     # truncate or /clear stay restorable this many days, then are purged.
     # Jonathan, 2026-12-04: 7, not the fork's 30. Here rather than in
