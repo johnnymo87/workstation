@@ -712,9 +712,9 @@ in
         # Goose requires a non-empty key; cfp-shaper discards it and TeamClaude
         # injects the OAuth token from the active personal Max account.
         "ANTHROPIC_API_KEY=teamclaude-managed"
-        # Preserve 1.54 auto-compact threshold (0.8 * 1M context = 800k tokens on Opus)
-        # instead of 1.60's default 225k limit. Inert on 1.54.
-        "GOOSE_AUTO_COMPACT_TOKEN_LIMIT=800000"
+        # GOOSE_AUTO_COMPACT_TOKEN_LIMIT is deliberately not set here: env beats
+        # config.yaml, so it would pin the serve to a stale value until a restart.
+        # It lives in users/dev/goose-config.nix, which goose re-reads every turn.
 
         # Tool-shell environment (non-interactive git defaults), matching cloudbox.
         "GIT_EDITOR=:"
