@@ -98,6 +98,14 @@ let
     # Preserve 1.54 behaviour (0.8 x 1M = 800k on Opus 1M) for long sessions.
     # Inert on 1.54 (which read GOOSE_AUTO_COMPACT_THRESHOLD instead).
     GOOSE_AUTO_COMPACT_TOKEN_LIMIT = "800000";
+    # Context notice (fork patch 34, patched-1.64.0.4+; older gooses ignore the
+    # key): past this many tokens goose asks a session or delegate, mid-turn, to
+    # self-compact, and asks again, more firmly, every 50k. It never forces it.
+    # Jonathan, 2026-12-25: a repeated request at 250k, not a hard cap there.
+    # Only here, never in goose-serve's env: env wins over config.yaml, which is
+    # re-read every turn, so changing this needs no serve restart. "0" is off.
+    # Bead workstation-jagk.
+    GOOSE_CONTEXT_NOTICE_TOKENS = "250000";
     # Conversation trash (fork patch 27): messages removed by honk /undo,
     # truncate or /clear stay restorable this many days, then are purged.
     # Jonathan, 2026-12-04: 7, not the fork's 30. Here rather than in
