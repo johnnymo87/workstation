@@ -587,7 +587,7 @@ if [ -n "$oc_aa" ]; then
   assert_exit 1 "$(run_goose 'goose:2026;rm')" 'goose: malformed goose id is rejected (exit 1)'
   assert_exit 1 "$(run_goose 'goose:')" 'goose: empty goose id is rejected (exit 1)'
   assert_exit 1 "$(run_goose 'goose:abc')" 'goose: non-numeric goose id is rejected (exit 1)'
-  fake_honk "[ \"\$1 \$2\" = 'list --json' ] || exit 9; echo '[{\"sessionId\":\"20261019_8\",\"cwd\":\"/x\",\"archivedAt\":null}]'"
+  fake_honk "[ \"\$1 \$2 \$3 \$4\" = 'list --json --ids 20261019_7' ] || exit 9; echo '[{\"sessionId\":\"20261019_8\",\"cwd\":\"/x\",\"archivedAt\":null}]'"
   assert_exit 3 "$(OC_AA_GOOSE_GRACE_SECS=1 run_goose 'goose:20261019_7')" 'goose: a session honk does not list is not found (exit 3, no front-door probe)'
   echo 0 >"$goose_tmp/count"
   fake_honk "c=\$(cat '$goose_tmp/count' 2>/dev/null || echo 0); echo \$((c + 1)) >'$goose_tmp/count'; echo '[{\"sessionId\":\"20261019_7\",\"cwd\":\"/x\",\"archivedAt\":\"2026-10-19T00:00:00Z\"}]'"
