@@ -25,6 +25,7 @@
     ./em-curator-held-alert.nix
     ./em-persona-curator.nix
     ./em-deps-triage.nix
+    ./em-npc-scan.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
     ./home.darwin.nix
