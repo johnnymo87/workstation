@@ -150,6 +150,14 @@
 #      compaction does not end a delegate's turn. Also latest_prompt in
 #      oi-kit-agent compaction/layout.rs skips these messages
 #      (johnnymo87/goose#72, patched-1.64.0.4+, workstation-jagk).
+#  35. paged session export: extend _goose/unstable/session/export with optional
+#      limit (>= 1, turn-boundary aligned to is_turn_kickoff) and opaque before
+#      (v1:<created_timestamp>:<id> keyset cursor on idx_messages_session_created),
+#      returning hasMore, nextBefore, totalMessages, and (on tail fetches where
+#      before is omitted) clientPromptCount; advertise pagedExport: 1 in
+#      initialize _meta.goose. Self-contained in session/paged_export.rs and
+#      acp/server/paged_export.rs (johnnymo87/goose#74, patched-1.64.0.5+,
+#      workstation-6w7i.27.30, honk-9qf.67).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
