@@ -46,7 +46,8 @@
 #      session's warm cached prefix with standalone fallback on overflow/empty/
 #      tool-call/output-limit (johnnymo87/goose#55, patched-1.62.0.1; opt out
 #      with GOOSE_STANDALONE_COMPACTION=true). GOOSE_SELF_COMPACT=false still
-#      read to opt out; never offered to recipe sessions or subagents.
+#      read to opt out; never offered to retry recipes, or to schema recipes
+#      that are not delegates.
 #  12. Rolling memory (off unless configured per session or by env): folds
 #      older history into a first-person memory at turn start. Rewritten as a
 #      pre-inference Operation (R12, commits f03cbbe2d, e2b5080dd) and ported
@@ -139,6 +140,16 @@
 #      Cloud Vertex, skips location fallback on thinking signature/binding 400s,
 #      and retries once with strip_thinking_history=true on mid-session rewrite
 #      binding 400s (johnnymo87/goose#70, patched-1.64.0.3+, workstation-6w7i.27.27).
+#  34. context notice: ContextNoticeOperation (ops_context_notice.rs) asks a
+#      session past GOOSE_CONTEXT_NOTICE_TOKENS (config.yaml only, never
+#      goose-serve's env; unset or 0 is off) to self-compact mid-turn, repeating
+#      more firmly every 50K; nothing is forced. Extends patch 11: delegates get
+#      self_compact_and_resume, it works again in a turn after 50K of growth,
+#      turns accumulate across compactions (oi-kit-agent max_turns.rs budget
+#      text), a delegate's resume prompt restates its task, and a failed
+#      compaction does not end a delegate's turn. Also latest_prompt in
+#      oi-kit-agent compaction/layout.rs skips these messages
+#      (johnnymo87/goose#72, patched-1.64.0.4+, workstation-jagk).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
