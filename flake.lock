@@ -225,11 +225,11 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1798283465,
-        "narHash": "sha256-v96Ogre7G08Lel7t9FmoA6wY9BNdAzddHjeiHJkfJgg=",
+        "lastModified": 1798284436,
+        "narHash": "sha256-OPxaHTfd3wQh2pw7W1eW6CRnNm0IH8DR6BrlrKYvlts=",
         "owner": "johnnymo87",
         "repo": "honk",
-        "rev": "047de6be9f0466699aefdb68ec8cf8b6c9faedad",
+        "rev": "2c062a725b6d3f7befea8b56842608600cfd2be5",
         "type": "github"
       },
       "original": {

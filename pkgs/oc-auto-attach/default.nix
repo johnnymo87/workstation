@@ -398,7 +398,7 @@ ${builtins.readFile ./canonical-path.sh}
 
       while :; do
         list_rc=0
-        list_json="$(timeout "$call_timeout" "$honk_bin" list --json 2>"$honk_err")" || list_rc=$?
+        list_json="$(timeout "$call_timeout" "$honk_bin" list --json --ids "$goose_id" 2>"$honk_err")" || list_rc=$?
         if [ "$list_rc" -ne 0 ]; then
           last_rc=2
           last_log="honk list --json failed (exit $list_rc): $(head -n 3 "$honk_err" | tr '\n' ' ')"
