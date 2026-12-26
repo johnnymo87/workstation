@@ -1,6 +1,6 @@
 ---
 name: preparing-for-compaction
-description: Use when the user wants to compact and continue, or when context is getting long and work needs to survive compaction — prepares durable context and a resumption prompt, then calls self_compact_and_resume
+description: Use when the user wants to compact and continue, or when a <context-notice> asks you to compact, or when context is getting long and work needs to survive compaction — prepares durable context and a resumption prompt, then calls self_compact_and_resume
 ---
 
 # Preparing for Compaction
@@ -35,17 +35,19 @@ Compaction has two parts, and understanding both keeps you from doing redundant 
 
 4. **Draft and apply a resumption prompt.** Draft a concise message for the post-compaction session and pass it as the `prompt` argument to the `self_compact_and_resume` tool. See "Resumption Prompt Shape" below. Call the tool **alone**, as the last thing you do in the step, and **read its result**.
 
-   If the tool is not in your tool list, fall back to printing the prompt for the user to paste after `/compact` (in honk chat).
+   If the tool is not in your tool list, fall back to printing the prompt for the user to paste after `/compact` (in honk chat). Interactive sessions only: a delegate or recipe session without the tool just continues.
 
 ## How self_compact_and_resume works in goose
 
 `self_compact_and_resume` is built into the agent loop:
 - Returns "Compaction runs right after this step; your prompt will be the next user message." Compaction then runs **within the same turn**: the summary replaces your context, the human sees "Context self-compacted.", and your prompt arrives as the next user message. Keep working from it; there is no new turn to wait for, and nothing for the human to do.
 - **Restate the original request in the prompt.** Self-requested compaction does not carry the user's last message forward verbatim; if the prompt does not say what you were asked to do, you will not know.
-- **At most once per turn.** A second call in the same turn returns "Already self-compacted in this turn" — carry on from the resume prompt. Never answer a resume prompt by compacting again.
-- **Failures are visible, not silent, and they end the turn.** If the tool result is an error, nothing was armed. If compaction fails or is skipped, goose ends the turn with a notice ("Self-compaction failed: <reason>. Context unchanged; the resume prompt was not delivered:" or "Self-compaction skipped: the turn limit was reached…") followed by your prompt. You see it on your next turn: your context is intact and you never resumed, so act on the human's new message. You may call the tool again then; the once-per-turn limit resets.
-- **Not routine.** goose already compacts on its own at about 80% of the context window and on overflow. Self-compact only when the user asks, or at a real breakpoint where your resume prompt adds direction — never as a precaution because "tokens remaining" looks low.
-- **Not offered** in recipe sessions (response schema / `final_output`, or retry), in subagents, with providers that manage their own context, or when the server sets `GOOSE_SELF_COMPACT=false` (a call there returns "self_compact_and_resume is not available in this session"). In subagents and recipe sessions there is no human to type `/compact`, so don't print a paste-prompt — just continue; automatic compaction still covers overflow. In an interactive session the human's `/compact` (in honk chat, the `/compact` command) compacts without resuming: the next message comes from them.
+- **Again in the same turn only after 50K tokens of growth.** An earlier second call returns an error saying self-compaction already ran in this turn — carry on from the resume prompt. Never answer a resume prompt by compacting again.
+- **Context notices.** Past 250K tokens goose adds a `<context-notice>` after a tool result, and repeats it more firmly every 50K. It is automatic, not a message from the user, and it is a request: at the next clean point, do steps 1-4 of the process above, quickly. If you are a few calls from done, finish instead. If there is a good reason to carry on, say so in one line, in the same message as your next tool call (a message without a tool call ends the turn).
+- **Failures are visible, not silent, and outside a delegate they end the turn.** If the tool result is an error, nothing was armed. If compaction fails or is skipped, goose ends the turn with a notice ("Self-compaction failed: <reason>. Context unchanged; the resume prompt was not delivered:" or "Self-compaction skipped: the turn limit was reached…") followed by your prompt. You see it on your next turn: your context is intact and you never resumed, so act on the human's new message. You may call the tool again then; a new turn resets the limit. If compaction fails in a delegate (subagent), it instead gets "Self-compaction failed and your context is unchanged" and carries on in the same turn; the turn-limit skip still ends it.
+- **Not routine.** goose already compacts on its own at about 80% of the context window and on overflow. Self-compact only when the user or a context notice asks, or at a real breakpoint where your resume prompt adds direction — never as a precaution because "tokens remaining" looks low.
+- **In a delegate** (subagent), if the tool is in your list, it works the same way. goose repeats your task and the `final_output` requirement after your resume prompt, so spend the prompt on findings so far, with file:line evidence, and what is left to do. If you cannot write files, skip steps 2-3 and let the prompt run longer than usual (hard limit 16,000 characters). The turn limit still counts the whole turn.
+- **Not offered** in other recipe sessions (response schema / `final_output`, or retry), with providers that manage their own context, or when the server sets `GOOSE_SELF_COMPACT=false` (a call there returns "self_compact_and_resume is not available in this session"). In a delegate or recipe session without the tool there is no human to type `/compact`, so don't print a paste-prompt — just continue; automatic compaction still covers overflow. In an interactive session the human's `/compact` (in honk chat, the `/compact` command) compacts without resuming: the next message comes from them.
 
 ## What to Persist (durable storage, step 2)
 
