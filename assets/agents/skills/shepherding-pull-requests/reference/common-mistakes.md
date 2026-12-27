@@ -10,16 +10,16 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   you. Each pass also spends GitHub API quota every session shares (devbox's
   REST quota hit 0/5000 on 2026-12-01 with agent polling a suspected consumer).
 - **Scheduling a wake, or using `agent-wait add --until` improperly, on your
-  own PR.** Same watch, paid twice — and `agent-wait` has no green-CI or
-  run-completion condition. Sole exception: one self-wake retry when
-  `gh run rerun` returns HTTP 403 on a still-running/cancelling run that has no
-  pending always-run aggregate check to re-wake you via `lgtm-shepherd`
-  (`SKILL.md`, "On a shepherd wake" step 3). For your own PR use `--watch`
-  (never `--until merged`, `closed`, or `feedback`). The only `--until` allowed
-  on your own PR is `--until approved`, registered at PR open alongside
-  `--watch`, and only when your instructions explicitly require acting on
-  approval (since `lgtm-shepherd` sends `landable` to the human rather than
-  waking the agent).
+  own PR.** Same watch, paid twice — and `agent-wait` has no green-CI
+  condition. For your own PR use `--watch` (never `--until merged`, `closed`,
+  or `feedback`). The only `--until` allowed on your own PR is
+  `--until approved`, registered at PR open alongside `--watch`, and only when
+  your instructions explicitly require acting on approval (since `lgtm-shepherd`
+  sends `landable` to the human rather than waking the agent). Use
+  `--run <owner>/<repo>#<run_id>` (or one `--at` fallback where `--run` is
+  unsupported) only when `gh run rerun` returns HTTP 403 on a
+  still-running/cancelling run that has no pending always-run aggregate check
+  to re-wake you via `lgtm-shepherd` (`SKILL.md`, "On a shepherd wake" step 3).
 - **Polling another PR instead of registering `agent-wait`.** When your work
   waits on another PR merging or getting approved, register
   `agent-wait add --pr <owner>/<repo>#<n> --until merged` (`scheduling-wakes`)
