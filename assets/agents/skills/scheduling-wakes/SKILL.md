@@ -43,6 +43,7 @@ you get one wake carrying your note and what it saw:
 
 ```bash
 agent-wait add --pr acme/infra#6630 --note "rebase #6551 onto main, undraft it"   # --until merged (default) | closed | approved | feedback
+agent-wait add --run owner/repo#99887766 --note "if conclusion != success, run: gh run rerun 99887766 --repo owner/repo --failed"   # fires once on any completion; exits 1 if already completed; rejects --until/--keep
 agent-wait add --slack <permalink of your own question> --keep --note "apply the reviewer's choice of fix"
 agent-wait add --slack <DM or channel id, e.g. D0123ABCD> --from <user id> --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."   # new messages and thread replies
 agent-wait add --whatsapp --since <timestamp from whatsapp_send_message> --note "read the reply with whatsapp_read_messages and continue"   # devbox only; or --after-id <incoming msg id>
@@ -56,17 +57,17 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   when the wait stops mattering; `list --mine` and `show <id>` read them back.
 - **Your own PR is the shepherd's, not a wait:** its CI, threads, conflicts, a
   moved base, and its merge all reach you already, and `landable` goes to the
-  human. No timed wake (sole exception: one retry wake when `gh run rerun`
-  returns 403 on a still-running/cancelling run that has no pending always-run
-  aggregate check to trigger another `lgtm-shepherd` wake), no CI polling, and
-  for `agent-wait` use `--watch` (`shepherding-pull-requests`) — never `--until
-  merged`, `closed`, or `feedback`. The only `--until` allowed on your own PR is
-  `--until approved` (registered at PR open alongside `--watch`, since it only
-  fires on approvals submitted after registration), and only when your
-  instructions explicitly require acting after approval arrives (since
-  `landable` never wakes an agent). Another PR merging, even one of ours, is a
-  wait, unless your PR is stacked on it: the shepherd's `base_merged` wake
-  covers that rebase.
+  human. No timed wake, no CI polling, and for `agent-wait` use `--watch`
+  (`shepherding-pull-requests`) — never `--until merged`, `closed`, or
+  `feedback`. The only `--until` allowed on your own PR is `--until approved`
+  (registered at PR open alongside `--watch`, since it only fires on approvals
+  submitted after registration), and only when your instructions explicitly
+  require acting after approval arrives (since `landable` never wakes an agent).
+  `--run <owner>/<repo>#<run_id>` is allowed only when `gh run rerun` returns
+  403 on a still-running/cancelling run with no pending always-run aggregate
+  check to trigger another `lgtm-shepherd` wake. Another PR merging, even one of
+  ours, is a wait, unless your PR is stacked on it: the shepherd's `base_merged`
+  wake covers that rebase.
 - **Slack:** register right after posting, with the permalink of *your own
   question*, so a reply that lands first still fires. `--from <user id>` limits
   it to the person you asked. Pass `--keep` for a back-and-forth (without it the
