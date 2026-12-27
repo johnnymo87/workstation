@@ -11,14 +11,16 @@ session that opened one when it needs work. So the job is to open the PR well,
 leave it in a state where someone is on the hook, end the turn, and do the work
 each wake brings.
 
-**Do not poll your own PR.** No `sleep` loop around `gh pr view` or
-`gh pr checks`, no `gh pr checks --watch` or `gh run watch`, and no
-`swarm_schedule` wake. For `agent-wait`, use `--watch` (never `--until merged`,
-`closed`, or `feedback`; the only `--until` allowed on your own PR is
-`--until approved`, and only when your instructions explicitly require acting
-on approval). A red CI, a reviewer's thread, a conflict, a moved base, or a
-merge already wakes you. Polling pays for a watch that already exists and
-spends the GitHub API quota every session shares.
+**Do not poll your own PR.** No `sleep` loop around `gh pr view`, `gh pr checks`,
+or `gh run view`, no `gh pr checks --watch` or `gh run watch`, and no
+`swarm_schedule` wake (sole exception: one short retry when `gh run rerun`
+returns 403 on a still-running/cancelling run that has no always-run aggregate
+check to trigger another shepherd wake, see below). For `agent-wait`, use
+`--watch` (never `--until merged`, `closed`, or `feedback`; the only `--until`
+allowed on your own PR is `--until approved`, and only when your instructions
+explicitly require acting on approval). A red CI, a reviewer's thread, a
+conflict, a moved base, or a merge already wakes you. Polling pays for a watch
+that already exists and spends the GitHub API quota every session shares.
 
 ## Workflow
 
@@ -197,6 +199,25 @@ repos, which hosts), the wake budget, and how to check it is working:
    shepherd stops at three wakes per commit, so a further re-run could fail
    unseen for 3 days). If trunk itself is red, say so and stop. Put the payload's
    `X-Shepherd-Wake: <owner>/<repo>#<n>` trailer on each commit.
+   - **If `gh run rerun` returns HTTP 403 because the workflow run is still
+     running/cancelling:** GitHub refuses re-runs until all sibling jobs in that
+     run finish. Do **not** sleep-poll, retry `gh run rerun` in the same turn,
+     or push an empty commit. Instead, check whether the workflow has a pending
+     always-run aggregate check (e.g. `CI Passed`) that will complete as
+     `FAILURE` when the run ends:
+     - **If yes:** end the turn with **no** `swarm_schedule` wake — when that
+       aggregate check fails at run completion, `lgtm-shepherd` sees a new
+       failing check on the same head and re-wakes you (within its 2 re-wakes
+       per head budget).
+     - **If no** (only `CANCELLED` or passing sibling jobs remain, so no new
+       failing check will trigger `lgtm-shepherd`): schedule **one** self-wake
+       (`swarm_schedule(after: ...)` — or for a pull-mode worker,
+       `agent-wait add --at "$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)" --note '<payload>'`) sized
+       to the remaining jobs (e.g. `4m30s` if already cancelling, longer if
+       sibling jobs are still running normally) with a self-contained payload
+       naming the repo, PR, and `gh run rerun <run_id> --failed`, then end the
+       turn. On that wake, run the re-run once; if it still returns 403, report
+       it to the human instead of rescheduling again.
 4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human
    alike. Each gets accept, push back or escalate (`receiving-code-review`);
@@ -224,11 +245,19 @@ without `-q` or `| tail`, and check again.
 
 - **Waiting on CI on your own PR:** Do not wait in-turn (`sleep`, `gh pr checks --watch`,
   `gh run watch`, repeated `gh pr view`), do not schedule a `swarm_schedule`
-  wake, and do not register `agent-wait` (it has no green-CI condition). Even if
-  your next step depends on that CI result, do any independent work first, then
-  **end the turn** and report plainly what is paused on which check: a red
-  result wakes you, and a merge notice arrives if auto-merge lands it, while
-  green CI alone wakes nobody.
+  wake (sole exception: one retry wake when a still-running/cancelling run
+  rejects `gh run rerun` with 403 **and** has no pending always-run aggregate
+  check to re-wake you via `lgtm-shepherd`), and do not register `agent-wait`
+  (it has no green-CI or run-completion condition). Even if your next step
+  depends on that CI result, do any independent work first, then **end the
+  turn** and report plainly what is paused on which check: a red result wakes
+  you, and a merge notice arrives if auto-merge lands it, while green CI alone
+  wakes nobody.
+- **Unrelated turns while your PR is pending:** Do not call `gh` on your PR
+  "while you're awake" when a turn is about something else, and do not use
+  `gh pr view`/`gh pr diff` for facts local `git` already knows (branch, `HEAD`,
+  changed files). The shepherd is watching the PR; every extra `gh` call spends
+  the shared GitHub API quota.
 - **Waiting on another PR:** Do not poll it. Register it with `agent-wait` and
   end the turn:
   ```bash
@@ -272,7 +301,9 @@ use the REST endpoint above to distinguish bots from humans and check
 | "The wake says work it to a stopping point; a push with unseen CI isn't one" | Pushed, threads answered and resolved, reviewers re-requested is the stopping point |
 | "I'll wait on colleague PR #N in a short loop" | Register `agent-wait add --pr <owner>/<repo>#N --until merged` and end the turn |
 | "lgtm-shepherd will wake me once lgtm approves so I can enqueue" | `landable` goes to the human, not to you. Use `agent-wait add --pr <owner>/<repo>#N --until approved` if your instructions require acting on approval |
-| "A wake in 30 minutes, to be safe" | The shepherd is the safety net. No wakes for your own PR |
+| "A wake in 30 minutes, to be safe" | The shepherd is the safety net. No wakes for your own PR (sole exception: one retry after `gh run rerun` 403 on a still-running/cancelling run with no pending aggregate check) |
+| "`gh run rerun` returned 403 because the run is still running/cancelling; I'll sleep 30s and retry" | No sleep loop and no in-turn retry. If an always-run aggregate check (e.g. `CI Passed`) is pending, end the turn and let `lgtm-shepherd` re-wake you when it fails; otherwise schedule one `swarm_schedule` retry sized to remaining jobs and end the turn |
+| "I'm awake for another question; I'll run `gh pr view` to check my PR or its branch/files" | Use local `git` for branch/diff/files and leave your pending PR to the shepherd; zero `gh` calls on unrelated turns |
 | "I'll leave thread resolution to the reviewer" | Reply in-thread and resolve every thread yourself (only human-decision escalations stay open) |
 | "Green and answered; done" | Check someone is on the hook (step 6) |
 
