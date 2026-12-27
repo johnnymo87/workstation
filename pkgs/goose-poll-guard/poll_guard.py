@@ -936,8 +936,12 @@ def build_redirect_message(wait_kind: str, rule: str, sleep_sec: float, loop_bud
             "wakes you on CI failure, review feedback, or conflicts (`load_skill('shepherding-pull-requests')`). "
             "For SOMEONE ELSE's PR, run `agent-wait add --pr <owner/repo#N> --until merged` "
             "(or `approved`/`feedback`) and end your turn (`load_skill('scheduling-wakes')`). "
-            "For a standalone CI/pipeline run (no PR), call "
-            "`swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')` and end your turn."
+            "For a GitHub Actions workflow run (standalone run, or a still-running/cancelling run on your own PR "
+            "where `gh run rerun` returned 403 and no pending always-run aggregate check will wake you), run "
+            "`agent-wait add --run <owner>/<repo>#<run_id> --deadline +3h --deadline-wakes --note '<conditional next step>'` "
+            "and end your turn; if a stale checkout prints `unrecognized arguments: --run`, register one timed fallback "
+            "(`agent-wait add --at <RFC3339> --note '<same note>'`, or `swarm_schedule` if `agent-wait` predates the relay) "
+            "and report that the checkout needs `git pull --ff-only`."
         )
     if wait_kind == "slack_jira_poll":
         return (
