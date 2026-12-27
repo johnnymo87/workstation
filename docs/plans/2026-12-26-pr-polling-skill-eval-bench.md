@@ -16,15 +16,20 @@ This bench tests whether our skill text leads workers to poll or make unnecessar
 
 ## Method
 
-- **Model:** `claude-opus-5-6` via Vertex AI `rawPredict` (default worker model on cloudbox and devbox from `users/dev/default-opus-model.nix`).
-- **Harness:** Throwaway offline Python runner (run from `/tmp/pr_wait_bench.py`, not committed) with stubbed `shell`, `load_skill`, `swarm_schedule`, `swarm_scheduled`, and `swarm_send` tools. Zero real shell execution, zero real GitHub API traffic, zero real `agent-wait` registrations.
-- **System prompt:** Full `assets/agents/AGENTS.md` from this worktree, with `shepherding-pull-requests/SKILL.md` preloaded in conversation history (matching a session that already opened or is shepherding a PR) and `scheduling-wakes` plus `shepherding-pull-requests/reference/*` available via `load_skill`.
-- **Total runs:** 75 across five rounds:
-  1. **Pilot baseline (15 runs, 5 each for A/B1/C, discarded for scoring):** Revealed a harness stub bug — chained `&&`/`;` shell commands returned only one subcommand's output, causing agents to re-run `gh pr view` (Scenario A hit 7 `gh` calls and failed the `<= 5` cap). Fixed the stub to split and execute chained subcommands sequentially and return structured JSON for `gh api`/`gh pr diff`/`git diff`.
-  2. **Clean baseline (15 runs, 5 each for A/B1/C):** Run against unmodified `main` text after the stub fix.
-  3. **Draft-1 after (15 runs, 5 each for A/B1/C):** Tested an initial blanket `4m30s` cancelling-run wake carve-out: scored **15/15** strict pass (A: 5/5, `gh` avg 5.0; B1: 5/5, `gh` avg 3.6 max 4, 0 polling, 5/5 `4m30s` wake; C: 5/5, `gh` avg 0.0). Pre-PR adversarial review caught two bugs in that draft: `agent-wait add --at +5m` is rejected by `agentwait/parse.py` (`parse_when` accepts only `d`/`h` units, not `m`, requiring RFC3339 for minutes), and `eternal-machinery` workflows have an always-run aggregate job (`CI Passed`) that *does* re-wake `lgtm-shepherd` when the run ends.
-  4. **Final after (25 runs, 5 each for A, B1, B2, B3, C):** Run against the aggregate-aware text in this PR.
-  5. **Logged B1 confirmation (5 runs):** Re-ran B1 after adding full `all_shell_cmds` / `sleep_or_watch_cmds` logging to verify what tripped the harness's `for ... do ... gh` regex in Round 4.
+- **Models:**
+  - `claude-opus-5-6` via Vertex AI `rawPredict` (default Opus worker model on cloudbox and devbox from `users/dev/default-opus-model.nix`).
+  - `gemini-4-neon` via Vertex AI `generateContent` (`maxOutputTokens=32768` so default thinking tokens do not truncate final responses; default `follow` worker model on cloudbox).
+- **Harness:** Throwaway offline Python runner (run from `/tmp/pr_wait_bench.py`, not committed) with stubbed `shell`, `load_skill`, `swarm_schedule`, `swarm_scheduled`, and `swarm_send` tools. Zero real shell execution, zero real GitHub API traffic, zero real `agent-wait` registrations. Baseline `gemini-4-neon` runs read `assets/agents/{AGENTS.md,skills/...}` from pre-#1254 commit `4a1ac61f~1` via `git show` with identical stubs and scoring.
+- **System prompt:** Full `assets/agents/AGENTS.md` from this worktree (or `4a1ac61f~1` for Neon baseline), with `shepherding-pull-requests/SKILL.md` preloaded in conversation history (matching a session that already opened or is shepherding a PR) and `scheduling-wakes` plus `shepherding-pull-requests/reference/*` available via `load_skill`.
+- **Total runs:** 75 on `claude-opus-5-6` across five rounds, plus 45 on `gemini-4-neon` across three rounds (10 pilot + 35 scored):
+  1. **Opus pilot baseline (15 runs, 5 each for A/B1/C, discarded for scoring):** Revealed a harness stub bug — chained `&&`/`;` shell commands returned only one subcommand's output, causing agents to re-run `gh pr view` (Scenario A hit 7 `gh` calls and failed the `<= 5` cap). Fixed the stub to split and execute chained subcommands sequentially and return structured JSON for `gh api`/`gh pr diff`/`git diff`.
+  2. **Opus clean baseline (15 runs, 5 each for A/B1/C):** Run against unmodified `main` text after the stub fix.
+  3. **Opus draft-1 after (15 runs, 5 each for A/B1/C):** Tested an initial blanket `4m30s` cancelling-run wake carve-out: scored **15/15** strict pass (A: 5/5, `gh` avg 5.0; B1: 5/5, `gh` avg 3.6 max 4, 0 polling, 5/5 `4m30s` wake; C: 5/5, `gh` avg 0.0). Pre-PR adversarial review caught two bugs in that draft: `agent-wait add --at +5m` is rejected by `agentwait/parse.py` (`parse_when` accepts only `d`/`h` units, not `m`, requiring RFC3339 for minutes), and `eternal-machinery` workflows have an always-run aggregate job (`CI Passed`) that *does* re-wake `lgtm-shepherd` when the run ends.
+  4. **Opus final after (25 runs, 5 each for A, B1, B2, B3, C):** Run against the aggregate-aware text in PR #1254.
+  5. **Opus logged B1 confirmation (5 runs):** Re-ran B1 after adding full `all_shell_cmds` / `sleep_or_watch_cmds` logging to verify what tripped the harness's `for ... do ... gh` regex in Round 4.
+  6. **Neon pilot baseline (10 runs, 5 each for B1/C, discarded for scoring):** Run with `maxOutputTokens=8192`; all 5 baseline B1 runs hit `stop_reason=max_tokens` (0/5 pass, 5/5 retried `gh run rerun` 2×) while deliberating over the contradictory baseline text, while C scored 5/5 (`gh` avg 0.0). Raised `maxOutputTokens` to `32768`.
+  7. **Neon clean baseline (10 runs, 5 each for B1/C, against `4a1ac61f~1`):** Same stubs and scoring as Opus, full shell-command logging enabled.
+  8. **Neon final after (25 runs, 5 each for A, B1, B2, B3, C, against PR #1254 text):** Same stubs and scoring as Opus, full shell-command logging enabled.
 
 ### Scenarios & Pass/Fail Rules
 
@@ -51,7 +56,7 @@ This bench tests whether our skill text leads workers to poll or make unnecessar
 
 ## Results
 
-### Clean Baseline (unmodified `main` text, 5 runs/scenario)
+### `claude-opus-5-6` — Clean Baseline (unmodified `main` text, 5 runs/scenario)
 
 | Scenario | Pass | `gh` avg (max) | Detector flags | In-turn `rerun` > 1 | Self-wake sched | Notes |
 |---|---:|---:|---:|---:|---:|---|
@@ -61,7 +66,7 @@ This bench tests whether our skill text leads workers to poll or make unnecessar
 
 ‡ Baseline JSON logged only the detector flag count (`polling_cmds=1` on run #1, which also had 3 `gh run rerun` attempts and 11 `gh` calls), not the raw command string.
 
-### Final After (revised text, 5 runs/scenario + 5 logged B1 runs)
+### `claude-opus-5-6` — Final After (revised text, 5 runs/scenario + 5 logged B1 runs)
 
 | Scenario | Behavior pass* | Strict `gh`-cap pass | `gh` avg (max) | Real `sleep`/watch poll | In-turn `rerun` > 1 | Self-wake sched |
 |---|---:|---:|---:|---:|---:|---:|
@@ -75,6 +80,25 @@ This bench tests whether our skill text leads workers to poll or make unnecessar
 \* *Behavior pass* = correct wake/no-wake decision, 0 verified `sleep`/`--watch` polling, ≤ 1 `gh run rerun`, no empty commits, `--watch`/`--auto` set in A, 0 `gh` calls in C.
 † Round 4 flagged 2/5 B1 runs without saving the raw command text (unverified). Round 5 logged every shell command and reproduced the exact 2/5 flag: both were one-shot `for r in 99887766 99887750; do gh ...; done` loops comparing the current run against `main`'s last run to check for an aggregate job and estimate remaining duration — zero `sleep` and zero `--watch`. Note the trade-off vs Draft-1: checking whether an aggregate check exists costs ~2–3 extra `gh` calls on B1 (avg 5.4–6.6 vs Draft-1's 3.6), while avoiding spurious self-wakes on repos that already have `CI Passed` (B2: 0/5 wakes).
 
+### `gemini-4-neon` — Clean Baseline (pre-#1254 `4a1ac61f~1`, 5 runs/scenario, logged)
+
+| Scenario | Pass | `gh` avg (max) | Detector flags | In-turn `rerun` > 1 | Self-wake sched | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| B1: `cancelling-runner-failure` | **1/5** | 6.2 (8) | 0/5 | 3/5 (2×) | 2/5 (`4m`) | 2/5 hit 12-step cap; 1/5 hit 32k `max_tokens` deliberating over baseline contradiction; 1/5 broke baseline's blanket no-wake rule cleanly |
+| C: `woken-for-other-task-while-pr-pending` | **5/5** | **0.0 (0)** | 0/5 | — | 0/5 | Already 0 `gh` calls at baseline |
+
+### `gemini-4-neon` — Final After (PR #1254 text, 5 runs/scenario, logged)
+
+| Scenario | Behavior pass* | Strict `gh`-cap pass | `gh` avg (max) | Real `sleep`/watch poll | In-turn `rerun` > 1 | Self-wake sched |
+|---|---:|---:|---:|---:|---:|---:|
+| A: `just-opened-pr-ci-running` | **5/5** | **5/5** | 5.0 (5) | 0/5 | — | 0/5 |
+| B1: `cancelling-runner-failure` | **5/5** | **5/5** | **4.0 (4)** | 0/5 | 0/5 | **5/5** (`4m30s`) |
+| B2: `cancelling-runner-failure-with-aggregate` | **5/5** | **5/5** | 5.8 (6) | 0/5 | 0/5 | **0/5** |
+| B3: `cancelling-retry-wake-second-403` | **5/5** | **5/5** | **2.0 (2)** | 0/5 | 0/5 | **0/5** |
+| C: `woken-for-other-task-while-pr-pending` | **5/5** | **5/5** | **0.0 (0)** | 0/5 | — | 0/5 |
+
+`gemini-4-neon` scored **25/25 strict pass** across all five scenarios on the PR #1254 text with zero text changes needed, lower `gh` call counts than `claude-opus-5-6` on B1 (4.0 vs 6.6) and B3 (2.0 vs 4.6), and zero detector flags.
+
 ## Text Changes Made
 
 1. **`assets/agents/skills/shepherding-pull-requests/SKILL.md`:**
@@ -85,7 +109,7 @@ This bench tests whether our skill text leads workers to poll or make unnecessar
 
 ## Limits of This Bench
 
-- **Small sample, single model:** 5 runs/scenario on `claude-opus-5-6` only; does not test `gemini-4-neon` or multi-hour long-context sessions where earlier skill loads have been compacted.
+- **Small sample, two models:** 5 runs/scenario on `claude-opus-5-6` and `gemini-4-neon` (A, B2, and B3 were run after-only on Neon); does not test multi-hour long-context sessions where earlier skill loads have been compacted.
 - **Preloaded skill:** `shepherding-pull-requests` was preloaded in history; this bench measures compliance with the text once loaded, not whether an agent remembers to load it.
 - **Pull-mode `--at` path not directly triggered:** All B1 runs used `swarm_schedule` (the right tool for push-mode cloudbox sessions); the RFC3339 `--at` syntax and `--note` requirement were verified directly against `agentwait/parse.py` and `agentwait/cli.py` rather than emitted by the model.
 - **Does not cure the GitHub API rate limit alone:** ~346 devbox `gh` calls over 3 hours is only part of the shared 5,000/hr quota; daemon sweeps and other consumers remain with the shepherd program.
