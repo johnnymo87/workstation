@@ -212,7 +212,7 @@ repos, which hosts), the wake budget, and how to check it is working:
      - **If no** (only `CANCELLED` or passing sibling jobs remain, so no new
        failing check will trigger `lgtm-shepherd`): schedule **one** self-wake
        (`swarm_schedule(after: ...)` — or for a pull-mode worker,
-       `agent-wait add --at "$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)"`) sized
+       `agent-wait add --at "$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)" --note '<payload>'`) sized
        to the remaining jobs (e.g. `4m30s` if already cancelling, longer if
        sibling jobs are still running normally) with a self-contained payload
        naming the repo, PR, and `gh run rerun <run_id> --failed`, then end the
