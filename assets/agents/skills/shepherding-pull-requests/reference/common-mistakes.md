@@ -16,8 +16,9 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   `--until approved`, registered at PR open alongside `--watch`, and only when
   your instructions explicitly require acting on approval (since `lgtm-shepherd`
   sends `landable` to the human rather than waking the agent). Use
-  `--run <owner>/<repo>#<run_id>` only when `gh run rerun` returns HTTP 403 on
-  a still-running/cancelling run that has no pending always-run aggregate check
+  `--run <owner>/<repo>#<run_id>` (or one `--at` fallback where `--run` is
+  unsupported) only when `gh run rerun` returns HTTP 403 on a
+  still-running/cancelling run that has no pending always-run aggregate check
   to re-wake you via `lgtm-shepherd` (`SKILL.md`, "On a shepherd wake" step 3).
 - **Polling another PR instead of registering `agent-wait`.** When your work
   waits on another PR merging or getting approved, register

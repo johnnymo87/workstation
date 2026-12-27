@@ -16,9 +16,9 @@ or `gh run view`, no `gh pr checks --watch` or `gh run watch`, and no
 `swarm_schedule` wake. For `agent-wait`, use `--watch` (never `--until merged`,
 `closed`, or `feedback`; the only `--until` allowed on your own PR is
 `--until approved`, and only when your instructions explicitly require acting
-on approval; `--run <owner>/<repo>#<run_id>` is allowed only when `gh run rerun`
-returns 403 on a still-running/cancelling run with no pending aggregate check,
-see below). A red CI, a reviewer's thread, a conflict, a moved base, or a merge
+on approval; `--run <owner>/<repo>#<run_id>` — or one `--at` fallback where
+`--run` is unsupported — is allowed only when `gh run rerun` returns 403 on a
+still-running/cancelling run with no pending aggregate check, see below). A red
 already wakes you. Polling pays for a watch that already exists and spends the
 GitHub API quota every session shares.
 
@@ -213,14 +213,23 @@ repos, which hosts), the wake budget, and how to check it is working:
        failing check will trigger `lgtm-shepherd`): register a run-completion
        wait and end the turn:
        ```bash
-       agent-wait add --run <owner>/<repo>#<run_id> \
-         --note "if conclusion != success, run: gh run rerun <run_id> --repo <owner>/<repo> --failed"
+       agent-wait add --run <owner>/<repo>#<run_id> --deadline +3h --deadline-wakes \
+         --note "PR <owner>/<repo>#<n>, head <sha>: if the PR is open and still on that head and the run's conclusion is not success, run once: gh run rerun <run_id> --repo <owner>/<repo> --failed. Otherwise do nothing. If the deadline passed, report the stuck run to the human."
        ```
        `--run` also accepts a GitHub Actions run URL, fires once on any
-       completion (including success — keep the `--note` conditional), rejects
-       `--until` and `--keep`, and exits 1 at add time if the run has already
-       completed (in which case run `gh run rerun` once immediately). On the
-       wake, run `gh run rerun` once; if it still returns 403, report it to the
+       completion (including success or a cancel caused by a newer push, so keep
+       the note's PR/head/conclusion conditions), and rejects `--until` and
+       `--keep`. Exit 1 has several causes — read stderr:
+       - *"already completed"*: apply the note's conditions now (only re-run if
+         the PR is open, still on `<sha>`, and conclusion is not success).
+       - *"unrecognized arguments: --run"* (stale devbox/macOS checkout):
+         register one timed fallback (`agent-wait add --at "$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)" --note '<same note>'`,
+         or `swarm_schedule` if `agent-wait` itself predates the relay) and
+         report that the checkout needs `git pull --ff-only`.
+       - *Exit 6* (relayed timeout): do not re-run the add (`scheduling-wakes`).
+       - *Any other failure*: report it to the human.
+       On the wake, apply the note's conditions and run `gh run rerun` at most
+       once; if it still returns 403 or the deadline passed, report it to the
        human instead of registering another wait.
 4. **Verify the push** (below) before citing it.
 5. **Reply to every thread in the thread, then resolve it**, bot and human

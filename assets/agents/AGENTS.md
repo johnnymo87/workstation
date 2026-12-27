@@ -39,8 +39,9 @@ and for `agent-wait` use `--watch` (never `--until merged`, `closed`, or
 `feedback` — the only `--until` allowed on your own PR is `--until approved`,
 and only when your instructions explicitly require acting after approval
 arrives, because `lgtm-shepherd` sends `landable` to the human only;
-`--run <owner>/<repo>#<run_id>` is allowed only when `gh run rerun` returns 403
-on a still-running/cancelling run with no pending aggregate check). See
+`--run <owner>/<repo>#<run_id>` — or one `--at` fallback where `--run` is
+unsupported — is allowed only when `gh run rerun` returns 403 on a
+still-running/cancelling run with no pending aggregate check). See
 `shepherding-pull-requests`.
 
 ## Superpowers Overrides

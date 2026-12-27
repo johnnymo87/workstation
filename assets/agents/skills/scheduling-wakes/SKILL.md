@@ -43,7 +43,7 @@ you get one wake carrying your note and what it saw:
 
 ```bash
 agent-wait add --pr acme/infra#6630 --note "rebase #6551 onto main, undraft it"   # --until merged (default) | closed | approved | feedback
-agent-wait add --run owner/repo#99887766 --note "if conclusion != success, run: gh run rerun 99887766 --repo owner/repo --failed"   # fires once on any completion; exits 1 if already completed; rejects --until/--keep
+agent-wait add --run owner/repo#99887766 --deadline +3h --deadline-wakes --note "PR owner/repo#N, head <sha>: if still open on that head and conclusion != success, run: gh run rerun 99887766 --repo owner/repo --failed"   # fires once on any completion; refuses if already completed; rejects --until/--keep
 agent-wait add --slack <permalink of your own question> --keep --note "apply the reviewer's choice of fix"
 agent-wait add --slack <DM or channel id, e.g. D0123ABCD> --from <user id> --keep --since <when you asked> --deadline +12h --deadline-wakes --note "..."   # new messages and thread replies
 agent-wait add --whatsapp --since <timestamp from whatsapp_send_message> --note "read the reply with whatsapp_read_messages and continue"   # devbox only; or --after-id <incoming msg id>
@@ -63,10 +63,10 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   (registered at PR open alongside `--watch`, since it only fires on approvals
   submitted after registration), and only when your instructions explicitly
   require acting after approval arrives (since `landable` never wakes an agent).
-  `--run <owner>/<repo>#<run_id>` is allowed only when `gh run rerun` returns
-  403 on a still-running/cancelling run with no pending always-run aggregate
-  check to trigger another `lgtm-shepherd` wake. Another PR merging, even one of
-  ours, is a wait, unless your PR is stacked on it: the shepherd's `base_merged`
+  `--run <owner>/<repo>#<run_id>` (or one `--at` fallback where `--run` is
+  unsupported) is allowed only when `gh run rerun` returns 403 on a
+  still-running/cancelling run with no pending always-run aggregate check to
+  trigger another `lgtm-shepherd` wake. Another PR merging, even one of ours, is
   wake covers that rebase.
 - **Slack:** register right after posting, with the permalink of *your own
   question*, so a reply that lands first still fires. `--from <user id>` limits
@@ -132,7 +132,9 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   exit 2 there means that host's eng-agent-platform checkout is missing or
   predates the relay (stderr says "runs on cloudbox only"): use
   `swarm_schedule`, and for a stale checkout say in your report that it needs
-  `git pull --ff-only`.
+  `git pull --ff-only`. Similarly, exit 1 with `unrecognized arguments: --run`
+  means the local checkout predates `--run`: fall back to one `--at` wait and
+  note that the checkout needs `git pull --ff-only`.
 - **Exit 6 means do NOT re-run.** A relayed `add` or `cancel` that times out
   exits 6: it was sent to cloudbox and its outcome is unknown, and a re-run
   with a relative `--at` or `--deadline` registers a duplicate. Run
