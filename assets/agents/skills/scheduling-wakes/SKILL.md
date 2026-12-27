@@ -56,14 +56,17 @@ agent-wait add --at 2026-11-18T09:00-05:00 --note "11/18 cutoff: re-run the vari
   when the wait stops mattering; `list --mine` and `show <id>` read them back.
 - **Your own PR is the shepherd's, not a wait:** its CI, threads, conflicts, a
   moved base, and its merge all reach you already, and `landable` goes to the
-  human. No timed wake, no CI polling, and for `agent-wait` use `--watch`
-  (`shepherding-pull-requests`) — never `--until merged`, `closed`, or
-  `feedback`. The only `--until` allowed on your own PR is `--until approved`
-  (registered at PR open alongside `--watch`, since it only fires on approvals
-  submitted after registration), and only when your instructions explicitly
-  require acting after approval arrives (since `landable` never wakes an
-  agent). Another PR merging, even one of ours, is a wait, unless your PR is
-  stacked on it: the shepherd's `base_merged` wake covers that rebase.
+  human. No timed wake (sole exception: one short `swarm_schedule(after:
+  "4m30s", ...)` when `gh run rerun` returns 403 on a still-cancelling run,
+  since neither `lgtm-shepherd` nor `agent-wait` wakes on run completion), no CI
+  polling, and for `agent-wait` use `--watch` (`shepherding-pull-requests`) —
+  never `--until merged`, `closed`, or `feedback`. The only `--until` allowed on
+  your own PR is `--until approved` (registered at PR open alongside `--watch`,
+  since it only fires on approvals submitted after registration), and only when
+  your instructions explicitly require acting after approval arrives (since
+  `landable` never wakes an agent). Another PR merging, even one of ours, is a
+  wait, unless your PR is stacked on it: the shepherd's `base_merged` wake
+  covers that rebase.
 - **Slack:** register right after posting, with the permalink of *your own
   question*, so a reply that lands first still fires. `--from <user id>` limits
   it to the person you asked. Pass `--keep` for a back-and-forth (without it the

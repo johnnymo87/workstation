@@ -34,12 +34,13 @@ compacted away why it was scheduled. If you are waiting on something checkable
 `agent-wait add` instead of polling with wakes (it runs on cloudbox; devbox and
 macOS relay to it, and exit 6 there means "sent, do not re-run"). See
 `scheduling-wakes`.
-**A PR you opened is the exception:** no `swarm_schedule` wake, no CI polling,
-and for `agent-wait` use `--watch` (never `--until merged`, `closed`, or
-`feedback` — the only `--until` allowed on your own PR is `--until approved`,
-and only when your instructions explicitly require acting after approval
-arrives, because `lgtm-shepherd` sends `landable` to the human only). See
-`shepherding-pull-requests`.
+**A PR you opened is the exception:** no `swarm_schedule` wake (sole exception:
+one short self-wake when `gh run rerun` returns 403 on a still-cancelling run),
+no CI polling, and for `agent-wait` use `--watch` (never `--until merged`,
+`closed`, or `feedback` — the only `--until` allowed on your own PR is
+`--until approved`, and only when your instructions explicitly require acting
+after approval arrives, because `lgtm-shepherd` sends `landable` to the human
+only). See `shepherding-pull-requests`.
 
 ## Superpowers Overrides
 
