@@ -20,7 +20,21 @@ A nightly systemd timer (`disk-cleanup.timer`) runs at 3 AM on cloudbox and hand
 **View last run:** `journalctl --user -u disk-cleanup.service --since today`
 **Manual trigger:** `systemctl --user start disk-cleanup.service`
 
-The sections below cover what the timer does NOT handle, plus devbox/macOS manual cleanup.
+## Automated Cleanup (devbox)
+
+Devbox has no `disk-cleanup`. It has narrower timers instead (`users/dev/disk-cleanup.nix`, `users/dev/em-scratch-db-gc.nix`):
+
+| Timer | What it removes |
+|---|---|
+| `em-worktree-sweep` (01:40) | eternal-machinery worktrees that are clean and not named or used by a session: 2 days idle once the PR merged, 14 days idle with no commit of their own. Rehearse: `EM_WORKTREE_SWEEP_DRY_RUN=1 ~/.local/bin/em-worktree-sweep` |
+| `em-test-db-gc` (hourly) | `cartography_test<x>` databases on the test Postgres (5444) unused for 3 days. A dropped one comes back with `mix ecto.create` and `mix ecto.migrate`. Rehearse: `~/.local/bin/em-test-db-gc`. Keep one for good: `COMMENT ON DATABASE x IS 'em-scratch-db-gc: keep (why)'` |
+| `em-scratch-db-gc` (hourly) | Scratch and worktree databases on the dev Postgres (5434) unused for 14 days |
+| `venv-sweep` (02:15) | Idle worktrees' devenv Python venvs |
+| `tmp-scratch-sweep` | Stale scratch directories in `/tmp` |
+
+Each says what it kept and why in `journalctl --user -u <name>`.
+
+The sections below cover what the timers do NOT handle, plus macOS manual cleanup.
 
 ## Quick Assessment
 

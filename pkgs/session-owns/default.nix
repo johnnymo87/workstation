@@ -3,7 +3,8 @@
 # users/dev/disk-cleanup.nix paste the same file in as sessionOwnsPy, so there
 # is exactly one definition of a live session (bd workstation-6w7i.19).
 #
-#   session-owns [--goose-db P] [--claims-dir D] [--active-seconds N] PATH
+#   session-owns [--goose-db P] [--claims-dir D] [--active-seconds N]
+#                [--mention-seconds N] PATH
 #   (--opencode-db / --opencode-missing accepted as ignored compatibility flags)
 #
 # Prints "session <who>", "free" or "unknown <why>"; exits 0, 1 or 2.

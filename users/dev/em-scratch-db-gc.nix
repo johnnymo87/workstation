@@ -76,6 +76,23 @@
 # counts as the server being down (exit 0, one line); any other failure to
 # connect (authentication, missing role, too many clients) exits 1.
 #
+# THE SECOND INSTANCE, em-test-db-gc (eternal-machinery bead g0khi). Every
+# MIX_TEST_PARTITION leaves a database on the test-only Postgres, :5444
+# (em-test-postgres.nix), and nothing dropped them: 359 went by hand on
+# 2026-12-27. ~/.local/bin/em-test-db-gc is this same script with fixed
+# settings:
+#   - it can never reach :5434. It connects through the test cluster's own
+#     socket directory, and with EM_SCRATCH_DB_DATA_DIR set every psql call,
+#     the DROP's included, first checks in its own session that the server's
+#     port and data directory are the expected ones and fails otherwise;
+#   - EM_SCRATCH_DB_TESTS_ONLY narrows the allowlist to cartography_test<x>.
+#     Upper case counts too there (mix creates the partition as typed). Plain
+#     cartography_test, the main checkout's, is denylisted above. CI runs its
+#     own Postgres per job and never uses this one;
+#   - N is 3 days. A dropped partition costs one `mix ecto.create` and
+#     `mix ecto.migrate`;
+#   - its own state file, so the two never prune each other's records.
+#
 # If the server is down (the devenv Postgres often is) the run logs one line
 # and exits 0. The run exits 0 on per-database failures too; only a bug exits
 # nonzero.
@@ -88,10 +105,11 @@
 # below. The tests (users/dev/test-em-scratch-db-gc.sh) drive a throwaway
 # cluster through EM_SCRATCH_DB_HOST / _PORT / _USER / _STATE / _PSQL; nothing
 # shipped sets them.
-{ pkgs, lib, isDevbox, ... }:
+{ config, pkgs, lib, isDevbox, ... }:
 
 let
   emScratchDbGcDays = 14;
+  emTestDbGcDays = 3;
 
   # Python lives in its own string so the Nix escaping rules (no "${" and no
   # two single quotes) are visible in one place. It never uses either.
@@ -114,6 +132,9 @@ let
     USER = os.environ.get("EM_SCRATCH_DB_USER") or None
     STATE = os.environ.get("EM_SCRATCH_DB_STATE") or os.path.expanduser(
         "~/.local/state/em-scratch-db-gc/last-seen.json")
+    # Set for em-test-db-gc: the only data directory this run may talk to.
+    DATA_DIR = os.environ.get("EM_SCRATCH_DB_DATA_DIR") or None
+    TESTS_ONLY = os.environ.get("EM_SCRATCH_DB_TESTS_ONLY") == "1"
 
     ALLOW = [re.compile(p) for p in (
         r"cartography_test[a-z0-9_]+",
@@ -121,6 +142,8 @@ let
         r"scratch_[a-z0-9_]+",
         r"flk[a-z0-9_]*",
     )]
+    if TESTS_ONLY:
+        ALLOW = [re.compile(r"cartography_test[A-Za-z0-9_]+")]
     DENY_EXACT = frozenset((
         "cartography_dev", "cartography_test", "agentos_dev", "agentos_test",
         "codex_dev", "codex_test", "eternal_machinery_dev",
@@ -156,6 +179,24 @@ let
         return text.splitlines()[0] if text else "no message"
 
 
+    def sql_literal(text):
+        q = chr(39)
+        return q + text.replace(q, q * 2) + q
+
+
+    # Runs first in every session when DATA_DIR is set. A DROP DATABASE cannot
+    # share a transaction with it, but shares its connection, and
+    # ON_ERROR_STOP ends the session before the next statement.
+    def identity_guard():
+        return (
+            "DO $guard$ BEGIN "
+            "IF current_setting('data_directory') <> %s OR current_setting('port') <> %s "
+            "THEN RAISE EXCEPTION 'wrong server: port %%, data directory %%', "
+            "current_setting('port'), current_setting('data_directory'); END IF; "
+            "END $guard$"
+        ) % (sql_literal(DATA_DIR), sql_literal(PORT))
+
+
     def psql(sql):
         # Always the postgres database: see the header comment.
         env = {k: v for k, v in os.environ.items() if k not in DROP_ENV}
@@ -166,6 +207,8 @@ let
                "-h", HOST, "-p", PORT, "-d", "postgres"]
         if USER:
             cmd += ["-U", USER]
+        if DATA_DIR:
+            cmd += ["-c", identity_guard()]
         cmd += ["-c", sql]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, env=env,
@@ -456,6 +499,53 @@ let
   '';
 in
 lib.mkIf isDevbox {
+  # %t of em-test-postgres.nix's -k, spelled out for a run by hand.
+  home.file.".local/bin/em-test-db-gc" = {
+    executable = true;
+    text = ''
+      #!${pkgs.bash}/bin/bash
+      set -euo pipefail
+      export EM_SCRATCH_DB_HOST="''${XDG_RUNTIME_DIR:-/run/user/$(${pkgs.coreutils}/bin/id -u)}/em-test-postgres"
+      export EM_SCRATCH_DB_PORT=5444
+      export EM_SCRATCH_DB_USER=postgres
+      export EM_SCRATCH_DB_DATA_DIR="${config.home.homeDirectory}/.local/share/eternal-machinery/test-pg"
+      export EM_SCRATCH_DB_STATE="${config.home.homeDirectory}/.local/state/em-test-db-gc/last-seen.json"
+      export EM_SCRATCH_DB_TESTS_ONLY=1
+      export EM_SCRATCH_DB_DAYS=${toString emTestDbGcDays}
+      unset EM_SCRATCH_DB_PSQL EM_SCRATCH_DB_MAX_DROPS
+      # By store path, so it always runs the script it was built with.
+      exec ${config.home.file.".local/bin/em-scratch-db-gc".source} "$@"
+    '';
+  };
+
+  systemd.user.services.em-test-db-gc = {
+    Unit = {
+      Description = "Drop idle test databases from eternal-machinery's test-only Postgres (5444)";
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "%h/.local/bin/em-test-db-gc --apply";
+      StandardOutput = "journal";
+      StandardError = "journal";
+      Nice = 19;
+      IOSchedulingClass = "idle";
+    };
+  };
+
+  systemd.user.timers.em-test-db-gc = {
+    Unit = {
+      Description = "Hourly test database GC (hourly so the connection sampling sees long-lived users)";
+    };
+    Timer = {
+      OnCalendar = "*-*-* *:30:00";
+      RandomizedDelaySec = "5min";
+      Persistent = true;
+    };
+    Install = {
+      WantedBy = [ "timers.target" ];
+    };
+  };
+
   home.file.".local/bin/em-scratch-db-gc" = {
     executable = true;
     text = "#!${pkgs.python3}/bin/python3\n" + emScratchDbGcPy;

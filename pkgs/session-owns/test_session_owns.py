@@ -215,6 +215,70 @@ class Claims(Base):
                 os.environ["PATH_CLAIMS_DIR"] = old
 
 
+class Mentions(Base):
+    """eternal-machinery's workers sit in the main checkout and `cd` per command."""
+
+    DAY = 86400
+
+    def make_messages(self, rows):
+        """rows: (role, age in seconds, text)."""
+        con = sqlite3.connect(self.goose)
+        con.execute("create table sessions (id text, working_dir text, updated_at text)")
+        con.execute("create table messages (id integer primary key, session_id text, "
+                    "role text, content_json text, created_timestamp integer)")
+        con.executemany(
+            "insert into messages (session_id, role, content_json, created_timestamp) values (?, ?, ?, ?)",
+            [("g1", role, json.dumps([{"type": "text", "text": text}]), int(self.now - age))
+             for role, age, text in rows])
+        con.commit()
+        con.close()
+
+    def verdict(self, *rows, **kw):
+        self.make_messages(rows)
+        kw.setdefault("mention_seconds", 3 * self.DAY)
+        return self.owner(**kw)
+
+    def test_named_in_the_window(self):
+        self.assertEqual(self.verdict(("assistant", 2 * self.DAY, "cd .worktrees/lgtm-pr-7 && mix test")),
+                         ("session", "goose session g1 (named it)"))
+
+    def test_named_by_absolute_path_and_subpath(self):
+        self.assertEqual(self.verdict(("assistant", 60, "cat %s/a/b.ex" % self.wt))[0], "session")
+
+    def test_named_at_the_end_of_a_sentence(self):
+        self.assertEqual(self.verdict(("assistant", 60, "It is in .worktrees/lgtm-pr-7."))[0], "session")
+
+    def test_named_too_long_ago(self):
+        self.assertEqual(self.verdict(("assistant", 4 * self.DAY, "cd .worktrees/lgtm-pr-7")), ("free", ""))
+
+    def test_tool_output_and_user_text_do_not_count(self):
+        # `git worktree list` in anyone's session prints every tree.
+        self.assertEqual(self.verdict(("user", 60, "/x/.worktrees/lgtm-pr-7 abc123")), ("free", ""))
+
+    def test_longer_sibling_names_do_not_match(self):
+        self.assertEqual(self.verdict(("assistant", 60, "cd .worktrees/lgtm-pr-70"),
+                                      ("assistant", 60, "cd .worktrees/lgtm-pr-7-fix"),
+                                      ("assistant", 60, "cd .worktrees/lgtm-pr-7_b")), ("free", ""))
+
+    def test_a_sibling_does_not_hide_a_real_mention(self):
+        self.assertEqual(self.verdict(("assistant", 60, "ls .worktrees/lgtm-pr-70 .worktrees/lgtm-pr-7"))[0], "session")
+
+    def test_off_unless_asked(self):
+        self.assertEqual(self.verdict(("assistant", 60, "cd .worktrees/lgtm-pr-7"), mention_seconds=None),
+                         ("free", ""))
+
+    def test_a_messages_table_it_cannot_read_is_unknown(self):
+        self.make_goose([], [("g1", int(self.now - 60))])
+        self.assertEqual(self.owner(mention_seconds=self.DAY)[0], "unknown")
+
+    def test_cli_flag(self):
+        self.make_messages([("assistant", 60, "cd .worktrees/lgtm-pr-7")])
+        args = ["--goose-db", self.goose, "--claims-dir", self.claims]
+        for extra, want in ([], 1), (["--mention-seconds", "3600"], 0):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(so.main(args + extra + [self.wt]), want)
+
+
 class Cli(Base):
     def run_main(self, *args):
         out = io.StringIO()

@@ -1,12 +1,16 @@
 # Disk hygiene for the NixOS hosts.
 #
-# FOUR SEPARATE THINGS LIVE HERE, with different host scopes:
+# FIVE SEPARATE THINGS LIVE HERE, with different host scopes:
 #
 #   disk-cleanup  CLOUDBOX ONLY. Auto-discovers repos with worktrees, cleans
 #                 orphan Bazel output bases, prunes stale caches, runs nix GC.
-#                 Devbox has no bazel and no mono, and the guards below are
-#                 tuned to cloudbox's worktree population; porting it is a
-#                 separate decision, not a side effect of wanting an alarm.
+#                 Devbox has no bazel and no mono, so it gets only the worktree
+#                 part, as em-worktree-sweep.
+#
+#   em-worktree-  DEVBOX ONLY. disk-cleanup's worktree sweep in strict mode, for
+#   sweep         ~/projects/eternal-machinery alone (2026-12-27, bead
+#                 eternal-machinery-g0khi). Same code: worktreeGuardsSh and
+#                 worktreeCleanupSh.
 #
 #   tmp-scratch-  DEVBOX ONLY, and it is the ONE piece of disk-cleanup that was
 #   sweep         worth porting on its own (2026-09-13, bd workstation-w31j).
@@ -1684,43 +1688,11 @@ let
       };
     };
   };
-in
-lib.mkMerge [
-
-  # ==========================================================================
-  # CLOUDBOX: the nightly reclaimer, plus its alarm.
-  # ==========================================================================
-  (lib.mkIf isCloudbox {
-  home.file.".local/bin/disk-cleanup" = {
-    executable = true;
-    text = ''
-      #!${pkgs.bash}/bin/bash
-      set -euo pipefail
-
-      PATH="${lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.findutils
-        pkgs.gh
-        pkgs.git
-        pkgs.gnugrep
-        pkgs.gnused
-        pkgs.jq
-        pkgs.nix
-        pkgs.python3
-        pkgs.util-linux
-      ]}:$PATH"
-
-      PROJECTS="$HOME/projects"
-      BAZEL_BASE="$HOME/.cache/bazel/_bazel_$(whoami)"
-      WORKTREE_MAX_AGE_DAYS=14
-      # Floor below which NO worktree is eligible for removal, merged and
-      # spotless or not. See "--- worktree removal guards ---" below for why
-      # this exists and why it is 2 rather than 0.
-      WORKTREE_MIN_AGE_DAYS=2
-      NIX_KEEP_GENERATIONS=3
-
-      log() { echo "[disk-cleanup] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
-
+  # The worktree sweep, shared by cloudbox's nightly disk-cleanup (every repo)
+  # and devbox's em-worktree-sweep (eternal-machinery, strict mode). Two pieces
+  # because disk-cleanup has its nix step between them. The includer defines
+  # log(), PROJECTS and the WORKTREE_* knobs first.
+  worktreeGuardsSh = ''
       # --- worktree removal guards ---
       #
       # Two guards stand between "this worktree looks stale" and an
@@ -1847,14 +1819,30 @@ lib.mkMerge [
       session_owns_worktree() {
         local path="$1" verdict="" rc=0
 
+        # The probe reads a missing database as "goose is not installed". Where
+        # strict mode runs, goose always is: it moved, or something is wrong.
+        if [ "$WORKTREE_STRICT" != 0 ] && [ ! -f "$GOOSE_SESSION_DB" ]; then
+          log "WARN: no session database at $GOOSE_SESSION_DB"
+          return 0
+        fi
+
         # stdout only: the verdict line. Its stderr (warnings, a traceback)
         # goes to the journal as-is.
+        # Strict mode also asks whether a recent session's own commands name
+        # the tree: eternal-machinery's workers sit in the main checkout and
+        # `cd` into their worktree, so no working_dir names it.
+        local -a mention=()
+        [ "$WORKTREE_STRICT" = 0 ] || mention=(--mention-seconds "$((WORKTREE_MENTION_DAYS * 86400))")
+
         verdict=$(${sessionOwnsBin} --goose-db "$GOOSE_SESSION_DB" \
-          --active-seconds "$((SESSION_ACTIVE_DAYS * 86400))" "$path") || rc=$?
+          --active-seconds "$((SESSION_ACTIVE_DAYS * 86400))" "''${mention[@]}" "$path") || rc=$?
 
         # Free ONLY when it says so: rc 1 is also a python crash before main().
         case "$rc:$verdict" in
-          0:session*) return 0 ;;
+          0:session*)
+            [ "$WORKTREE_STRICT" = 0 ] || log "in use by $verdict: $path"
+            return 0
+            ;;
           1:free) return 1 ;;
           *)
             log "WARN: session probe for $path: ''${verdict:-no output (rc $rc)}"
@@ -1894,6 +1882,38 @@ lib.mkMerge [
         [ -n "$fresh_path" ]
       }
 
+      # STRICT MODE (WORKTREE_STRICT=1; devbox's em-worktree-sweep). For a host
+      # where nobody reads the journal in the morning, and whose worktrees hold
+      # work that exists nowhere else. It only ever narrows what goes:
+      #   - only the repo in WORKTREE_ONLY_REPO, and only registered linked
+      #     worktrees (.git is a file; .worktrees/ there also holds plain
+      #     directories of notes, for which git answers about the MAIN checkout);
+      #   - only work that is in the default branch: HEAD is an ancestor of it
+      #     (then only after WORKTREE_MAX_AGE_DAYS: no commit of its own yet),
+      #     or every PR of the branch is finished and a MERGED one contains HEAD.
+      #     No closed-unmerged PR, no lgtm-by-name rule, no abandoned rule (that
+      #     one can force-remove fresh uncommitted work, workstation-9yha);
+      #   - never a dirty tree, however old, nor one with ignored files that are
+      #     not build output, which `worktree remove` deletes without a word;
+      #   - a session whose commands named the tree within
+      #     WORKTREE_MENTION_DAYS counts as living in it;
+      #   - `worktree remove` runs WITHOUT --force, so git itself refuses a tree
+      #     that became dirty after the check.
+      # WORKTREE_DRY_RUN=1 decides the same way and only logs.
+
+      # Ignored paths (as `git status --ignored` prints them) that are build
+      # output and may go with the tree. Anything else keeps it: a log/, a
+      # screenshot, an .env, a name git had to quote.
+      WORKTREE_BUILD_OUTPUT_RE='^(([^"]*/)?(_build|deps|node_modules|target|\.venv|\.devenv|\.direnv|\.elixir_ls|__pycache__|\.ruff_cache|\.pytest_cache|\.mypy_cache|[^/"]+\.egg-info)/?|([^"]*/)?(devenv\.lock|\.pre-commit-config\.yaml|erl_crash\.dump)|apothecary/[^/"]+/tmp/|apothecary/[^/"]+/priv/static/(assets/|cache_manifest\.json))$'
+
+      # Ignored files that are not build output, one per line; empty = none.
+      # Non-zero = could not tell.
+      worktree_kept_ignored() {
+        local ignored
+        ignored=$(git -C "$1" status --porcelain --ignored --untracked-files=normal 2>/dev/null) || return 2
+        sed -n 's/^!! //p' <<<"$ignored" | { grep -vE "$WORKTREE_BUILD_OUTPUT_RE" || [ "$?" = 1 ]; }
+      }
+
       # Remove a worktree whose branch/PR is already merged or closed, subject
       # to the two guards above.
       # Clean -> remove once nothing in the tree has been modified for
@@ -1929,6 +1949,22 @@ lib.mkMerge [
 
         head_sha=$(git -C "$wt_dir" rev-parse HEAD 2>/dev/null || echo "unknown")
 
+        if [ "$WORKTREE_STRICT" != 0 ]; then
+          local odd
+          if [ -n "$status_out" ]; then
+            log "keeping $label, uncommitted or untracked files: $repo_name/$wt_name"
+            return 0
+          fi
+          if ! odd=$(worktree_kept_ignored "$wt_dir"); then
+            log "WARN: keeping $label, could not list its ignored files: $repo_name/$wt_name"
+            return 0
+          fi
+          if [ -n "$odd" ]; then
+            log "keeping $label, ignored files that are not build output ($(head -n 3 <<<"$odd" | tr '\n' ' ')): $repo_name/$wt_name"
+            return 0
+          fi
+        fi
+
         if [ -n "$status_out" ]; then
           touched_rc=0
           tree_touched_since "$wt_dir" "$WORKTREE_MAX_AGE_DAYS" || touched_rc=$?
@@ -1961,49 +1997,20 @@ lib.mkMerge [
           return 0
         fi
 
+        if [ "$WORKTREE_DRY_RUN" != 0 ]; then
+          log "WOULD remove $label (untouched >=''${WORKTREE_MIN_AGE_DAYS}d, HEAD $head_sha): $repo_name/$wt_name"
+          return 0
+        fi
+
         log "Removing $label (untouched >=''${WORKTREE_MIN_AGE_DAYS}d, HEAD $head_sha): $repo_name/$wt_name"
+        if [ "$WORKTREE_STRICT" != 0 ]; then
+          git -C "$repo_dir" worktree remove "$wt_dir" 2>&1 || log "WARN: git refused to remove $repo_name/$wt_name"
+          return 0
+        fi
         git -C "$repo_dir" worktree remove "$wt_dir" --force 2>&1 || true
       }
-
-      # Make the GitHub token available so `gh auth git-credential` (configured
-      # as the credential helper for https://github.com in home.base.nix) can
-      # authenticate `git fetch` against private repos. Without this, fetches
-      # of private HTTPS remotes (mono, internal-frontends, etc.) fail and
-      # the worktree-pruning step skips those repos. Login shells export this
-      # via home.cloudbox.nix, but systemd user units inherit a minimal env.
-      GH_TOKEN_FILE="/run/secrets/github_api_token"
-      if [ -r "$GH_TOKEN_FILE" ]; then
-        export GH_TOKEN="$(cat "$GH_TOKEN_FILE")"
-      else
-        log "WARN: $GH_TOKEN_FILE not readable; private fetches will fail"
-      fi
-
-      # --- 1. Nix garbage collection ---
-      cleanup_nix() {
-        log "Pruning nix generations..."
-
-        # HM generations (user)
-        nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
-          --profile "$HOME/.local/state/nix/profiles/home-manager" 2>&1 || true
-
-        # User nix profile generations (bead workstation-cvau: previously
-        # unpruned, accumulated 37 generations pinning 9.6 GiB beyond current)
-        nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
-          --profile "$HOME/.local/state/nix/profiles/profile" 2>&1 || true
-
-        # System generations (requires sudo)
-        sudo nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
-          --profile /nix/var/nix/profiles/system 2>&1 || true
-
-        # Stale /tmp nix GC-root symlinks (>14d old, owned by this user):
-        # ad-hoc `nix build -o /tmp/...` symlinks otherwise pin entire old
-        # NixOS system closures indefinitely (measured 54 roots / 21.6 GiB).
-        python3 ${cleanupTmpGcRootsPy} 2>&1 || log "WARN: stale /tmp nix GC-root sweep failed"
-
-        sudo nix-collect-garbage 2>&1 || true
-        log "Nix GC complete"
-      }
-
+  '';
+  worktreeCleanupSh = ''
       # --- 2. Worktree cleanup (all repos) ---
       # A branch worktree whose work GitHub says is finished: every PR from its
       # branch is MERGED or CLOSED, and HEAD is at or behind the newest of
@@ -2028,7 +2035,10 @@ lib.mkMerge [
         PR_DONE_STATE=""
         [ -n "$slug" ] && [ -n "$branch" ] && [ "$branch" != "HEAD" ] || return 1
         pr_json=$(timeout "''${DISK_CLEANUP_GH_TIMEOUT:-30}" gh pr list --repo "$slug" --head "$branch" \
-          --state all --limit 50 --json number,state,headRefOid 2>/dev/null) || return 1
+          --state all --limit 50 --json number,state,headRefOid 2>/dev/null) || {
+            [ "$WORKTREE_STRICT" = 0 ] || log "WARN: could not ask GitHub about branch $branch"
+            return 1
+          }
         jq -e 'type == "array" and length > 0 and all(.[]; .state == "MERGED" or .state == "CLOSED")' \
           <<<"$pr_json" >/dev/null 2>&1 || return 1
         head_sha=$(git -C "$wt_dir" rev-parse HEAD 2>/dev/null) || return 1
@@ -2060,7 +2070,11 @@ lib.mkMerge [
         # weeks old).
         local lane_clones="''${LANE_CLONES_DIR:-$HOME/.local/state/lane-clones}"
         local in_lane_clone
-        for repo_dir in "$PROJECTS"/*/ "$lane_clones"/*/; do
+        local -a sweep_repos=("$PROJECTS"/*/ "$lane_clones"/*/)
+        if [ "$WORKTREE_STRICT" != 0 ]; then
+          sweep_repos=("''${WORKTREE_ONLY_REPO:?strict mode sweeps one named repo}")
+        fi
+        for repo_dir in "''${sweep_repos[@]}"; do
           [ -d "$repo_dir/.worktrees" ] || continue
           repo_name=$(basename "$repo_dir")
           in_lane_clone=0
@@ -2109,6 +2123,12 @@ lib.mkMerge [
             [ -d "$wt_dir" ] || continue
             wt_name=$(basename "$wt_dir")
 
+            # Strict mode: a registered linked worktree, or not ours to judge.
+            if [ "$WORKTREE_STRICT" != 0 ] && { [ -L "''${wt_dir%/}" ] || [ ! -f "$wt_dir/.git" ]; }; then
+              log "keeping $repo_name/$wt_name: not a git worktree"
+              continue
+            fi
+
             # lgtm review worktrees are detached-HEAD checkouts of refs/pull/N/head.
             # The generic merged/aged checks below can't catch them: there's no
             # local branch (so `branch=HEAD`), the PR head SHA is rarely on
@@ -2124,7 +2144,7 @@ lib.mkMerge [
             # lane's merged trees and none of lgtm's. Both are matched now;
             # `pr-<N>` keeps its pre-existing behaviour (a merged lane tree is
             # done, and the guards in remove_merged_worktree still apply).
-            if [[ "$wt_name" =~ ^(lgtm-)?pr-([0-9]+)$ ]] && [ -n "$repo_slug" ]; then
+            if [ "$WORKTREE_STRICT" = 0 ] && [[ "$wt_name" =~ ^(lgtm-)?pr-([0-9]+)$ ]] && [ -n "$repo_slug" ]; then
               pr_num="''${BASH_REMATCH[2]}"
               gh_timeout="''${DISK_CLEANUP_GH_TIMEOUT:-30}"
               pr_view=$(timeout "$gh_timeout" gh pr view "$pr_num" --json state,headRefOid --repo "$repo_slug" 2>/dev/null || echo "")
@@ -2153,6 +2173,17 @@ lib.mkMerge [
             head_sha=$(git -C "$wt_dir" rev-parse HEAD 2>/dev/null) || continue
             if [ -n "$default_ref" ] \
                && git -C "$repo_dir" merge-base --is-ancestor "$head_sha" "$default_ref" 2>/dev/null; then
+              if [ "$WORKTREE_STRICT" != 0 ]; then
+                # PRs there are squash-merged, so this is a tree without a
+                # commit of its own: its worker may not have begun, or waits on
+                # something. Nothing is lost with it; it gets the long window.
+                touched_rc=0
+                tree_touched_since "$wt_dir" "$WORKTREE_MAX_AGE_DAYS" || touched_rc=$?
+                if [ "$touched_rc" != 1 ]; then
+                  log "keeping $repo_name/$wt_name: no commit of its own yet (touched within ''${WORKTREE_MAX_AGE_DAYS}d or unknown)"
+                  continue
+                fi
+              fi
               remove_merged_worktree "$repo_dir" "$wt_dir" "$repo_name" "$wt_name" "merged worktree"
               continue
             fi
@@ -2168,6 +2199,10 @@ lib.mkMerge [
             [ -n "$default_ref" ] || pr_rule=0
             if [ "$pr_rule" = 1 ] && worktree_pr_done "$wt_dir" "$branch" "$repo_slug"; then
               if [ "$PR_DONE_STATE" != "MERGED" ]; then
+                if [ "$WORKTREE_STRICT" != 0 ]; then
+                  log "keeping $PR_DONE_LABEL (closed, never merged): $repo_name/$wt_name"
+                  continue
+                fi
                 # Closed, never merged: may yet be reopened. The long window.
                 touched_rc=0
                 tree_touched_since "$wt_dir" "$WORKTREE_MAX_AGE_DAYS" || touched_rc=$?
@@ -2177,6 +2212,12 @@ lib.mkMerge [
                 fi
               fi
               remove_merged_worktree "$repo_dir" "$wt_dir" "$repo_name" "$wt_name" "$PR_DONE_LABEL"
+              continue
+            fi
+
+            # Strict mode has no age-only rule either.
+            if [ "$WORKTREE_STRICT" != 0 ]; then
+              log "keeping $repo_name/$wt_name: no merged PR contains its HEAD (branch $branch)"
               continue
             fi
 
@@ -2227,12 +2268,94 @@ lib.mkMerge [
           done
 
           # Clean up stale worktree metadata
-          git -C "$repo_dir" worktree prune 2>/dev/null || true
+          [ "$WORKTREE_STRICT" != 0 ] || git -C "$repo_dir" worktree prune 2>/dev/null || true
         done
 
         log "Worktree cleanup complete"
       }
+  '';
 
+in
+lib.mkMerge [
+
+  # ==========================================================================
+  # CLOUDBOX: the nightly reclaimer, plus its alarm.
+  # ==========================================================================
+  (lib.mkIf isCloudbox {
+  home.file.".local/bin/disk-cleanup" = {
+    executable = true;
+    text = ''
+      #!${pkgs.bash}/bin/bash
+      set -euo pipefail
+
+      PATH="${lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.gh
+        pkgs.git
+        pkgs.gnugrep
+        pkgs.gnused
+        pkgs.jq
+        pkgs.nix
+        pkgs.python3
+        pkgs.util-linux
+      ]}:$PATH"
+
+      PROJECTS="$HOME/projects"
+      BAZEL_BASE="$HOME/.cache/bazel/_bazel_$(whoami)"
+      WORKTREE_MAX_AGE_DAYS=14
+      # Floor below which NO worktree is eligible for removal, merged and
+      # spotless or not. See "--- worktree removal guards ---" below for why
+      # this exists and why it is 2 rather than 0.
+      WORKTREE_MIN_AGE_DAYS=2
+      # Strict mode is devbox's; see worktreeGuardsSh.
+      WORKTREE_STRICT=0
+      WORKTREE_DRY_RUN=0
+      NIX_KEEP_GENERATIONS=3
+
+      log() { echo "[disk-cleanup] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+      ${worktreeGuardsSh}
+      # Make the GitHub token available so `gh auth git-credential` (configured
+      # as the credential helper for https://github.com in home.base.nix) can
+      # authenticate `git fetch` against private repos. Without this, fetches
+      # of private HTTPS remotes (mono, internal-frontends, etc.) fail and
+      # the worktree-pruning step skips those repos. Login shells export this
+      # via home.cloudbox.nix, but systemd user units inherit a minimal env.
+      GH_TOKEN_FILE="/run/secrets/github_api_token"
+      if [ -r "$GH_TOKEN_FILE" ]; then
+        export GH_TOKEN="$(cat "$GH_TOKEN_FILE")"
+      else
+        log "WARN: $GH_TOKEN_FILE not readable; private fetches will fail"
+      fi
+
+      # --- 1. Nix garbage collection ---
+      cleanup_nix() {
+        log "Pruning nix generations..."
+
+        # HM generations (user)
+        nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
+          --profile "$HOME/.local/state/nix/profiles/home-manager" 2>&1 || true
+
+        # User nix profile generations (bead workstation-cvau: previously
+        # unpruned, accumulated 37 generations pinning 9.6 GiB beyond current)
+        nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
+          --profile "$HOME/.local/state/nix/profiles/profile" 2>&1 || true
+
+        # System generations (requires sudo)
+        sudo nix-env --delete-generations "+$NIX_KEEP_GENERATIONS" \
+          --profile /nix/var/nix/profiles/system 2>&1 || true
+
+        # Stale /tmp nix GC-root symlinks (>14d old, owned by this user):
+        # ad-hoc `nix build -o /tmp/...` symlinks otherwise pin entire old
+        # NixOS system closures indefinitely (measured 54 roots / 21.6 GiB).
+        python3 ${cleanupTmpGcRootsPy} 2>&1 || log "WARN: stale /tmp nix GC-root sweep failed"
+
+        sudo nix-collect-garbage 2>&1 || true
+        log "Nix GC complete"
+      }
+
+      ${worktreeCleanupSh}
       # --- 3. Bazel cache purge ---
       # Unconditionally nuke per-workspace output bases, the shared
       # --disk_cache, and the external repository cache. This trades
@@ -3874,6 +3997,105 @@ lib.mkMerge [
   })
 
   # ==========================================================================
+  # DEVBOX em-worktree-sweep: nightly removal of eternal-machinery's merged,
+  # idle worktrees.
+  #
+  # Why: a worker there ends its turn when its PR opens and is told to keep its
+  # worktree until the merge; nothing came back for it. On 2026-12-27 devbox
+  # was at 95% and CI refused jobs; 59 merged worktrees went by hand.
+  #
+  # What it may remove, and what it never does: STRICT MODE in worktreeGuardsSh.
+  # Local branches stay, as on cloudbox.
+  #
+  # Rehearse: EM_WORKTREE_SWEEP_DRY_RUN=1 ~/.local/bin/em-worktree-sweep
+  # ==========================================================================
+  (lib.mkIf isDevbox {
+    home.file.".local/bin/em-worktree-sweep" = {
+      executable = true;
+      text = ''
+        #!${pkgs.bash}/bin/bash
+        set -euo pipefail
+
+        PATH="${lib.makeBinPath [
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.gawk
+          pkgs.gh
+          pkgs.git
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.jq
+          pkgs.python3
+        ]}:$PATH"
+
+        PROJECTS="$HOME/projects"
+        WORKTREE_MAX_AGE_DAYS=14
+        WORKTREE_MIN_AGE_DAYS=2
+        WORKTREE_MENTION_DAYS=3
+        WORKTREE_STRICT=1
+        WORKTREE_ONLY_REPO="$PROJECTS/eternal-machinery"
+        WORKTREE_DRY_RUN="''${EM_WORKTREE_SWEEP_DRY_RUN:-0}"
+
+        log() { echo "[em-worktree-sweep] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+        # origin is an ssh remote here; gh wants the token.
+        export GIT_SSH_COMMAND="$HOME/.local/bin/git-ssh-github"
+        if [ -r /run/secrets/github_api_token ]; then
+          GH_TOKEN="$(cat /run/secrets/github_api_token)"
+          export GH_TOKEN
+        else
+          log "WARN: no GitHub token; no PR can be looked up"
+        fi
+
+        ${worktreeGuardsSh}
+        ${worktreeCleanupSh}
+        # --- Main ---
+        log "Disk before: $(df -h / | tail -1 | awk '{print $4, "free,", $5}')"
+        cleanup_worktrees
+        log "Disk after:  $(df -h / | tail -1 | awk '{print $4, "free,", $5}')"
+      '';
+    };
+
+    systemd.user.services.em-worktree-sweep = {
+      Unit = {
+        Description = "Remove eternal-machinery's merged, idle worktrees";
+      };
+      Service = {
+        Type = "oneshot";
+        ExecStart = "%h/.local/bin/em-worktree-sweep";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        Environment = [
+          "HOME=%h"
+          # No /run/wrappers/bin: this sweeper must never want sudo.
+          "PATH=/run/current-system/sw/bin"
+        ];
+      };
+    };
+
+    systemd.user.timers.em-worktree-sweep = {
+      Unit = {
+        Description = "eternal-machinery merged worktree sweep timer";
+      };
+      Timer = {
+        # Before the 03:00 reset, so the /proc guard still sees the processes it
+        # kills, and before venv-sweep (02:15), so no venv is removed from a tree
+        # that is about to go.
+        #
+        # No Persistent: a missed night costs nothing, and a catch-up run would
+        # start on activation (a deploy) or at boot, when no process is up yet.
+        OnCalendar = "*-*-* 01:40:00";
+        RandomizedDelaySec = "10min";
+      };
+      Install = {
+        WantedBy = [ "timers.target" ];
+      };
+    };
+  })
+
+  # ==========================================================================
   # DEVBOX venv-sweep: nightly removal of idle worktrees' devenv Python venvs,
   # pruning of devenv's shell-*.sh caches, unpinning of idle projects' devenv
   # shells (phase 3, in venvSweepPy); the daily home-manager GC frees what they
@@ -4091,7 +4313,7 @@ lib.mkMerge [
   (lib.mkIf isDevbox (diskWatchFor {
     warnPct = 90;
     clearPct = 84;
-    remedy = ". The nightly tmp-scratch-sweep only reclaims stale /tmp scratch, once, and less than du suggests because much of it is hardlinked into bun's store; nothing else on devbox will fix this on its own. On 2026-09-11/12 this filesystem hit 100% and killed the eternal-machinery dev Postgres with no warning. Biggest reliable reclaim, ~12G, safe (it only re-downloads): rm -rf ~/.npm/_cacache -- that path ONLY, never ~/.npm or ~/.npm/_npx, which long-running MCP servers execute out of. A nix GC is safer but yields much less than you would expect, because the store is already collected nightly: sudo nix-collect-garbage --delete-older-than 7d typically frees only what accumulated since 00:01 (measured 2.3G mid-day). After those, the measured holders are ~/.local/share/devenv (11G), ~/.local/share/tts_joinery (5.2G), ~/.local/share/tec-codex (4.6G) and ~/projects (23G). Check current shape with: du -sh /nix /home/dev/.local/share/* /home/dev/projects /tmp";
+    remedy = ". The nightly tmp-scratch-sweep only reclaims stale /tmp scratch, once, and less than du suggests because much of it is hardlinked into bun's store; eternal-machinery's merged worktrees and idle test databases go by themselves (em-worktree-sweep nightly, em-test-db-gc hourly); nothing else on devbox will fix this on its own. On 2026-09-11/12 this filesystem hit 100% and killed the eternal-machinery dev Postgres with no warning. Biggest reliable reclaim, ~12G, safe (it only re-downloads): rm -rf ~/.npm/_cacache -- that path ONLY, never ~/.npm or ~/.npm/_npx, which long-running MCP servers execute out of. A nix GC is safer but yields much less than you would expect, because the store is already collected nightly: sudo nix-collect-garbage --delete-older-than 7d typically frees only what accumulated since 00:01 (measured 2.3G mid-day). After those, the measured holders are ~/.local/share/devenv (11G), ~/.local/share/tts_joinery (5.2G), ~/.local/share/tec-codex (4.6G) and ~/projects (23G). Check current shape with: du -sh /nix /home/dev/.local/share/* /home/dev/projects /tmp";
   }))
 
 ]

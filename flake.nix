@@ -1365,6 +1365,31 @@
         touch $out
       '';
 
+      # disk-cleanup's worktree sweep in strict mode, as devbox's nightly
+      # em-worktree-sweep ships it. Real git removals in a fixture $HOME.
+      em-worktree-sweep-tests = devboxPkgs.runCommand "em-worktree-sweep-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.bash devboxPkgs.git devboxPkgs.python3
+          devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.gnused
+          devboxPkgs.findutils devboxPkgs.gawk devboxPkgs.jq
+        ];
+        EM_WORKTREE_SWEEP_SRC = self.homeConfigurations.dev.config.home.file.".local/bin/em-worktree-sweep".source;
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        bash users/dev/test-em-worktree-sweep.sh 2>&1 | tee "$TMPDIR/ws.txt"
+        grep -q '^all em-worktree-sweep tests passed' "$TMPDIR/ws.txt" || {
+          echo "GATE FAILURE: em-worktree-sweep suite did not reach its final banner." >&2
+          exit 1
+        }
+        [ "$(grep -c '^PASS  ' "$TMPDIR/ws.txt")" = 33 ] || {
+          echo "GATE FAILURE: expected 33 'PASS' lines, got" \
+               "$(grep -c '^PASS  ' "$TMPDIR/ws.txt")." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # disk-cleanup's docker reclamation step (section 4c). Same SRC seam and
       # same anti-vacuity pin as its worktree sibling above.
       #
@@ -1684,6 +1709,7 @@
           devboxPkgs.gnused
         ];
         EM_SCRATCH_DB_GC_SRC = self.homeConfigurations.dev.config.home.file.".local/bin/em-scratch-db-gc".source;
+        EM_TEST_DB_GC_SRC = self.homeConfigurations.dev.config.home.file.".local/bin/em-test-db-gc".source;
       } ''
         cd ${self}
         export HOME="$TMPDIR"
@@ -1692,8 +1718,8 @@
           echo "GATE FAILURE: em-scratch-db-gc suite did not reach its final banner." >&2
           exit 1
         }
-        [ "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")" = 171 ] || {
-          echo "GATE FAILURE: expected 171 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")" = 192 ] || {
+          echo "GATE FAILURE: expected 192 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/gc.txt")." >&2
           exit 1
         }
@@ -1948,8 +1974,8 @@
         export HOME="$TMPDIR"
         # unittest writes its summary to STDERR, so 2>&1 is load-bearing here.
         python3 pkgs/session-owns/test_session_owns.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 32 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 32 tests'. If you added or removed" >&2
+        grep -q '^Ran 42 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 42 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }
