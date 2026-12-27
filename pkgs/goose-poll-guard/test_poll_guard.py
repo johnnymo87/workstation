@@ -768,13 +768,20 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(res.rule, "blocking_watch")
         self.assertIn("do not block your turn with gh pr checks --watch / gh run watch", res.redirect_message or "")
         self.assertIn("agent-wait", res.redirect_message or "")
-        self.assertIn("swarm_schedule", res.redirect_message or "")
+        self.assertIn("agent-wait add --run", res.redirect_message or "")
 
     def test_redirect_message_sharpening(self):
-        # pr_poll includes standalone CI sentence
+        # pr_poll redirects workflow runs to agent-wait add --run with stale-checkout fallback
         res_pr = pg.classify_command("sleep 120; gh pr view 42", allow_tmp_script_read=False)
-        self.assertIn("For a standalone CI/pipeline run (no PR)", res_pr.redirect_message or "")
-        self.assertIn("swarm_schedule(after: '10m', ref: '<bead/run>', message: '<self-contained check>')", res_pr.redirect_message or "")
+        self.assertIn("For a GitHub Actions workflow run", res_pr.redirect_message or "")
+        self.assertIn(
+            "agent-wait add --run <owner>/<repo>#<run_id> --deadline +3h --deadline-wakes --note '<conditional next step>'",
+            res_pr.redirect_message or "",
+        )
+        self.assertIn("unrecognized arguments: --run", res_pr.redirect_message or "")
+        self.assertIn("agent-wait add --at <RFC3339>", res_pr.redirect_message or "")
+        self.assertIn("git pull --ff-only", res_pr.redirect_message or "")
+        self.assertNotIn("swarm_schedule(after: '10m', ref: '<bead/run>'", res_pr.redirect_message or "")
 
         # generic_sleep uses 10m and mentions readiness loops (no live test harness advertisement)
         res_generic = pg.classify_command("sleep 300", allow_tmp_script_read=False)
