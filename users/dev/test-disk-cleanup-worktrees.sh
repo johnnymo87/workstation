@@ -70,13 +70,13 @@ else:
 end = src.index("\n# --- 3. Bazel cache purge ---", start)
 cleanup_worktrees = src[start:end]
 
-# Read the age knobs out of the SHIPPED script rather than restating them.
+# Read the knobs out of the SHIPPED script rather than restating them.
 # A copy here would let the suite keep asserting against 14/2 long after the
 # script moved on, which is the failure mode where the tests stay green and
 # stop testing anything.
 knobs = "".join(
     m.group(0) + "\n"
-    for m in re.finditer(r"^WORKTREE_(?:MIN|MAX)_AGE_DAYS=\d+", src, re.M)
+    for m in re.finditer(r"^WORKTREE_(?:(?:MIN|MAX)_AGE_DAYS|STRICT|DRY_RUN)=\d+", src, re.M)
 )
 if "WORKTREE_MAX_AGE_DAYS=" not in knobs or "WORKTREE_MIN_AGE_DAYS=" not in knobs:
     raise SystemExit(f"FAIL: could not read worktree age knobs; got: {knobs!r}")

@@ -49,13 +49,22 @@
 #    asserts "work is happening in this tree", so a sweep of <tree>/target or
 #    a bazel workspace below the claimed root is covered too.
 #
-# Matching, for both: an owner directory protects a candidate when it IS
+# 3. MENTIONS, only when a caller asks (mention_seconds / --mention-seconds).
+#    eternal-machinery's workers run in the main checkout and `cd` into their
+#    worktree per command, so no working_dir names it. A tree at
+#    <repo>/.worktrees/<name> then also counts as owned when any session wrote
+#    ".worktrees/<name>" itself (an assistant message: text or a tool call,
+#    never tool output) inside the window. A passing mention keeps a tree a few
+#    days too long, which costs only disk.
+#
+# Matching, for 1 and 2: an owner directory protects a candidate when it IS
 # the candidate or lies UNDER it (a session that ran `cd src` inside a
 # worktree, a clone inside a scratch dir); a claim also protects candidates
 # under its path (see 2). Candidates are the path as given plus its realpath.
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -105,6 +114,33 @@ def goose_session_owner(candidates, goose_db_path, cutoff_s):
     for sid, working_dir in rows:
         if working_dir and _path_matches(working_dir, candidates):
             return ("session", "goose session %s" % sid)
+    return ("free", "")
+
+
+def mention_owner(p, goose_db_path, cutoff_s):
+    """(verdict, detail): did a session itself write this worktree's path?"""
+    if not goose_db_path or not os.path.isfile(goose_db_path):
+        return ("free", "")
+    p = os.path.abspath(p)
+    at = p.rfind("/.worktrees/")
+    needle = p[at + 1:] if at >= 0 else p
+    # "fog" is not mentioned by ".worktrees/fog-2" or ".worktrees/fogs". A dot
+    # does end the name: it is more often a full stop than part of one.
+    named = re.compile(re.escape(needle) + r"(?![A-Za-z0-9_-])")
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % goose_db_path, uri=True, timeout=10)
+        try:
+            for sid, content in con.execute(
+                    "select session_id, content_json from messages "
+                    "where role = 'assistant' and created_timestamp >= ? "
+                    "and instr(content_json, ?) > 0 "
+                    "order by id desc", (int(cutoff_s), needle)):
+                if named.search(content):
+                    return ("session", "goose session %s (named it)" % sid)
+        finally:
+            con.close()
+    except Exception as exc:
+        return ("unknown", "goose mentions: %s" % exc)
     return ("free", "")
 
 
@@ -182,7 +218,8 @@ def claim_owner(candidates, claims_dir, now=None):
 
 
 def session_owner(p, db_path=None, missing="free", active_seconds=None,
-                  goose_db_path=None, claims_dir=None, now=None):
+                  goose_db_path=None, claims_dir=None, now=None,
+                  mention_seconds=None):
     """(verdict, detail): verdict is 'session' | 'free' | 'unknown'.
 
     Only 'free' permits removal. `detail` names the owner (or the failure).
@@ -210,6 +247,8 @@ def session_owner(p, db_path=None, missing="free", active_seconds=None,
         for verdict, detail in results:
             if verdict == v:
                 return (verdict, detail)
+    if mention_seconds is not None:
+        return mention_owner(p, goose_db_path, now - mention_seconds)
     return ("free", "")
 
 
@@ -232,12 +271,13 @@ def main(argv):
     ap.add_argument("--goose-db", default=None)
     ap.add_argument("--claims-dir", default=None)
     ap.add_argument("--active-seconds", type=float, default=None)
+    ap.add_argument("--mention-seconds", type=float, default=None)
     args = ap.parse_args(argv)
     try:
         verdict, detail = session_owner(
             args.path, db_path=args.opencode_db, missing=args.opencode_missing,
             active_seconds=args.active_seconds, goose_db_path=args.goose_db,
-            claims_dir=args.claims_dir)
+            claims_dir=args.claims_dir, mention_seconds=args.mention_seconds)
     except Exception as exc:  # never let a crash read as "free"
         verdict, detail = "unknown", "probe crashed: %s" % exc
     print(("%s %s" % (verdict, detail)).rstrip())

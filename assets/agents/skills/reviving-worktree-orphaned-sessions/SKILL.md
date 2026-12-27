@@ -100,6 +100,7 @@ Committed work is safe in the git branch ref. **Uncommitted and untracked files 
 |---|---|---|
 | **The session itself** | Inspect session transcripts / beads | It finished a PR and removed the tree it was sitting in (violating the AGENTS.md override for `finishing-a-development-branch`). |
 | **`disk-cleanup.service`** (cloudbox only) | `journalctl --user -u disk-cleanup \| grep -i worktree` | Nightly. Walks `<repo>/.worktrees/*/` and removes merged worktrees older than 3 days that had no goose session activity in the last 7 days. |
+| **`em-worktree-sweep.service`** (devbox only) | `journalctl --user -u em-worktree-sweep` | Nightly, `~/projects/eternal-machinery` only. Removes clean worktrees whose PR merged, idle 2 days, with no goose session living in them (7 days) or naming them in its own messages (3 days). The local branch stays. |
 | **`work --prune-merged`** | Nightly or manual run | Checks for branch merge state and active goose sessions. |
 
 ## Prevention

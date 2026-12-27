@@ -509,6 +509,75 @@ GC_USER=no_such_role run_gc "$tmpdir/auth.log" --apply
 assert_log "$tmpdir/auth.log" "ERROR" "a missing role: says ERROR"
 assert_no_log "$tmpdir/auth.log" "unreachable" "a missing role: is not called unreachable"
 
+# --- 12. the second instance (em-test-db-gc): one server, test databases only ---
+
+for n in cartography_testp1 cartography_testUpper scratch_t1 cartography_gl2229 cartography_testpinned; do
+  mkdb "$n"; backdate "$n" 30
+done
+q postgres "comment on database cartography_testpinned is 'em-scratch-db-gc: keep (someone)'" >/dev/null
+wait_quiet
+
+EM_SCRATCH_DB_DATA_DIR=/somewhere/else run_gc "$tmpdir/wrongdir.log" --apply
+[ "$run_rc" = 1 ] && pass "wrong data directory: exits 1" || fail "wrong data directory: exits 1" "rc=$run_rc" "$(cat "$tmpdir/wrongdir.log")"
+assert_log "$tmpdir/wrongdir.log" "wrong server: port $port, data directory $data" "wrong data directory: says which server answered"
+assert_kept cartography_testp1 "wrong data directory: nothing is dropped"
+
+# The same socket reached under another port number: what a stale or hijacked
+# socket file would look like.
+mkdir -p "$tmpdir/sock2"
+ln -s "$sock/.s.PGSQL.$port" "$tmpdir/sock2/.s.PGSQL.5444"
+EM_SCRATCH_DB_DATA_DIR="$data" GC_HOST="$tmpdir/sock2" GC_PORT=5444 run_gc "$tmpdir/wrongport.log" --apply
+[ "$run_rc" = 1 ] && pass "right data directory, wrong port: exits 1" || fail "right data directory, wrong port: exits 1" "rc=$run_rc" "$(cat "$tmpdir/wrongport.log")"
+assert_kept cartography_testp1 "right data directory, wrong port: nothing is dropped"
+
+# The server changes between the decision and the drop: every session checks
+# for itself, so the DROP's own check must stop it.
+swap="$tmpdir/psql-swap"
+cat >"$swap" <<EOF
+#!$(command -v bash)
+args=("\$@")
+case "\$*" in *"DROP DATABASE"*) args=("\${args[@]//"$data"//gone}") ;; esac
+exec "$real_psql" "\${args[@]}"
+EOF
+chmod +x "$swap"
+EM_SCRATCH_DB_DATA_DIR="$data" EM_SCRATCH_DB_TESTS_ONLY=1 EM_SCRATCH_DB_PSQL="$swap" run_gc "$tmpdir/swap.log" --apply
+assert_log "$tmpdir/swap.log" "drop FAILED cartography_testp1: ERROR:  wrong server" "the DROP's own session checks the server"
+assert_kept cartography_testp1 "a DROP on the wrong server drops nothing"
+
+EM_SCRATCH_DB_DATA_DIR="$data" EM_SCRATCH_DB_TESTS_ONLY=1 run_gc "$tmpdir/tests.log" --apply --days 3
+[ "$run_rc" = 0 ] && pass "right server: exits 0" || fail "right server: exits 0" "rc=$run_rc" "$(cat "$tmpdir/tests.log")"
+assert_dropped cartography_testp1 "tests only: an idle test partition goes"
+assert_dropped cartography_testUpper "tests only: so does one typed in upper case"
+assert_kept scratch_t1 "tests only: a scratch_ database stays"
+assert_kept cartography_gl2229 "tests only: a dated name stays"
+assert_kept cartography_test "tests only: plain cartography_test stays"
+assert_kept cartography_dev "tests only: cartography_dev stays"
+assert_kept cartography_testpinned "tests only: a pinned test partition stays"
+
+# The shipped wrapper itself, pointed at a server that is not the test cluster.
+wrapper_src="$tmpdir/em-test-db-gc"
+if [ -n "${EM_TEST_DB_GC_SRC:-}" ]; then
+  cp "$EM_TEST_DB_GC_SRC" "$wrapper_src"
+else
+  nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+    "git+file:$repo_root#homeConfigurations.dev.config.home.file.\".local/bin/em-test-db-gc\".source" \
+    | xargs cat >"$wrapper_src"
+fi
+chmod +x "$wrapper_src"
+mkdb cartography_testwrap; backdate cartography_testwrap 30
+mkdir -p "$tmpdir/xdg"
+ln -s "$tmpdir/sock2" "$tmpdir/xdg/em-test-postgres"
+q postgres "create role postgres superuser login" >/dev/null
+run_rc=0
+env XDG_RUNTIME_DIR="$tmpdir/xdg" EM_SCRATCH_DB_PORT=5434 EM_SCRATCH_DB_DATA_DIR= \
+  "$wrapper_src" --apply >"$tmpdir/wrap.log" 2>&1 || run_rc=$?
+[ "$run_rc" = 1 ] && pass "em-test-db-gc on another server: exits 1" || fail "em-test-db-gc on another server: exits 1" "rc=$run_rc" "$(cat "$tmpdir/wrap.log")"
+assert_log "$tmpdir/wrap.log" "wrong server: port $port, data directory $data" "em-test-db-gc's fixed settings win over the caller's environment"
+assert_kept cartography_testwrap "em-test-db-gc on another server: nothing is dropped"
+for line in EM_SCRATCH_DB_PORT=5444 EM_SCRATCH_DB_TESTS_ONLY=1 EM_SCRATCH_DB_DAYS=3; do
+  if grep -qx "export $line" "$wrapper_src"; then pass "em-test-db-gc sets $line"; else fail "em-test-db-gc sets $line"; fi
+done
+
 # --- tally -------------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$passes" "$failures"
