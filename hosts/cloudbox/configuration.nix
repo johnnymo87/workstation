@@ -4325,8 +4325,15 @@ EOF
     # indefinitely and block new tunnel connections from binding.
     ClientAliveInterval = 30;
     ClientAliveCountMax = 3;
-    # Log SSH auth/session details (cdbo.18.2.4 pre-check before enforcing PQ-only KexAlgorithms).
+    # Log SSH auth/session details (cdbo.18.2.4).
     LogLevel = "VERBOSE";
+    # Enforce post-quantum hybrid KEX only (cdbo.18.2.4 Phase 2); all authorized
+    # clients use MLDSA44-ED25519 (OpenSSH 10.6p2+) and negotiate mlkem768x25519-sha256.
+    KexAlgorithms = [
+      "mlkem768x25519-sha256"
+      "sntrup761x25519-sha512"
+      "sntrup761x25519-sha512@openssh.com"
+    ];
   };
 
   # Host firewall (overrides google-compute-config.nix's default-off setting).
