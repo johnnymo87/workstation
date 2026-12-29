@@ -4,7 +4,7 @@ NixOS hosts (devbox on Hetzner, cloudbox on GCP) + nix-darwin (macOS), all shari
 
 ## Host Identification (READ FIRST)
 
-**Always run `hostname` at the start of any session.** This repo configures three first-class hosts; do NOT assume "devbox" — `cloudbox` and `devbox` are both NixOS, both run on `dev@`, and look superficially identical from inside an agent session. Skills and configs that look "devbox-shaped" usually apply to both NixOS hosts; check `hostname` before reaching for host-specific guidance.
+**Always run `hostname` at the start of any session.** This repo configures four first-class hosts; do NOT assume "devbox" — `cloudbox` and `devbox` are both NixOS, both run on `dev@`, and look superficially identical from inside an agent session. Skills and configs that look "devbox-shaped" usually apply to both NixOS hosts; check `hostname` before reaching for host-specific guidance.
 
 | `hostname` returns | Host kind | NixOS rebuild | Home-manager |
 |---|---|---|---|

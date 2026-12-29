@@ -14,9 +14,14 @@
 # .4). There is no TeamClaude or cfp-shaper on this host.
 #
 # Model access: `claude` (Claude Code) signs in with one Claude account's own
-# login. goose uses the anthropic provider with an API key read from
-# /run/secrets/anthropic_api_key, once that secret exists (workstation-qay9.7);
-# until then goose starts but its first turn fails asking for the key.
+# login. goose uses the anthropic provider with an API key that its wrapper
+# (goose-config.nix) reads from /run/secrets/anthropic_api_key once that secret
+# exists (workstation-qay9.7; declare it with owner = "dev", since sops-nix
+# defaults to root-only); until then goose starts but its first turn fails
+# asking for the key. The key is never exported into shells, and `claude` drops
+# it, so a key on this host can never silently take over Claude Code's billing
+# from the subscription login (Claude Code prefers ANTHROPIC_API_KEY).
+# Claude Code reads AGENTS.md and the skills through ~/.claude (breakglass.nix).
 { config, pkgs, lib, localPkgs, isGamebox, ... }:
 
 lib.mkIf isGamebox {
@@ -38,16 +43,13 @@ lib.mkIf isGamebox {
     '';
 
   home.packages = [
-    # Claude Code itself, signed in with one account's own login (`claude`,
-    # then /login). Same package as the other hosts' (nixpkgs-unstable).
-    localPkgs.claude-code
+    # Claude Code, signed in with one account's own login (`claude`, then
+    # /login). Same package as the other hosts' (nixpkgs-unstable), behind a
+    # wrapper that drops ANTHROPIC_API_KEY, as pkgs/claude-breakglass does: a
+    # `claude` started from a goose tool shell would otherwise inherit goose's
+    # key and bill it instead of the login.
+    (pkgs.writeShellScriptBin "claude" ''
+      exec env -u ANTHROPIC_API_KEY ${localPkgs.claude-code}/bin/claude "$@"
+    '')
   ];
-
-  programs.bash.initExtra = lib.mkAfter ''
-    # goose's anthropic provider reads ANTHROPIC_API_KEY. The secret is not
-    # declared yet (workstation-qay9.7); this is a no-op until it is.
-    if [ -r /run/secrets/anthropic_api_key ]; then
-      export ANTHROPIC_API_KEY="$(cat /run/secrets/anthropic_api_key)"
-    fi
-  '';
 }

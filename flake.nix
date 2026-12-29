@@ -3704,7 +3704,7 @@
     };
 
     # NixOS system configuration for the physical x86_64 gaming PC (headless
-    # Sunshine streaming host). The flake's only x86_64-linux output: CI runs
+    # Sunshine streaming host). x86_64-linux, like homeConfigurations.gamebox: CI runs
     # on aarch64, so this is evaluated by `nix flake check` but never built
     # there (build it on the box itself). devenvPkg for x86_64 needs
     # import-from-derivation of an x86_64-only drv (cabal2nix-cachix,
@@ -3782,8 +3782,10 @@
     # nixosConfigurations.gamebox it cannot be built on the aarch64 hosts or in
     # CI; build and switch it on gamebox itself:
     #   nix run home-manager -- switch --flake .#gamebox
-    # The `home-gamebox-eval` check below evaluates it, so a module that breaks
-    # on this host still fails CI.
+    # The `home-gamebox-eval` check (checks.aarch64-linux, above) evaluates it,
+    # so a module that breaks on this host still fails CI. goose-cutover is not
+    # on gamebox, so after a pkgs/goose bump its /var/lib/goose/current stays
+    # put until `sudo goose-link pinned` (modules/goose-current.nix).
     homeConfigurations.gamebox = home-manager.lib.homeManagerConfiguration {
       pkgs = pkgsFor gameboxSystem;
       modules = [

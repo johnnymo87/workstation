@@ -32,14 +32,22 @@ let
   # the running serve) on every NixOS goose host before a pin PR merges.
   gooseOnPath =
     if isDarwin then gooseCli
-    else pkgs.writeShellScriptBin "goose" ''
+    else pkgs.writeShellScriptBin "goose" (lib.optionalString isGamebox ''
+      # gamebox has no goose-serve, so the anthropic key reaches goose here
+      # and nowhere else: not in any shell's environment, where Claude Code
+      # would prefer it to the subscription login (home.gamebox.nix).
+      if [ -z "''${ANTHROPIC_API_KEY:-}" ] && [ -r /run/secrets/anthropic_api_key ]; then
+        ANTHROPIC_API_KEY="$(cat /run/secrets/anthropic_api_key)"
+        export ANTHROPIC_API_KEY
+      fi
+    '' + ''
       goose=/var/lib/goose/current/bin/goose
       if [ ! -e /var/lib/goose/current ]; then
         echo "goose: /var/lib/goose/current absent (system config predates L6; sudo nixos-rebuild switch); running the pin" >&2
         goose=${gooseCli}/bin/goose
       fi
       exec "$goose" "$@"
-    '';
+    '');
 
   isGoose160 = lib.versionAtLeast gooseCli.version "1.60";
 
@@ -133,8 +141,8 @@ let
     # workstation-6w7i.18.
   } // lib.optionalAttrs isGamebox {
     # gamebox has no goose-serve yet, so nothing sets a provider by env: the
-    # CLI reads these. anthropic with an API key (ANTHROPIC_API_KEY, exported
-    # by home.gamebox.nix once the secret exists); the same default model as
+    # CLI reads these. anthropic with an API key (ANTHROPIC_API_KEY, read by
+    # the wrapper above once the secret exists); the same default model as
     # goose-serve on devbox and cloudbox. Bead workstation-qay9.1.
     GOOSE_PROVIDER = "anthropic";
     GOOSE_MODEL = import ./default-opus-model.nix;
@@ -188,11 +196,12 @@ lib.mkIf isGooseHost {
 
   # gamebox is a fresh host: goose has never written config.yaml there, and
   # goose-config-enforce leaves a missing file missing, so the policy above
-  # would never apply. Seed an empty mapping once; goose and the enforcer fill
-  # it in. Only here: on the hosts with a goose-serve, a missing file is an
-  # error its preflight is meant to report.
+  # would never apply. Seed an empty mapping whenever the file is missing;
+  # goose and the enforcer fill it in. Only here: on the hosts with a
+  # goose-serve, a missing file is an error its preflight is meant to report,
+  # so revisit this when gamebox gets one (workstation-qay9.2).
   home.activation.seedGooseConfig = lib.mkIf isGamebox
-    (lib.hm.dag.entryBefore [ "enforceGooseExtensions" ] ''
+    (lib.hm.dag.entryBetween [ "enforceGooseExtensions" ] [ "writeBoundary" ] ''
       if [ ! -e "$HOME/.config/goose/config.yaml" ]; then
         run mkdir -p "$HOME/.config/goose"
         run ${pkgs.bash}/bin/bash -c 'umask 077; echo "{}" > "$1"' _ "$HOME/.config/goose/config.yaml"
