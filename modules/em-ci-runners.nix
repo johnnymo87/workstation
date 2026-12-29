@@ -45,10 +45,21 @@
 # gamebox has neither the fence nor the daemon assertions yet.
 # Accepted risk: the closures substitute from public caches.
 #
-# GC ROOTS. devenv registers indirect GC roots for its shell under the job's
-# workspace. Inside a container that path is not the host's path, so host GC
-# treats the root as dangling and may collect the closure between runs. The
-# cost is a re-download, not a failure.
+# GC ROOTS. devenv registers indirect GC roots under the job's workspace
+# (*/.devenv/...). Previously, /var/lib/em-ci/work/... only existed inside the
+# container, so host collectors (nix-gc-floor, weekly nix.gc, min-free,
+# home-manager autoExpire) treated those indirect roots as dangling and could
+# delete a running job's closure mid-run (devbox 2026-12-27, run 52040880862).
+# Each container now uses a distinct workDir = "/var/lib/em-ci/work/${name}"
+# and the host exposes /var/lib/em-ci/work/${name} as a symlink
+# (systemd.tmpfiles.rules L+) to
+# /var/lib/nixos-containers/${name}/var/lib/em-ci/work/${name}, so indirect
+# roots resolve on the host for every collector while a job runs.
+# To prevent idle or stopped containers from pinning old 7+ GiB closures on
+# disk indefinitely, ACTIONS_RUNNER_HOOK_JOB_COMPLETED (on job exit) and
+# container@${name} postStop (on container stop) remove /nix/store/* symlinks
+# under */.devenv/ in that container's workDir, leaving the rest of the warm
+# workspace intact.
 #
 # RUNNER VERSION. GitHub deprecates old runner versions after a grace window
 # (currently ~63 days after a newer version becomes available) and stops
@@ -89,6 +100,30 @@ let
   cpusOf = r: if r.cpus != null then r.cpus else cfg.cpus;
   memoryMaxOf = r: if r.memoryMax != null then r.memoryMax else cfg.memoryMax;
 
+  # Remove /nix/store/* symlinks under .devenv/ directories in a runner's
+  # workDir so idle or stopped containers do not pin old closures forever.
+  # Always exits 0 so cleanup never fails a job or container stop.
+  # Uses find -H so passing a symlinked work_dir (e.g. the host symlink) works
+  # without following symlinks inside the tree.
+  cleanGcRootsScript = pkgs.writeShellScript "em-ci-clean-gc-roots" ''
+    work_dir="''${1:-}"
+    [ -n "$work_dir" ] && [ -d "$work_dir" ] || exit 0
+    while IFS= read -r -d "" devenv_dir; do
+      while IFS= read -r -d "" link; do
+        target=$(${pkgs.coreutils}/bin/readlink "$link" 2>/dev/null || true)
+        case "$target" in
+          /nix/store/*) ${pkgs.coreutils}/bin/rm -f -- "$link" ;;
+        esac
+      done < <(${pkgs.findutils}/bin/find "$devenv_dir" -type l -print0 2>/dev/null)
+    done < <(${pkgs.findutils}/bin/find -H "$work_dir" -maxdepth 4 -type d -name .devenv -print0 2>/dev/null)
+    exit 0
+  '';
+
+  # ACTIONS_RUNNER_HOOK_JOB_COMPLETED takes a script path with no arguments.
+  jobCompletedHook = name: pkgs.writeShellScript "em-ci-job-completed-${name}" ''
+    exec ${cleanGcRootsScript} ${lib.escapeShellArg "/var/lib/em-ci/work/${name}"}
+  '';
+
   containerConfig = name: r: { ... }: {
     system.stateVersion = "25.11";
 
@@ -128,9 +163,10 @@ let
     # /home stays empty: eternal-machinery's devenv.nix keys behaviour off
     # /home/dev existing, and prepare-workspace.sh refuses to run if it does.
     systemd.tmpfiles.rules = [
-      "d /var/lib/em-ci       0750 em-ci em-ci -"
-      "d /var/lib/em-ci/work  0750 em-ci em-ci -"
-      "d /var/lib/em-ci/cache 0750 em-ci em-ci -"
+      "d /var/lib/em-ci              0750 em-ci em-ci -"
+      "d /var/lib/em-ci/work         0750 em-ci em-ci -"
+      "d /var/lib/em-ci/work/${name} 0750 em-ci em-ci -"
+      "d /var/lib/em-ci/cache        0750 em-ci em-ci -"
     ];
 
     services.github-runners.em-ci = {
@@ -163,12 +199,13 @@ let
       # On disk (container state filesystem: stateDevice, else root), not the
       # default tmpfs RuntimeDirectory. The module wipes workDir on every service
       # start: one cold job per restart.
-      workDir = "/var/lib/em-ci/work";
+      workDir = "/var/lib/em-ci/work/${name}";
 
       extraEnvironment = {
         EM_CI_RUNNER = "1";
         EM_CI_CACHE_DIR = "/var/lib/em-ci/cache";
         EM_CI_CPUS = toString (cpusOf r);
+        ACTIONS_RUNNER_HOOK_JOB_COMPLETED = "${jobCompletedHook name}";
       };
 
       extraPackages = (with pkgs; [
@@ -445,6 +482,16 @@ in
       config = containerConfig name r;
     }) cfg.runners;
 
+    # Expose each container's workDir on the host at the same path it uses
+    # inside the container so devenv's indirect GC roots resolve for every host
+    # Nix collector while a job is running.
+    systemd.tmpfiles.rules = [
+      "d /var/lib/em-ci      0755 root root -"
+      "d /var/lib/em-ci/work 0755 root root -"
+    ] ++ map (name:
+      "L+ /var/lib/em-ci/work/${name} - - - - /var/lib/nixos-containers/${name}/var/lib/em-ci/work/${name}"
+    ) (lib.attrNames cfg.runners);
+
     systemd.services = (lib.mapAttrs' (name: r: lib.nameValuePair "container@${name}" {
       unitConfig = lib.mkMerge [
         (lib.mkIf (cfg.stateDevice != null) {
@@ -460,6 +507,9 @@ in
       # would charge every job's temp files to the configured memory cap. Keep
       # /tmp on the container root, i.e. on the container state filesystem.
       environment.SYSTEMD_NSPAWN_TMPFS_TMP = "0";
+      postStop = lib.mkAfter ''
+        ${cleanGcRootsScript} ${lib.escapeShellArg "/var/lib/nixos-containers/${name}/var/lib/em-ci/work/${name}"}
+      '';
       serviceConfig = {
         CPUQuota = "${toString (cpusOf r * 100)}%";
         MemoryMax = memoryMaxOf r;

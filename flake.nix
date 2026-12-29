@@ -914,6 +914,15 @@
             && builtins.all (x: lib.hasInfix x c.systemd.services.nixbld-egress-fence.script)
               [ "--gid-owner nixbld" "127.0.0.0/8" "169.254.0.0/16" "10.0.0.0/8" "--dst-type LOCAL" "::1/128" ];
           "${host}: em-ci PAT root-only" = let sec = c.sops.secrets.${em.patSecret}; in sec.owner == "root" && sec.mode == "0400";
+          "${host}: every em-ci container uses a distinct host-symlinked workDir for GC roots" =
+            builtins.all (n:
+              c.containers.${n}.config.services.github-runners.em-ci.workDir == "/var/lib/em-ci/work/${n}"
+              && builtins.elem "L+ /var/lib/em-ci/work/${n} - - - - /var/lib/nixos-containers/${n}/var/lib/em-ci/work/${n}" c.systemd.tmpfiles.rules
+            ) ems;
+          "${host}: every em-ci runner cleans .devenv GC root symlinks on job completion" =
+            builtins.all (n:
+              (c.containers.${n}.config.services.github-runners.em-ci.extraEnvironment.ACTIONS_RUNNER_HOOK_JOB_COMPLETED or "") != ""
+            ) ems;
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
             builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;
