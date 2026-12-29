@@ -904,6 +904,8 @@
           "${host}: em-ci enabled with runners" = em.enable && ems != [ ];
           "${host}: every em-ci container CPU- and memory-capped" =
             builtins.all (n: (esvc n).serviceConfig ? CPUQuota && (esvc n).serviceConfig ? MemoryMax) ems;
+          "${host}: every em-ci runner unit sets OOMPolicy=continue" =
+            builtins.all (n: (c.containers.${n}.config.systemd.services.github-runner-em-ci.serviceConfig.OOMPolicy or null) == "continue") ems;
           "${host}: every em-ci container requires the egress fence" =
             builtins.all (n: builtins.elem "em-ci-egress-fence.service" (esvc n).requires) ems;
           "${host}: egress fence drops link-local (metadata) and private ranges" =
