@@ -28,24 +28,26 @@
     "oops=panic"
     "softlockup_panic=1"
     "nmi_watchdog=panic"
-    "watchdog_thresh=30"
+    "watchdog_thresh=20"
     "boot.panic_on_fail"
     "systemd.crash_action=reboot"
   ];
   boot.kernel.sysctl = {
     "kernel.panic" = 30;
     "kernel.panic_on_oops" = 1;
-    # A CPU stuck in the kernel for 60 s (soft) or 30 s with interrupts off
-    # (hard). The default threshold of 10 allows 20 s, which a driver can reach
-    # and recover from.
-    "kernel.watchdog_thresh" = 30;
+    # A CPU stuck in the kernel for 40 s (soft) or 20 s with interrupts off
+    # (hard). The default of 10 halves both, which a driver can reach and recover
+    # from. Do not go to 30 or more: the kernel's RCU stall reports, 63 s apart,
+    # restart the soft lockup clock, so it would hardly ever fire (seen in a VM).
+    "kernel.watchdog_thresh" = 20;
     "kernel.softlockup_panic" = 1;
     "kernel.hardlockup_panic" = 1;
   };
 
   # PID 1 pings the chipset watchdog at half this time, so it has to be stuck for
   # at least 2.5 minutes before a reset. Load (CI, a game, a big build, swapping)
-  # should not do that. It is also longer than the lockup detectors above, which
+  # should not do that. The chipset resets on the second expiry, so a hang lasts up
+  # to 10 minutes (9 to 10 in a VM). It is also longer than the lockup detectors above, which
   # leave a trace and so should win.
   systemd.settings.Manager.RuntimeWatchdogSec = "5min";
   # The board has a second watchdog, which would become /dev/watchdog0, the one
