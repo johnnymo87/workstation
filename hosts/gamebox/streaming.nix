@@ -163,7 +163,8 @@ in
       # Pause em-ci while streaming. The hook (hosts/gamebox/em-ci-pause.nix)
       # lives at a stable /etc path, uses --no-block (never hold the launch for
       # a container shutdown) and always exits 0 (a failing `do` aborts the
-      # launch). Absolute path: Sunshine's user unit sets PATH = mkForce null.
+      # launch). `undo` does nothing: the pause ends by itself once nobody is
+      # connected (em-ci-pause.sh). Absolute path: Sunshine's user unit sets PATH = mkForce null.
       # NOTE: a switch does not restart gamer's Sunshine; restart it once after
       # changing these lines:  sudo -u gamer XDG_RUNTIME_DIR=/run/user/$(id -u gamer) systemctl --user restart sunshine
       global_prep_cmd = builtins.toJSON [{
@@ -204,7 +205,7 @@ in
         {
           # Civ V with Vox Populi runs from here under Proton. A foreground
           # `cmd`, not `detached`: quitting in Moonlight must also stop the
-          # game, because em-ci resumes at that point.
+          # game, or CI would come back beside it.
           name = "Steam";
           cmd = lib.getExe config.programs.steam.package;
           image-path = "desktop.png";
