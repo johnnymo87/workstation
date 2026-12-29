@@ -3508,6 +3508,10 @@
       #
       # 34 -> 36 on 2026-12-01 (StillRollingMessage): exit 3 must not tell the
       # caller to re-invoke in a loop (lgtm-0q1b.53).
+      #
+      # 36 -> 55 on 2026-12-29 (SnapshotMode): MONITOR_ROLLOUT_SNAPSHOT=stdin
+      # lets a multi-PR sweep read each namespace once and feed pre-fetched
+      # Deployment + Pods JSON to this script without duplicating its rules.
       monitor-rollout = devboxPkgs.runCommand "monitor-rollout-tests" {
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
@@ -3519,8 +3523,8 @@
         python3 ${self}/assets/agents/skills/monitoring-deployments/test_monitor_rollout.py 2>&1 \
           | tee "$TMPDIR/out.txt"
 
-        grep -q '^Ran 36 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 'Ran 36 tests'. If you added or removed" >&2
+        grep -q '^Ran 55 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 'Ran 55 tests'. If you added or removed" >&2
           echo "tests deliberately, update the count here in the same commit." >&2
           exit 1
         }

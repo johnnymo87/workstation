@@ -927,6 +927,88 @@ class SnapshotMode(unittest.TestCase):
         finally:
             mr.prune_cache = orig_prune
 
+    def test_snapshot_missing_deployment_key_is_not_spoofed_as_not_found(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({TARGET: {"pods": []}})
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertNotIn("NotFound", out)
+        self.assertIn("missing 'deployment' key", out)
+
+    def test_snapshot_rejects_non_object_pod_entries(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": [pod_simple("p1", OURS, OURS), None, "junk"],
+            },
+        })
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("pod entry must be a JSON object", out)
+
+    def test_snapshot_malformed_pod_nested_shape_exits_2_not_wedged(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        for bad_pod in (
+            {"spec": "not-a-dict"},
+            {"spec": {"containers": ["not-a-dict"]}},
+            {"status": {"containerStatuses": [{"state": "not-a-dict"}]}},
+        ):
+            payload = json.dumps({
+                TARGET: {
+                    "deployment": deployment_obj("example-service", OURS),
+                    "pods": [bad_pod],
+                },
+            })
+            code, _, _, _ = self.run_main(
+                argv, snapshot_env="stdin", stdin_text=payload,
+            )
+            self.assertEqual(mr.EXIT_ERROR, code)
+
+    def test_snapshot_rejects_pr_flag(self):
+        argv = ["--pr", "123", "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": [pod_simple("p1", OURS, OURS)],
+            },
+        })
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("--merge-sha", err)
+
+    def test_snapshot_closed_stdin_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        orig_stdin = sys.stdin
+        orig_env = os.environ.get("MONITOR_ROLLOUT_SNAPSHOT")
+        os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = "stdin"
+        sys.stdin = None
+        err = io.StringIO()
+        code = None
+        try:
+            orig_stderr = sys.stderr
+            sys.stderr = err
+            try:
+                mr.main(argv)
+            except SystemExit as e:
+                code = e.code
+            finally:
+                sys.stderr = orig_stderr
+        finally:
+            sys.stdin = orig_stdin
+            if orig_env is None:
+                os.environ.pop("MONITOR_ROLLOUT_SNAPSHOT", None)
+            else:
+                os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = orig_env
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("stdin", err.getvalue().lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
