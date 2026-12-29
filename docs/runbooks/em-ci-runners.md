@@ -189,20 +189,29 @@ as the watchdog wants.
 
 ## Deploying
 
-`container@em-ci-N` units set `restartIfChanged = false`, and the PAT secret
-does not set `restartUnits`, so a `nixos-rebuild switch` (or PAT rotation) no
-longer restarts containers immediately or kills running jobs. Instead, each
-container records the `readlink -f` targets of its unit file and the PAT
-symlink in `/run/em-ci-applied/<name>` on start, and
-`em-ci-pending-restart.timer` (every minute) restarts any active container
-whose recorded stamp no longer matches once it has no `Runner.Worker` process.
-To prevent a job from starting between the idle check and restart, it freezes
-`github-runner-em-ci.service` via cgroup v2, re-checks for `Runner.Worker`,
-kills the frozen listener PIDs, unfreezes, and runs `systemctl try-restart`.
-If a container stays busy on old config for more than 90 minutes,
-`em-ci-pending-restart.service` logs a `<3>` warning and exits non-zero
-(visible via `systemctl --failed`). It skips when the pause flag is present
-or `em-ci-disk-watchdog.service` is failed, and never starts a stopped
+`container@em-ci-N` units set `restartIfChanged = false`, `em-ci-egress-fence`
+sets `reloadIfChanged = true` (so a fence change reloads in place without
+stopping containers through `Requires=`), and the PAT secret does not set
+`restartUnits`, so a `nixos-rebuild switch` (or PAT rotation) no longer
+restarts containers immediately or kills running jobs. Removing a container
+from `runners` still stops that container immediately on switch
+(`X-StopOnRemoval`).
+
+Instead, each container records the `readlink -f` target of its unit file and
+the SHA-256 content hash of the PAT file in `/run/em-ci-applied/<name>` on
+start, and `em-ci-pending-restart.timer` (every minute, skipping passes while
+`/run/nixos/switch-to-configuration.lock` is held) restarts any active
+container whose recorded stamp no longer matches once it has no
+`Runner.Worker` process. A `sops-nix` generation bump with identical PAT
+content does not trigger a restart. To narrow the idle-check-to-restart race,
+it freezes `github-runner-em-ci.service` via cgroup v2, re-checks for
+`Runner.Worker`, kills the frozen listener PIDs, unfreezes, and runs
+`systemctl try-restart`. If a container stays on old config for more than 90
+minutes, `em-ci-pending-restart.service` logs a `<3>` warning (with the
+reason) and exits non-zero; overdue failures are surfaced via
+`systemctl --failed` (not yet wired to `#em-alerts`). It skips when the pause
+flag is present or `em-ci-disk-watchdog.service` is failed, defers when the
+unit/PAT or payload cgroup cannot be read, and never starts a stopped
 container.
 
 For an immediate cutover (or on the first deploy before this change is active),

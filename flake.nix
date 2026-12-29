@@ -570,12 +570,12 @@
       # Deferred idle restarts for em-ci runner containers (workstation-aty9.9).
       # Pinned assertion count; see modules/test-em-ci-pending-restart.sh.
       em-ci-pending-restart-tests = devboxPkgs.runCommand "em-ci-pending-restart-tests" {
-        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.findutils ];
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.findutils devboxPkgs.util-linux ];
       } ''
         cd ${self}
         bash modules/test-em-ci-pending-restart.sh 2>&1 | tee "$TMPDIR/p.txt"
-        grep -q '^ALL PASS (42 assertions)' "$TMPDIR/p.txt" || {
-          echo "GATE FAILURE: em-ci-pending-restart suite did not reach ALL PASS (42 assertions)." >&2
+        grep -q '^ALL PASS (68 assertions)' "$TMPDIR/p.txt" || {
+          echo "GATE FAILURE: em-ci-pending-restart suite did not reach ALL PASS (68 assertions)." >&2
           exit 1
         }
         touch $out
@@ -1044,6 +1044,8 @@
             (c.sops.secrets.${em.patSecret}.restartUnits or [ ]) == [ ];
           "${host}: em-ci-pending-restart service and timer configured" =
             c.systemd.services ? em-ci-pending-restart && c.systemd.timers ? em-ci-pending-restart;
+          "${host}: em-ci-egress-fence reloads instead of restarting on switch" =
+            (c.systemd.services.em-ci-egress-fence.reloadIfChanged or false) == true;
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
             builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;

@@ -30,6 +30,7 @@ setup() {
   echo unit-v1 >"$S/store/unit-v1"
   echo unit-v2 >"$S/store/unit-v2"
   echo pat-v1 >"$S/store/pat-v1"
+  echo pat-v1 >"$S/store/pat-v1-copy"
   echo pat-v2 >"$S/store/pat-v2"
   ln -s "$S/store/unit-v1" "$S/units/container@em-ci-1.service"
   ln -s "$S/store/pat-v1" "$S/secrets/pat"
@@ -56,6 +57,7 @@ setup() {
   export EM_CI_FREEZE_POLL_MAX="10"
   export EM_CI_FREEZE_POLL_SLEEP="0.01"
   export EM_CI_KILL_CMD="$S/bin/kill-stub"
+  export EM_CI_SWITCH_LOCK="$S/switch.lock"
 
   # Default kill stub records "<freeze_val> <pid>".
   cat >"$S/bin/kill-stub" <<EOF
@@ -85,6 +87,7 @@ case "\$1" in
   try-restart)
     unit="\$2"
     echo "\$(cat "$runner_cg/cgroup.freeze" 2>/dev/null || echo missing) \$unit" >>"$S/restarts"
+    [ -e "$S/restart-fail" ] && exit 1
     exit 0
     ;;
   *)
@@ -98,8 +101,9 @@ EOF
 }
 
 stamp_applied() {
-  local name=$1 unit_file=$2 pat_file=$3
-  printf '%s %s\n' "$(readlink -f "$unit_file")" "$(readlink -f "$pat_file")" >"$S/applied/$name"
+  local name=$1 unit_file=$2 pat_file=$3 pat_hash
+  pat_hash=$(sha256sum <"$pat_file" | cut -d' ' -f1)
+  printf '%s %s\n' "$(readlink -f "$unit_file")" "$pat_hash" >"$S/applied/$name"
 }
 
 run_script() {
@@ -148,7 +152,7 @@ check "stale+busy: no restart" '[ "$(restarts)" -eq 0 ]'
 check "stale+busy: no kill" '[ "$(kills)" -eq 0 ]'
 check "stale+busy: stale timestamp recorded" '[ "$(cat "$S/state/stale-em-ci-1")" = "1000000" ]'
 
-# 4. Stale + busy beyond EM_CI_STALE_WARN_SEC: log <3> warning and exit 1.
+# 4. Stale + busy beyond EM_CI_STALE_WARN_SEC: log <3> warning with reason and exit 1.
 setup
 stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
 ln -sf "$S/store/unit-v2" "$S/units/container@em-ci-1.service"
@@ -158,7 +162,7 @@ echo "Runner.Worker" >"$S/proc/202/comm"
 echo "$(( 1000000 - 5400 ))" >"$S/state/stale-em-ci-1"
 run_script
 check "stale+busy overdue: exit 1" '[ "$rc" -eq 1 ]'
-check "stale+busy overdue: logs <3> warning" 'grep -q "^<3>em-ci-pending-restart: container@em-ci-1 has been on old config for 90 min" "$S/out"'
+check "stale+busy overdue: logs <3> warning with reason" 'grep -q "^<3>em-ci-pending-restart: container@em-ci-1 has been on old config for 90 min (busy)" "$S/out"'
 check "stale+busy overdue: no restart" '[ "$(restarts)" -eq 0 ]'
 
 # 5. TOCTOU race: Runner.Worker appears during freeze poll before freeze completes.
@@ -211,33 +215,114 @@ check "watchdog failed: exit 0" '[ "$rc" -eq 0 ]'
 check "watchdog failed: no restart" '[ "$(restarts)" -eq 0 ]'
 check "watchdog failed: no kill" '[ "$(kills)" -eq 0 ]'
 
-# 9. Removed container cleanup: orphaned applied and stale files removed.
+# 9. Removed container cleanup: orphaned applied and stale removed, .tmp preserved.
 setup
 stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
 echo "old" >"$S/applied/em-ci-old"
+echo "in-flight" >"$S/applied/em-ci-old.tmp"
 echo "999000" >"$S/state/stale-em-ci-old"
 run_script
 check "cleanup: exit 0" '[ "$rc" -eq 0 ]'
 check "cleanup: orphaned applied removed" '[ ! -e "$S/applied/em-ci-old" ]'
 check "cleanup: orphaned stale removed" '[ ! -e "$S/state/stale-em-ci-old" ]'
+check "cleanup: .tmp file preserved" '[ -e "$S/applied/em-ci-old.tmp" ]'
 check "cleanup: active container stamp kept" '[ -e "$S/applied/em-ci-1" ]'
 
-# 10. PAT rotation (PAT symlink target changed, unit unchanged): triggers idle restart.
+# 10. PAT symlink path changed, content identical: NO restart (sops-nix gen bump).
 setup
 stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
-ln -sf "$S/store/pat-v2" "$S/secrets/pat"
+ln -sf "$S/store/pat-v1-copy" "$S/secrets/pat"
 run_script
-check "pat rotation: exit 0" '[ "$rc" -eq 0 ]'
-check "pat rotation: restarts container" 'grep -qx "0 container@em-ci-1.service" "$S/restarts"'
-check "pat rotation: listener killed while frozen" 'grep -qx "1 101" "$S/kills"'
+check "pat same content new symlink: exit 0" '[ "$rc" -eq 0 ]'
+check "pat same content new symlink: no restart" '[ "$(restarts)" -eq 0 ]'
+check "pat same content new symlink: no kill" '[ "$(kills)" -eq 0 ]'
 
-# 11. Missing applied stamp: treated as stale and restarted once idle.
+# 11. PAT content changed (same symlink path): triggers idle restart.
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+echo pat-v2 >"$S/store/pat-v1"
+run_script
+check "pat content changed: exit 0" '[ "$rc" -eq 0 ]'
+check "pat content changed: restarts container" 'grep -qx "0 container@em-ci-1.service" "$S/restarts"'
+check "pat content changed: listener killed while frozen" 'grep -qx "1 101" "$S/kills"'
+
+# 12. Missing applied stamp: treated as stale and restarted once idle.
 setup
 rm -f "$S/applied/em-ci-1"
 run_script
 check "missing stamp: exit 0" '[ "$rc" -eq 0 ]'
 check "missing stamp: restarts container" 'grep -qx "0 container@em-ci-1.service" "$S/restarts"'
 check "missing stamp: listener killed while frozen" 'grep -qx "1 101" "$S/kills"'
+
+# 13. Freeze timeout: unfreezes back to 0, no kill, no restart, records stale.
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+ln -sf "$S/store/unit-v2" "$S/units/container@em-ci-1.service"
+echo "frozen 0" >"$runner_cg/cgroup.events"
+cat >"$S/bin/sleep" <<EOF
+#!$bash_bin
+exit 0
+EOF
+chmod +x "$S/bin/sleep"
+EM_CI_FREEZE_POLL_MAX=3 run_script
+check "freeze timeout: exit 0 below warn threshold" '[ "$rc" -eq 0 ]'
+check "freeze timeout: cgroup unfrozen back to 0" '[ "$(cat "$runner_cg/cgroup.freeze")" = "0" ]'
+check "freeze timeout: listener not killed" '[ "$(kills)" -eq 0 ]'
+check "freeze timeout: no restart" '[ "$(restarts)" -eq 0 ]'
+check "freeze timeout: stale timestamp recorded" '[ "$(cat "$S/state/stale-em-ci-1")" = "1000000" ]'
+
+# 14. Missing payload_cg: fails closed (defers, no restart, records stale).
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+ln -sf "$S/store/unit-v2" "$S/units/container@em-ci-1.service"
+rm -rf "$payload_cg"
+run_script
+check "missing payload_cg: exit 0 below warn threshold" '[ "$rc" -eq 0 ]'
+check "missing payload_cg: no restart" '[ "$(restarts)" -eq 0 ]'
+check "missing payload_cg: logs warning" 'grep -q "^<4>em-ci-pending-restart: container@em-ci-1 has missing payload cgroup" "$S/out"'
+check "missing payload_cg: stale timestamp recorded" '[ "$(cat "$S/state/stale-em-ci-1")" = "1000000" ]'
+
+# 15. Held EM_CI_SWITCH_LOCK: skips pass cleanly (exit 0, no restarts).
+setup
+ln -sf "$S/store/unit-v2" "$S/units/container@em-ci-1.service"
+touch "$EM_CI_SWITCH_LOCK"
+exec 8>"$EM_CI_SWITCH_LOCK"
+flock -x 8
+run_script
+exec 8>&-
+check "switch lock held: exit 0" '[ "$rc" -eq 0 ]'
+check "switch lock held: no restart" '[ "$(restarts)" -eq 0 ]'
+check "switch lock held: logs skip" 'grep -q "nixos switch in progress; skipping pass" "$S/out"'
+
+# 16. systemctl try-restart failure: exits 1, logs <3>, keeps stale file.
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+ln -sf "$S/store/unit-v2" "$S/units/container@em-ci-1.service"
+echo 999000 >"$S/state/stale-em-ci-1"
+touch "$S/restart-fail"
+run_script
+check "restart failure: exit 1" '[ "$rc" -eq 1 ]'
+check "restart failure: logs <3>" 'grep -q "^<3>em-ci-pending-restart: failed to restart container@em-ci-1" "$S/out"'
+check "restart failure: stale file kept" '[ -e "$S/state/stale-em-ci-1" ]'
+
+# 17. Unreadable PAT: fails closed (defers, no restart, records stale).
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+rm -f "$S/secrets/pat"
+run_script
+check "missing pat: exit 0 below warn threshold" '[ "$rc" -eq 0 ]'
+check "missing pat: no restart" '[ "$(restarts)" -eq 0 ]'
+check "missing pat: logs warning" 'grep -q "^<4>em-ci-pending-restart: container@em-ci-1 has unreadable config or PAT" "$S/out"'
+check "missing pat: stale timestamp recorded" '[ "$(cat "$S/state/stale-em-ci-1")" = "1000000" ]'
+
+# 18. Leftover cgroup.freeze=1 on up-to-date active container gets unfrozen.
+setup
+stamp_applied em-ci-1 "$S/store/unit-v1" "$S/store/pat-v1"
+echo 1 >"$runner_cg/cgroup.freeze"
+run_script
+check "leftover freeze: exit 0" '[ "$rc" -eq 0 ]'
+check "leftover freeze: unfrozen to 0" '[ "$(cat "$runner_cg/cgroup.freeze")" = "0" ]'
+check "leftover freeze: no restart" '[ "$(restarts)" -eq 0 ]'
 
 total=$((pass + fail))
 if [ "$fail" -eq 0 ]; then echo "ALL PASS ($total assertions)"; else echo "$fail of $total FAILED"; exit 1; fi

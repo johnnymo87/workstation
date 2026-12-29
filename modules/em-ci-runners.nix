@@ -150,6 +150,31 @@ let
     exec ${cleanGcRootsScript} ${lib.escapeShellArg "/var/lib/em-ci/work/${name}"}
   '';
 
+  egressFenceScript = ''
+    set -euo pipefail
+    ipt() { iptables -w -t mangle "$@"; }
+    blanket=(PREROUTING -i ve-em-ci-+ -j DROP)
+    hook=(PREROUTING -i ve-em-ci-+ -j em-ci-egress)
+
+    # 1. Close everything while we work. Position 1, ahead of the hook.
+    ipt -C "''${blanket[@]}" 2>/dev/null || ipt -I "''${blanket[@]:0:1}" 1 "''${blanket[@]:1}"
+
+    # 2. (Re)build the fence chain; harmless while the blanket is first.
+    ipt -N em-ci-egress 2>/dev/null || true
+    ipt -F em-ci-egress
+    ipt -A em-ci-egress -m addrtype --dst-type LOCAL -j DROP
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8; do
+      ipt -A em-ci-egress -d "$net" -j DROP
+    done
+    ipt -C "''${hook[@]}" 2>/dev/null || ipt -I "''${hook[@]:0:1}" 2 "''${hook[@]:1}"
+
+    # 3. Verify, then open.
+    [ "$(ipt -S em-ci-egress | grep -c -- '-j DROP')" -eq 7 ]
+    ipt -C "''${hook[@]}"
+    ipt -D "''${blanket[@]}"
+    echo "em-ci egress fence installed"
+  '';
+
   containerConfig = name: r: { ... }: {
     system.stateVersion = "25.11";
 
@@ -475,9 +500,10 @@ in
     # ROTATION. The bind mount pins the file the sops symlink pointed at when
     # the container started, so a new value only reaches a container that is
     # restarted (restarting just the runner service re-reads the OLD file).
-    # PAT rotation changes the `readlink -f` target recorded in
-    # `/run/em-ci-applied/<name>`, so `em-ci-pending-restart` restarts each
-    # container once it is idle instead of interrupting running jobs.
+    # PAT rotation changes the content hash recorded in `/run/em-ci-applied/<name>`,
+    # so `em-ci-pending-restart` restarts each container once it is idle instead
+    # of interrupting running jobs (and skips unnecessary restarts when sops-nix
+    # bumps `/run/secrets.d/<gen>` with identical content).
     sops.secrets.${cfg.patSecret} = {
       owner = "root";
       group = "root";
@@ -556,9 +582,15 @@ in
           esac
         fi
         ${pkgs.coreutils}/bin/mkdir -p /run/em-ci-applied
+        ${pkgs.coreutils}/bin/chmod 0700 /run/em-ci-applied
         unit_real="$(${pkgs.coreutils}/bin/readlink -f /etc/systemd/system/container@${name}.service 2>/dev/null || echo missing)"
-        pat_real="$(${pkgs.coreutils}/bin/readlink -f ${lib.escapeShellArg config.sops.secrets.${cfg.patSecret}.path} 2>/dev/null || echo missing)"
-        printf '%s %s\n' "$unit_real" "$pat_real" > /run/em-ci-applied/${name}.tmp
+        if [ -r ${lib.escapeShellArg config.sops.secrets.${cfg.patSecret}.path} ]; then
+          pat_hash="$(${pkgs.coreutils}/bin/sha256sum < ${lib.escapeShellArg config.sops.secrets.${cfg.patSecret}.path} | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
+        else
+          pat_hash=missing
+        fi
+        printf '%s %s\n' "$unit_real" "$pat_hash" > /run/em-ci-applied/${name}.tmp
+        ${pkgs.coreutils}/bin/chmod 0600 /run/em-ci-applied/${name}.tmp
         ${pkgs.coreutils}/bin/mv -f /run/em-ci-applied/${name}.tmp /run/em-ci-applied/${name}
       '';
       postStop = lib.mkAfter ''
@@ -614,34 +646,13 @@ in
         wantedBy = [ "multi-user.target" ];
         after = [ "firewall.service" ];
         path = [ pkgs.iptables ];
+        reloadIfChanged = true;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        script = ''
-          set -euo pipefail
-          ipt() { iptables -w -t mangle "$@"; }
-          blanket=(PREROUTING -i ve-em-ci-+ -j DROP)
-          hook=(PREROUTING -i ve-em-ci-+ -j em-ci-egress)
-
-          # 1. Close everything while we work. Position 1, ahead of the hook.
-          ipt -C "''${blanket[@]}" 2>/dev/null || ipt -I "''${blanket[@]:0:1}" 1 "''${blanket[@]:1}"
-
-          # 2. (Re)build the fence chain; harmless while the blanket is first.
-          ipt -N em-ci-egress 2>/dev/null || true
-          ipt -F em-ci-egress
-          ipt -A em-ci-egress -m addrtype --dst-type LOCAL -j DROP
-          for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8; do
-            ipt -A em-ci-egress -d "$net" -j DROP
-          done
-          ipt -C "''${hook[@]}" 2>/dev/null || ipt -I "''${hook[@]:0:1}" 2 "''${hook[@]:1}"
-
-          # 3. Verify, then open.
-          [ "$(ipt -S em-ci-egress | grep -c -- '-j DROP')" -eq 7 ]
-          ipt -C "''${hook[@]}"
-          ipt -D "''${blanket[@]}"
-          echo "em-ci egress fence installed"
-        '';
+        script = egressFenceScript;
+        reload = egressFenceScript;
       };
 
       # BUILDER FENCE (fenceBuilders; bead eternal-machinery-9zwwd). The
@@ -757,7 +768,7 @@ in
       # alerting hooks in with bead eternal-machinery-0oycj.5.
       em-ci-pending-restart = {
         description = "Restart stale em-ci runner containers once idle";
-        path = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.systemd ];
+        path = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.systemd pkgs.util-linux ];
         environment = {
           EM_CI_CONTAINERS = lib.concatStringsSep " " (lib.attrNames cfg.runners);
           EM_CI_PAT_PATH = config.sops.secrets.${cfg.patSecret}.path;
