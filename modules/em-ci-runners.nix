@@ -363,7 +363,7 @@ in
                 cpuPsiHigh = 20; cpuPsiLow = 10;
                 memPsiHigh = 10; memPsiLow = 5;
               } // {
-                coresWindowSec = mkOption { type = types.ints.positive; default = 300; description = "What `cores` is averaged over, so that a one-minute burst does not turn CI off (cpuPsi still does if the agents stall)."; };
+                coresWindowSec = mkOption { type = types.ints.positive; default = 300; description = "What `cores` is averaged over, so that a one-minute burst does not turn CI off (sustained load does, in 3-5 min)."; };
                 cooldownSec = mkOption { type = types.ints.positive; default = 900; description = "How long every signal must stay under its low mark before CI is taken again."; };
               };
             };

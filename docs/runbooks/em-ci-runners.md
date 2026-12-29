@@ -53,20 +53,26 @@ one-minute samples, and CI was off far more than the box needed:
 
 - 10 offs, 9.4 h in 4.5 days (4.2 h of 12-29 before 13:30), every one
   triggered by `cores`. No memory or stall signal ever triggered one.
+- The biggest user on 12-29 (05:30-13:30) was a background job, not a session:
+  `lgtm-shepherd.service`, a third of all CPU used on the host (CI included).
+  It runs every 5 minutes at 3-4 cores, which kept lifting the rest of the box
+  over the 6-core low mark, so the 15 quiet minutes never came.
 - 38 of the 43 bursts at 8+ cores lasted one or two minutes. While CI was off,
   the rest of the box used under 6 of 16 cores in 74 % of the minutes. Each
   new one-minute burst restarted the 15-minute wait.
-- CI did not slow the agents: with the rest of the box under 4 cores, the
+- No sign that CI slowed the agents at low load: with the rest of the box under 4 cores, the
   p90 of their CPU stall was 0.13 % with four CI jobs running and 0.01 % with
   none. The stall reached 10 % only when their own load passed 8 cores.
+  How much CI adds above 8 cores is not measured: CI was always off there, bar
+  jobs still finishing (28 minutes, no worse).
 - No job started on cloudbox while it was off, and no running job was stopped
   by a switch.
 
 Hence the five-minute mean (`coresWindowSec`), with the marks and the
-15-minute wait unchanged. Replayed over the same 4.5 days it gives 4 offs and
-2.0 h (1.3 h on 12-29). A burst that makes the agents wait still turns CI off
-at once, through the CPU stall signal. The replay cannot show how much stall CI
-would have added in the hours it was off: watch `agents cpu psi` in the journal.
+15-minute wait unchanged. Replayed over the same 4.5 days it gives 4 or 5
+offs and 2.0-2.4 h (1.3 h on 12-29). Sustained load turns CI off in 3-5 minutes;
+a load that stalls the agents by 20 % does so within a minute or two. To see
+whether CI now adds stall, compare `agents cpu psi` in the journal.
 
 Marks are
 `services.em-ci-runners.schedule.pressure` in `hosts/cloudbox/em-ci.nix`.

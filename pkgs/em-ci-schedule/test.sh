@@ -110,6 +110,8 @@ minutes() { # $1 start epoch, rest: cores per minute; prints the last pass
 [ "$(minutes 5000 2 2 9 9 9 9 9)" = "9.0 9.0" ] && ok || bad "five minutes at 9 cores read 9.0: older passes have left the window ($(minutes 5000 2 2 9 9 9 9 9))"
 [ "$(wc -l <"$tmp/usage")" = 6 ] && ok || bad "the state file keeps the window, not everything ($(cat "$tmp/usage"))"
 [ "$(EMCI_P_CORES_WINDOW_S=60 minutes 5000 2 2 2 2 12)" = "12.0 12.0" ] && ok || bad "the window comes from the environment"
+cp "$tmp/usage" "$tmp/usage.before"; : >"$tmp/cg/machine.slice/cpu.stat"
+[[ "$(measure 8000)" == NA* ]] && cmp -s "$tmp/usage" "$tmp/usage.before" && ok || bad "an unreadable machine.slice counter: NA, and the pass is not kept"
 fake_host 9000000000 0 33554432 0 1.00 0.00
 [[ "$(measure 9000)" != NA* ]] && ok || bad "after a gap longer than the window: the mean since the last pass, not a fault"
 printf 'usage 9000 1000000000 0\n' >"$tmp/usage"; fake_host 1300000000 0 33554432 0 1.00 0.00

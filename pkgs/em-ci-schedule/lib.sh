@@ -82,9 +82,9 @@ emci_sched_eval() { # $1 value, $2 now
 #                        cost CI 15+ min each time. 12-25..12-29: 38 of the 43
 #                        bursts at 8+ cores lasted 1-2 min, and others used
 #                        under 6 cores in 74% of the minutes CI was off
-#                        (bead eternal-machinery-nca33). A burst that does
-#                        stall the agents still turns CI off at once, through
-#                        their CPU stall.
+#                        (bead eternal-machinery-nca33). Sustained load
+#                        still turns CI off, in 3-5 min; one that stalls the
+#                        agents to CPU_PSI_HI does within a minute or two.
 #   EMCI_P_COOLDOWN_S    how long every signal must stay under its LO before
 #                        CI is taken again
 # Off as soon as any signal reaches its HI. On again only after all of them
@@ -148,7 +148,9 @@ emci_pressure_decide() {
 # root. Cores need earlier passes' counters, kept in <state-file> (one line per
 # pass, the window's worth): the base is the oldest pass inside the window, or
 # the newest there is when all are older (after a gap). NA on the first pass or
-# after a counter reset. Any other NA, or a missing EMCI_CI_CGROUP, is a
+# after a counter reset, and when the excluded cgroup is there but cannot be
+# read (that pass is not kept: counted as 0, it would hide the others' load for
+# a whole window). Any other NA, or a missing EMCI_CI_CGROUP, is a
 # measurement fault: the controller fails the unit for it. Fails when the
 # root's counters cannot be read.
 emci_measure() {
@@ -160,10 +162,10 @@ emci_measure() {
   root=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat" 2>/dev/null || true)
   [[ $root =~ ^[0-9]+$ ]] || { echo "em-ci schedule: cannot read $cg/cpu.stat" >&2; return 1; }
   exu=$(awk '$1 == "usage_usec" { print $2 }' "$ex/cpu.stat" 2>/dev/null || true)
-  [[ $exu =~ ^[0-9]+$ ]] || exu=0
+  [[ $exu =~ ^[0-9]+$ ]] || { if [ -d "$ex" ]; then exu=""; else exu=0; fi; }
   # Line 1: the two means. Then the samples to keep. The 30 s of slack: passes
   # run a little over a minute apart, so five of them span a little over 300 s.
-  if [ -s "$sf" ]; then
+  if [ -n "$exu" ] && [ -s "$sf" ]; then
     keep=$(awk -v now="$now" -v root="$root" -v ex="$exu" -v w="$(emci_p CORES_WINDOW_S)" '
       function mean(i,   v) {
         v = ((root - r[i]) - (ex - x[i])) / ((now - t[i]) * 1e6)
@@ -189,6 +191,6 @@ emci_measure() {
   mem=${mem:-NA}
   cpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$ag/cpu.pressure" 2>/dev/null || true); cpsi=${cpsi:-NA}
   mpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$pr/pressure/memory" 2>/dev/null || true); mpsi=${mpsi:-NA}
-  { [ -z "$keep" ] || printf '%s\n' "$keep"; printf 'usage %s %s %s\n' "$now" "$root" "$exu"; } >"$sf"
+  [ -z "$exu" ] || { [ -z "$keep" ] || printf '%s\n' "$keep"; printf 'usage %s %s %s\n' "$now" "$root" "$exu"; } >"$sf"
   echo "$cores $mem $cpsi $mpsi $cores_last"
 }

@@ -578,8 +578,8 @@
         # tool missing from its runtimeInputs (awk, once) fails here.
         export EMCI_CONTROLLER_BIN=${devboxPkgs.lib.getExe (devboxPkgs.callPackage ./pkgs/em-ci-schedule { }).controller}
         bash pkgs/em-ci-schedule/test.sh 2>&1 | tee "$TMPDIR/s.txt"
-        grep -q '^em-ci-schedule tests: 71 passed, 0 failed$' "$TMPDIR/s.txt" || {
-          echo "GATE FAILURE: em-ci-schedule suite did not report 71 passed, 0 failed." >&2
+        grep -q '^em-ci-schedule tests: 72 passed, 0 failed$' "$TMPDIR/s.txt" || {
+          echo "GATE FAILURE: em-ci-schedule suite did not report 72 passed, 0 failed." >&2
           exit 1
         }
         touch $out
