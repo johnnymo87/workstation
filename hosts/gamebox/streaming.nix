@@ -129,6 +129,14 @@ in
     pulse.enable = true; # Sunshine creates its virtual sinks via the Pulse API
   };
 
+  # --- Steam ---------------------------------------------------------------
+  # Protontricks runs Windows installers (Vox Populi) inside a game's Proton
+  # prefix. No Remote Play ports: Moonlight is the way in.
+  programs.steam = {
+    enable = true;
+    protontricks.enable = true;
+  };
+
   # --- Sunshine ------------------------------------------------------------
   services.sunshine = {
     enable = true;
@@ -192,6 +200,15 @@ in
           name = "Ryubing";
           cmd = lib.getExe' pkgs.ryubing "ryujinx";
           image-path = "desktop.png";
+        }
+        {
+          # Civ V with Vox Populi runs from here under Proton. A foreground
+          # `cmd`, not `detached`: quitting in Moonlight must also stop the
+          # game, because em-ci resumes at that point.
+          name = "Steam";
+          cmd = lib.getExe config.programs.steam.package;
+          image-path = "desktop.png";
+          exit-timeout = 15;
         }
         (ryujinx "Super Mario Bros. Wonder" "Super Mario Bros. Wonder [010015100B514000][v0][US].xci" "Jonathan")
         # The update .nsp sits beside the base game; Ryubing picks it up once
