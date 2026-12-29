@@ -90,15 +90,37 @@ fake_host() { # $1 root usage_usec, $2 machine.slice (both CI tenants) usage_use
 measure() { EMCI_NOW=$1 EMCI_CGROOT="$tmp/cg" EMCI_PROC="$tmp/proc" emci_measure "$tmp/usage"; }
 rm -f "$tmp/usage"
 fake_host 1000000000 400000000 33554432 2147483648 3.50 0.25
-[ "$(measure 1000)" = "NA 28.0 3.50 0.25" ] && ok || bad "first pass: cores NA; 62-32-2 = 28.0 GiB others ($(measure 1000))"
+[ "$(measure 1000)" = "NA 28.0 3.50 0.25 NA" ] && ok || bad "first pass: cores NA; 62-32-2 = 28.0 GiB others ($(measure 1000))"
 fake_host 1600000000 640000000 33554432 2147483648 3.50 0.25
-[ "$(measure 1060)" = "6.0 28.0 3.50 0.25" ] && ok || bad "60 s later: (600-240) s of CPU outside machine.slice / 60 s = 6.0 cores ($(measure 1060))"
+[ "$(measure 1060)" = "6.0 28.0 3.50 0.25 6.0" ] && ok || bad "60 s later: (600-240) s of CPU outside machine.slice / 60 s = 6.0 cores ($(measure 1060))"
 fake_host 100 0 33554432 0 3.50 0.25
 [ "$(measure 1120 | cut -d' ' -f1)" = NA ] && ok || bad "a counter reset gives NA, not a negative"
-rm -rf "$tmp/cg/machine.slice" "$tmp/cg/user.slice"
-[ "$(measure 1180)" = "0.0 30.0 NA 0.25" ] && ok || bad "no CI slices, no agents cgroup: CI counts 0, agents' psi NA ($(measure 1180))"
+# Cores are a 5-minute mean: one busy minute does not read as eight cores.
+# (cores used by others in each successive minute -> "mean last")
+minutes() { # $1 start epoch, rest: cores per minute; prints the last pass
+  local ts=$1 u=1000000000 c out; shift
+  rm -f "$tmp/usage"; fake_host "$u" 0 33554432 0 1.00 0.00; measure "$ts" >/dev/null
+  for c in "$@"; do
+    ts=$((ts + 61)); u=$((u + c * 61000000))
+    fake_host "$u" 0 33554432 0 1.00 0.00; out=$(measure "$ts")
+  done
+  cut -d' ' -f1,5 <<<"$out"
+}
+[ "$(minutes 5000 2 2 2 2 12)" = "4.0 12.0" ] && ok || bad "a one-minute burst of 12 cores reads 4.0 ($(minutes 5000 2 2 2 2 12))"
+[ "$(minutes 5000 2 2 9 9 9 9 9)" = "9.0 9.0" ] && ok || bad "five minutes at 9 cores read 9.0: older passes have left the window ($(minutes 5000 2 2 9 9 9 9 9))"
+[ "$(wc -l <"$tmp/usage")" = 6 ] && ok || bad "the state file keeps the window, not everything ($(cat "$tmp/usage"))"
+[ "$(EMCI_P_CORES_WINDOW_S=60 minutes 5000 2 2 2 2 12)" = "12.0 12.0" ] && ok || bad "the window comes from the environment"
+cp "$tmp/usage" "$tmp/usage.before"; : >"$tmp/cg/machine.slice/cpu.stat"
+[[ "$(measure 8000)" == NA* ]] && cmp -s "$tmp/usage" "$tmp/usage.before" && ok || bad "an unreadable machine.slice counter: NA, and the pass is not kept"
+fake_host 9000000000 0 33554432 0 1.00 0.00
+[[ "$(measure 9000)" != NA* ]] && ok || bad "after a gap longer than the window: the mean since the last pass, not a fault"
+printf 'usage 9000 1000000000 0\n' >"$tmp/usage"; fake_host 1300000000 0 33554432 0 1.00 0.00
+[ "$(measure 9060 | cut -d' ' -f1)" = 5.0 ] && ok || bad "the one-line state file of the old version still reads"
+fake_host 100 0 33554432 0 3.50 0.25; rm -rf "$tmp/cg/machine.slice" "$tmp/cg/user.slice"
+[ "$(measure 9120)" = "NA 30.0 NA 0.25 NA" ] && ok || bad "a reset after a full window: NA"
+[ "$(measure 9180)" = "0.0 30.0 NA 0.25 0.0" ] && ok || bad "no CI slices, no agents cgroup: CI counts 0, agents' psi NA ($(measure 9180))"
 rm -f "$tmp/cg/cpu.stat"
-measure 1240 >/dev/null 2>&1 && bad "an unreadable root cpu.stat fails the measurement" || ok
+measure 9240 >/dev/null 2>&1 && bad "an unreadable root cpu.stat fails the measurement" || ok
 
 # ---- controller pass against a stub -------------------------------------
 # Absolute shebang: the flake-check sandbox has no /usr/bin/env.
@@ -178,6 +200,17 @@ grep -q "em-ci-on-until-$(t '2026-12-08 23:59:59')" "$tmp/log" && grep -q 'other
 
 quiet; STUB_VAR="off" pass_at "2026-12-12 12:00"
 grep -q '"em-ci-off-until-never","em-ci-off-why-toggle"' "$tmp/log" && ok || bad "forced off -> marker never, why toggle ($(cat "$tmp/log"))"
+
+# The controller turns CI off on the five-minute mean, not on one busy minute.
+rm -f "$tmp/state/"*; runners cloudbox-em-ci-1:em-ci
+u=1000000000; st=""
+for m in 0 1 2 3 4 5 6 7 8; do
+  case "$m" in 0) c=0 ;; 1|2|3) c=1 ;; *) c=11 ;; esac
+  u=$((u + c * 60000000)); fake_host "$u" 0 50331648 0 1.00 0.00
+  STUB_VAR=auto pass_at "2026-12-08 14:0$m"; st="$st $(cut -d' ' -f1 "$tmp/state/decision")"
+done
+[ "$st" = " on on on on on on on off off" ] && ok || bad "11 cores from minute 4: off once the mean reaches 8 ($st; $(cat "$tmp/out"))"
+grep -q 'last pass 11.0 cores' "$tmp/out" && ok || bad "the log line also has the last minute ($(cat "$tmp/out"))"
 
 # why is sticky while off: a different signal crossing later does not relabel.
 rm -f "$tmp/state/"*; echo "off $(t '2026-12-08 12:00') cpu-psi" >"$tmp/state/decision"
