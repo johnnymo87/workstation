@@ -677,5 +677,338 @@ class PersistentLookupCache(unittest.TestCase):
         self.assertEqual([files[1]], left)
 
 
+def deployment_obj(name, tag, *, containers=None):
+    """A k8s Deployment object as `kubectl get deploy -o json` returns it."""
+    if containers is None:
+        containers = [container("app", tag)]
+    return {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": name},
+        "spec": {"template": {"spec": {"containers": containers}}},
+    }
+
+
+class SnapshotMode(unittest.TestCase):
+    """MONITOR_ROLLOUT_SNAPSHOT=stdin lets a caller (such as a sweep watching
+    many merges across shared namespaces) read each namespace once and pass the
+    pre-fetched Deployment + Pods JSON to this script without duplicating its
+    judging rules."""
+
+    def setUp(self):
+        self.prev_snap = os.environ.get("MONITOR_ROLLOUT_SNAPSHOT")
+        os.environ.pop("MONITOR_ROLLOUT_SNAPSHOT", None)
+
+    def tearDown(self):
+        if self.prev_snap is None:
+            os.environ.pop("MONITOR_ROLLOUT_SNAPSHOT", None)
+        else:
+            os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = self.prev_snap
+
+    def run_main(self, argv, *, fake_cmd=None, snapshot_env=None, stdin_text=""):
+        if snapshot_env is None:
+            os.environ.pop("MONITOR_ROLLOUT_SNAPSHOT", None)
+        else:
+            os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = snapshot_env
+        orig_run = mr.run_cmd
+        orig_stdin = sys.stdin
+        orig_sleep = mr.time.sleep
+        slept = []
+        if fake_cmd is not None:
+            mr.run_cmd = fake_cmd
+        mr.time.sleep = lambda s: slept.append(s)
+        sys.stdin = io.StringIO(stdin_text)
+        out = io.StringIO()
+        err = io.StringIO()
+        code = None
+        try:
+            with redirect_stdout(out):
+                orig_stderr = sys.stderr
+                sys.stderr = err
+                try:
+                    mr.main(argv)
+                except SystemExit as e:
+                    code = e.code
+                finally:
+                    sys.stderr = orig_stderr
+        finally:
+            mr.run_cmd = orig_run
+            sys.stdin = orig_stdin
+            mr.time.sleep = orig_sleep
+        return code, out.getvalue(), err.getvalue(), slept
+
+    def assert_parity(self, spec_tag, pods, *, merge_sha=OURS, expected_code,
+                      missing_deploy=False, empty_containers=False, **cluster_kw):
+        argv = [
+            "--merge-sha", merge_sha,
+            "--repo", REPO,
+            "--budget-seconds", "10",
+            "--target", TARGET,
+        ]
+        # 1. Live (stubbed kubectl) path
+        fake_live = FakeCluster(spec_tag, list(pods), **cluster_kw)
+        def live_cmd(cmd):
+            if cmd[0] == "kubectl" and "deploy" in cmd:
+                if missing_deploy:
+                    raise subprocess.CalledProcessError(
+                        1, cmd,
+                        stderr='Error from server (NotFound): deployments.apps "example-service" not found',
+                    )
+                if empty_containers:
+                    return ""
+            return fake_live(cmd)
+
+        live_code, live_out, live_err, _ = self.run_main(argv, fake_cmd=live_cmd)
+
+        # 2. Snapshot (stdin) path: kubectl must NEVER be called.
+        fake_snap = FakeCluster(spec_tag, list(pods), **cluster_kw)
+        def snap_cmd(cmd):
+            if cmd[0] == "kubectl":
+                raise AssertionError(f"kubectl must not run in snapshot mode: {cmd}")
+            return fake_snap(cmd)
+
+        if missing_deploy:
+            dep_item = None
+        elif empty_containers:
+            dep_item = deployment_obj("example-service", spec_tag, containers=[])
+        else:
+            dep_item = deployment_obj("example-service", spec_tag)
+
+        payload = json.dumps({
+            TARGET: {"deployment": dep_item, "pods": list(pods)},
+        })
+        snap_code, snap_out, snap_err, slept = self.run_main(
+            argv, fake_cmd=snap_cmd, snapshot_env="stdin", stdin_text=payload,
+        )
+
+        self.assertEqual(expected_code, live_code)
+        self.assertEqual(live_code, snap_code)
+        self.assertEqual(live_out, snap_out)
+        self.assertEqual(live_err, snap_err)
+        self.assertEqual([], slept)
+
+    def test_parity_landed(self):
+        self.assert_parity(
+            OURS, [pod_simple("p1", OURS, OURS)], expected_code=mr.EXIT_ALL_MET,
+        )
+
+    def test_parity_carried_batch_head(self):
+        self.assert_parity(
+            LATER, [pod_simple("p1", LATER, OURS)],
+            expected_code=mr.EXIT_DEPLOYED_AS_ANCESTOR,
+        )
+
+    def test_parity_waiting_older_commit(self):
+        self.assert_parity(
+            OLDER, [pod_simple("p1", OLDER, OLDER)],
+            expected_code=mr.EXIT_STILL_WAITING,
+        )
+
+    def test_parity_wedged_pod(self):
+        self.assert_parity(
+            OURS,
+            [pod_simple("p1", OURS, OURS, ready=False, waiting="CrashLoopBackOff")],
+            expected_code=mr.EXIT_ACTION_NEEDED,
+        )
+
+    def test_parity_missing_deployment_emits_not_found(self):
+        self.assert_parity(
+            OURS, [], expected_code=mr.EXIT_ERROR, missing_deploy=True,
+        )
+
+    def test_parity_deployment_without_containers(self):
+        self.assert_parity(
+            OURS, [], expected_code=mr.EXIT_ERROR, empty_containers=True,
+        )
+
+    def test_snapshot_runs_single_pass_without_sleeping_even_with_large_budget(self):
+        argv = [
+            "--merge-sha", OURS,
+            "--repo", REPO,
+            "--budget-seconds", "60",
+            "--interval", "15",
+            "--target", TARGET,
+        ]
+        fake = FakeCluster(OLDER, [pod_simple("p1", OLDER, OLDER)])
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OLDER),
+                "pods": [pod_simple("p1", OLDER, OLDER)],
+            },
+        })
+        code, out, _, slept = self.run_main(
+            argv, fake_cmd=fake, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_STILL_WAITING, code)
+        self.assertEqual([], slept)
+        self.assertEqual(1, out.count("--- rollout check "))
+
+    def test_snapshot_malformed_json_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text="{not json",
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("snapshot", err.lower())
+
+    def test_snapshot_non_object_json_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text="[]",
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("snapshot", err.lower())
+
+    def test_snapshot_missing_target_key_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text="{}",
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("missing target", out.lower())
+
+    def test_snapshot_non_list_pods_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": "not-a-list",
+            },
+        })
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("pods", out.lower())
+
+    def test_snapshot_unsupported_env_value_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="file:/tmp/foo", stdin_text="{}",
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("MONITOR_ROLLOUT_SNAPSHOT", err)
+
+    def test_snapshot_rejects_non_default_pod_selector(self):
+        argv = [
+            "--merge-sha", OURS, "--repo", REPO,
+            "--pod-selector", "app.kubernetes.io/name={deployment}",
+            "--target", TARGET,
+        ]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": [pod_simple("p1", OURS, OURS)],
+            },
+        })
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("pod-selector", err)
+
+    def test_snapshot_skips_prune_cache(self):
+        pruned = []
+        orig_prune = mr.prune_cache
+        mr.prune_cache = lambda *a, **kw: pruned.append(True)
+        try:
+            argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+            payload = json.dumps({
+                TARGET: {
+                    "deployment": deployment_obj("example-service", OURS),
+                    "pods": [pod_simple("p1", OURS, OURS)],
+                },
+            })
+            code, _, _, _ = self.run_main(
+                argv, snapshot_env="stdin", stdin_text=payload,
+            )
+            self.assertEqual(mr.EXIT_ALL_MET, code)
+            self.assertEqual([], pruned)
+        finally:
+            mr.prune_cache = orig_prune
+
+    def test_snapshot_missing_deployment_key_is_not_spoofed_as_not_found(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({TARGET: {"pods": []}})
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertNotIn("NotFound", out)
+        self.assertIn("missing 'deployment' key", out)
+
+    def test_snapshot_rejects_non_object_pod_entries(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": [pod_simple("p1", OURS, OURS), None, "junk"],
+            },
+        })
+        code, out, _, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("pod entry must be a JSON object", out)
+
+    def test_snapshot_malformed_pod_nested_shape_exits_2_not_wedged(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        for bad_pod in (
+            {"spec": "not-a-dict"},
+            {"spec": {"containers": ["not-a-dict"]}},
+            {"status": {"containerStatuses": [{"state": "not-a-dict"}]}},
+        ):
+            payload = json.dumps({
+                TARGET: {
+                    "deployment": deployment_obj("example-service", OURS),
+                    "pods": [bad_pod],
+                },
+            })
+            code, _, _, _ = self.run_main(
+                argv, snapshot_env="stdin", stdin_text=payload,
+            )
+            self.assertEqual(mr.EXIT_ERROR, code)
+
+    def test_snapshot_rejects_pr_flag(self):
+        argv = ["--pr", "123", "--repo", REPO, "--target", TARGET]
+        payload = json.dumps({
+            TARGET: {
+                "deployment": deployment_obj("example-service", OURS),
+                "pods": [pod_simple("p1", OURS, OURS)],
+            },
+        })
+        code, _, err, _ = self.run_main(
+            argv, snapshot_env="stdin", stdin_text=payload,
+        )
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("--merge-sha", err)
+
+    def test_snapshot_closed_stdin_exits_2(self):
+        argv = ["--merge-sha", OURS, "--repo", REPO, "--target", TARGET]
+        orig_stdin = sys.stdin
+        orig_env = os.environ.get("MONITOR_ROLLOUT_SNAPSHOT")
+        os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = "stdin"
+        sys.stdin = None
+        err = io.StringIO()
+        code = None
+        try:
+            orig_stderr = sys.stderr
+            sys.stderr = err
+            try:
+                mr.main(argv)
+            except SystemExit as e:
+                code = e.code
+            finally:
+                sys.stderr = orig_stderr
+        finally:
+            sys.stdin = orig_stdin
+            if orig_env is None:
+                os.environ.pop("MONITOR_ROLLOUT_SNAPSHOT", None)
+            else:
+                os.environ["MONITOR_ROLLOUT_SNAPSHOT"] = orig_env
+        self.assertEqual(mr.EXIT_ERROR, code)
+        self.assertIn("stdin", err.getvalue().lower())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -163,6 +163,13 @@ CACHE_KINDS = ("commit", "compare")
 # entry costs one API call to relearn.
 CACHE_MAX_AGE_DAYS = 30
 
+# When set to "stdin", read a pre-fetched Deployment + Pods snapshot JSON
+# object from stdin instead of invoking kubectl (keyed by
+# ENV:CONTEXT:NAMESPACE:DEPLOYMENT). Lets a sweep that checks many merges
+# across shared namespaces read each namespace once and keep this script as
+# the single judge.
+SNAPSHOT_ENV = "MONITOR_ROLLOUT_SNAPSHOT"
+
 # Exit codes -- documented so callers (and SKILL.md) can branch on them.
 EXIT_ALL_MET = 0
 EXIT_ACTION_NEEDED = 1
@@ -461,10 +468,91 @@ def classify_deployed_tag(repo, merge_sha, deployed_tag, cache):
 
 # --- kubectl (rollout) -----------------------------------------------------
 
-def get_spec_image_tag(target):
+def target_key(target):
+    """Canonical ENV:CONTEXT:NAMESPACE:DEPLOYMENT key for snapshot lookups."""
+    return (
+        f"{target['env']}:{target['context']}:"
+        f"{target['namespace']}:{target['deployment']}"
+    )
+
+
+def load_snapshot():
+    """Load a pre-fetched cluster snapshot when MONITOR_ROLLOUT_SNAPSHOT is set.
+
+    Returns None when the env var is unset or empty. Raises RolloutError on an
+    unsupported mode or malformed JSON (never quoting raw input, which may
+    contain pod environment variables)."""
+    mode = os.environ.get(SNAPSHOT_ENV, "").strip()
+    if not mode:
+        return None
+    if mode != "stdin":
+        raise RolloutError(
+            f"unsupported {SNAPSHOT_ENV}={mode!r} (expected 'stdin')"
+        )
+    if sys.stdin is None:
+        raise RolloutError("snapshot stdin is closed")
+    try:
+        raw = sys.stdin.read()
+    except (OSError, UnicodeError):
+        raise RolloutError("could not read snapshot JSON from stdin")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise RolloutError(
+            f"invalid snapshot JSON on stdin ({e.msg}, line {e.lineno}, col {e.colno})"
+        )
+    except (RecursionError, ValueError):
+        raise RolloutError("invalid snapshot JSON on stdin")
+    if not isinstance(data, dict):
+        raise RolloutError("snapshot JSON on stdin must be an object keyed by target")
+    return data
+
+
+def _snapshot_entry(snapshot, target):
+    key = target_key(target)
+    if key not in snapshot:
+        raise RolloutError(f"snapshot missing target {key}")
+    entry = snapshot[key]
+    if not isinstance(entry, dict):
+        raise RolloutError(f"snapshot entry for target {key} must be an object")
+    return entry
+
+
+def get_spec_image_tag(target, snapshot=None):
     """Tag of the deployment's first container image, per its current spec.
     This is the 'has the GitOps controller bumped the deployment yet?' signal.
     Raises RolloutError if the deployment can't be read."""
+    if snapshot is not None:
+        entry = _snapshot_entry(snapshot, target)
+        if "deployment" not in entry:
+            raise RolloutError(
+                f"snapshot entry for target {target_key(target)} missing 'deployment' key"
+            )
+        dep = entry["deployment"]
+        if dep is None:
+            raise RolloutError(
+                f"kubectl get deploy {target['deployment']} "
+                f"(ctx {target['context']}, ns {target['namespace']}) failed: "
+                f'Error from server (NotFound): deployments.apps "{target["deployment"]}" not found'
+            )
+        if not isinstance(dep, dict):
+            raise RolloutError(
+                f"snapshot deployment for {target['deployment']} "
+                f"(ctx {target['context']}, ns {target['namespace']}) must be an object or null"
+            )
+        spec = (dep.get("spec") or {}) if isinstance(dep.get("spec"), dict) else {}
+        tmpl = (spec.get("template") or {}) if isinstance(spec.get("template"), dict) else {}
+        pod_spec = (tmpl.get("spec") or {}) if isinstance(tmpl.get("spec"), dict) else {}
+        containers = pod_spec.get("containers") or []
+        first = containers[0] if isinstance(containers, list) and containers and isinstance(containers[0], dict) else {}
+        out = first.get("image") or ""
+        if not out:
+            raise RolloutError(
+                f"deployment {target['deployment']} (ctx {target['context']}, "
+                f"ns {target['namespace']}) has no container image in its spec"
+            )
+        return image_tag(out)
+
     cmd = [
         "kubectl", "--context", target["context"], "-n", target["namespace"],
         "get", "deploy", target["deployment"],
@@ -486,7 +574,99 @@ def get_spec_image_tag(target):
     return image_tag(out)
 
 
-def get_pods(target, selector):
+def parse_pods(items):
+    """Parse raw k8s Pod objects into the normalized pod dicts used by
+    evaluate_rollout. Shared by live kubectl reads and snapshot mode so the two
+    paths cannot drift. Raises RolloutError on malformed pod objects so input
+    faults exit 2 (tooling error) rather than crashing with exit 1 (wedged)."""
+    if not isinstance(items, list):
+        raise RolloutError("pod list must be a JSON array")
+    pods = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise RolloutError("pod entry must be a JSON object")
+        metadata = item.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise RolloutError("pod metadata must be a JSON object")
+        status = item.get("status")
+        if status is not None and not isinstance(status, dict):
+            raise RolloutError("pod status must be a JSON object")
+        status = status or {}
+        spec = item.get("spec")
+        if spec is not None and not isinstance(spec, dict):
+            raise RolloutError("pod spec must be a JSON object")
+        spec = spec or {}
+        cstatuses = status.get("containerStatuses")
+        if cstatuses is not None and not isinstance(cstatuses, list):
+            raise RolloutError("pod containerStatuses must be a JSON array")
+        cstatuses = cstatuses or []
+        if any(not isinstance(c, dict) for c in cstatuses):
+            raise RolloutError("pod containerStatus must be a JSON object")
+        containers = spec.get("containers")
+        if containers is not None and not isinstance(containers, list):
+            raise RolloutError("pod spec.containers must be a JSON array")
+        containers = containers or []
+        if containers and not isinstance(containers[0], dict):
+            raise RolloutError("pod container spec must be a JSON object")
+        conditions = status.get("conditions")
+        if conditions is not None and (
+            not isinstance(conditions, list)
+            or any(not isinstance(c, dict) for c in conditions)
+        ):
+            raise RolloutError("pod status.conditions must be an array of JSON objects")
+
+        # The pod's own spec container -- the revision it was CREATED for.
+        spec_container = containers[0] if containers else {}
+        spec_image = spec_container.get("image", "")
+        if spec_image is not None and not isinstance(spec_image, str):
+            raise RolloutError("pod container image must be a string")
+        tag = image_tag(spec_image or "")
+
+        # Its status, matched by name. A pod that has a spec container but no
+        # matching status yet (still being created, image still pulling) is on
+        # the new revision and not ready -- which is "still rolling", the
+        # correct answer. When the spec names no container at all we fall back
+        # to cstatuses[0] so the pod still reports SOMETHING; note that such a
+        # pod can never be judged on-target (no spec tag), so the fallback is
+        # diagnostic output only and cannot raise a wedge.
+        name = spec_container.get("name")
+        cstatus = next((c for c in cstatuses if c.get("name") == name), None)
+        if cstatus is None and name is None and cstatuses:
+            cstatus = cstatuses[0]
+        cstatus = cstatus or {}
+
+        state = cstatus.get("state")
+        if state is not None and not isinstance(state, dict):
+            raise RolloutError("pod containerStatus.state must be a JSON object")
+        waiting = (state or {}).get("waiting")
+        if waiting is not None and not isinstance(waiting, dict):
+            raise RolloutError("pod containerStatus.state.waiting must be a JSON object")
+        # POD-level readiness, computed once and shared: the restart-spike arm
+        # of wedge_reason asks "has this pod recovered", which is a fact about
+        # the pod a Service routes on, not about any one container.
+        ready = pod_ready(status, cstatus)
+        try:
+            wedge = wedge_reason(cstatuses, ready)
+        except (AttributeError, TypeError):
+            raise RolloutError("pod containerStatus has malformed fields")
+        status_image = cstatus.get("image", "")
+        if status_image is not None and not isinstance(status_image, str):
+            raise RolloutError("pod containerStatus.image must be a string")
+        pods.append({
+            "name": (metadata or {}).get("name", "<unknown>"),
+            "phase": status.get("phase"),
+            "ready": ready,
+            "restarts": cstatus.get("restartCount", 0),
+            "tag": tag,
+            "status_tag": image_tag(status_image or ""),
+            "image_id": cstatus.get("imageID") or None,
+            "waiting_reason": waiting.get("reason") if waiting else None,
+            "wedge_reason": wedge,
+        })
+    return pods
+
+
+def get_pods(target, selector, snapshot=None):
     """Return a list of pod dicts {name, phase, ready, restarts, tag,
     status_tag, image_id, waiting_reason} for the deployment's pods. Raises
     RolloutError on query failure. Uses the first container per pod (matches
@@ -502,6 +682,16 @@ def get_pods(target, selector):
     `status.containerStatuses` is not ordered like `spec.containers` (the
     kubelet sorts it), so taking [0] from each can pair the app container's
     image with a sidecar's readiness and restart count."""
+    if snapshot is not None:
+        entry = _snapshot_entry(snapshot, target)
+        items = entry.get("pods")
+        if not isinstance(items, list):
+            raise RolloutError(
+                f"snapshot pods for {target['deployment']} "
+                f"(ctx {target['context']}, ns {target['namespace']}) must be a list"
+            )
+        return parse_pods(items)
+
     cmd = [
         "kubectl", "--context", target["context"], "-n", target["namespace"],
         "get", "pods", "-l", selector, "-o", "json",
@@ -518,46 +708,7 @@ def get_pods(target, selector):
     except json.JSONDecodeError as e:
         raise RolloutError(f"could not parse `kubectl get pods` JSON: {e}")
 
-    pods = []
-    for item in data.get("items", []):
-        status = item.get("status", {}) or {}
-        cstatuses = status.get("containerStatuses") or []
-        containers = (item.get("spec", {}) or {}).get("containers") or []
-
-        # The pod's own spec container -- the revision it was CREATED for.
-        spec_container = containers[0] if containers else {}
-        tag = image_tag(spec_container.get("image", ""))
-
-        # Its status, matched by name. A pod that has a spec container but no
-        # matching status yet (still being created, image still pulling) is on
-        # the new revision and not ready -- which is "still rolling", the
-        # correct answer. When the spec names no container at all we fall back
-        # to cstatuses[0] so the pod still reports SOMETHING; note that such a
-        # pod can never be judged on-target (no spec tag), so the fallback is
-        # diagnostic output only and cannot raise a wedge.
-        name = spec_container.get("name")
-        cstatus = next((c for c in cstatuses if c.get("name") == name), None)
-        if cstatus is None and name is None and cstatuses:
-            cstatus = cstatuses[0]
-        cstatus = cstatus or {}
-
-        waiting = (cstatus.get("state", {}) or {}).get("waiting")
-        # POD-level readiness, computed once and shared: the restart-spike arm
-        # of wedge_reason asks "has this pod recovered", which is a fact about
-        # the pod a Service routes on, not about any one container.
-        ready = pod_ready(status, cstatus)
-        pods.append({
-            "name": (item.get("metadata", {}) or {}).get("name", "<unknown>"),
-            "phase": status.get("phase"),
-            "ready": ready,
-            "restarts": cstatus.get("restartCount", 0),
-            "tag": tag,
-            "status_tag": image_tag(cstatus.get("image", "")),
-            "image_id": cstatus.get("imageID") or None,
-            "waiting_reason": waiting.get("reason") if waiting else None,
-            "wedge_reason": wedge_reason(cstatuses, ready),
-        })
-    return pods
+    return parse_pods(data.get("items", []))
 
 
 def pod_ready(status, cstatus):
@@ -639,7 +790,8 @@ def on_target(pod, short_sha):
 
 
 def evaluate_rollout(targets, short_sha, selector_tmpl,
-                     merge_sha=None, repo=None, containment_cache=None):
+                     merge_sha=None, repo=None, containment_cache=None,
+                     snapshot=None):
     """One rollout-status pass over all targets. Returns (exit_code, message)
     where exit_code is None to mean 'still rolling, keep polling'.
 
@@ -657,9 +809,9 @@ def evaluate_rollout(targets, short_sha, selector_tmpl,
     for t in targets:
         label, dep = t["env"], t["deployment"]
         try:
-            spec_tag = get_spec_image_tag(t)
+            spec_tag = get_spec_image_tag(t, snapshot=snapshot)
             selector = selector_tmpl.format(deployment=dep)
-            pods = get_pods(t, selector)
+            pods = get_pods(t, selector, snapshot=snapshot)
         except RolloutError as e:
             return EXIT_ERROR, str(e)
 
@@ -894,6 +1046,27 @@ def main(argv=None):
         print(f"error: {e}", file=sys.stderr)
         sys.exit(EXIT_ERROR)
 
+    try:
+        snapshot = load_snapshot()
+    except RolloutError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(EXIT_ERROR)
+
+    if snapshot is not None and args.pod_selector != DEFAULT_SELECTOR:
+        print(
+            f"error: {SNAPSHOT_ENV} requires the default --pod-selector "
+            f"({DEFAULT_SELECTOR!r}), got {args.pod_selector!r}",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_ERROR)
+
+    if snapshot is not None and args.pr is not None:
+        print(
+            f"error: {SNAPSHOT_ENV} requires --merge-sha (cannot poll --pr against a static snapshot)",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_ERROR)
+
     deadline = time.monotonic() + args.budget_seconds
 
     # Phase 1: resolve the merged commit SHA.
@@ -924,7 +1097,8 @@ def main(argv=None):
     # "unknown"), it is never fatal.
     repo = None
     if not args.no_batch_head_detect:
-        prune_cache()
+        if snapshot is None:
+            prune_cache()
         repo = resolve_repo(args.repo)
         if repo is None:
             print("warning: could not determine owner/repo; merge-queue "
@@ -949,11 +1123,12 @@ def main(argv=None):
             targets, short_sha, args.pod_selector,
             merge_sha=None if args.no_batch_head_detect else merge_sha,
             repo=repo, containment_cache=containment_cache,
+            snapshot=snapshot,
         )
         if code is not None:
             print(f"\n{msg}")
             sys.exit(code)
-        if not sleep_within_budget(deadline, args.interval):
+        if snapshot is not None or not sleep_within_budget(deadline, args.interval):
             print(f"\nBudget elapsed; still rolling ({msg}).")
             print(STILL_ROLLING_NEXT)
             sys.exit(EXIT_STILL_WAITING)
