@@ -475,12 +475,13 @@ in
     # ROTATION. The bind mount pins the file the sops symlink pointed at when
     # the container started, so a new value only reaches a container that is
     # restarted (restarting just the runner service re-reads the OLD file).
-    # restartUnits does that on the next switch; it interrupts running jobs.
+    # PAT rotation changes the `readlink -f` target recorded in
+    # `/run/em-ci-applied/<name>`, so `em-ci-pending-restart` restarts each
+    # container once it is idle instead of interrupting running jobs.
     sops.secrets.${cfg.patSecret} = {
       owner = "root";
       group = "root";
       mode = "0400";
-      restartUnits = map (name: "container@${name}.service") (lib.attrNames cfg.runners);
     };
 
     # Aggregate cap (cloudbox): whatever runs at once, CI as a whole stays inside
@@ -506,6 +507,7 @@ in
 
     containers = lib.mapAttrs (name: r: {
       autoStart = true;
+      restartIfChanged = false;
       privateNetwork = true;
       inherit (r) hostAddress localAddress;
       bindMounts.${patInContainer} = {
@@ -541,7 +543,8 @@ in
       # /tmp on the container root, i.e. on the container state filesystem.
       environment.SYSTEMD_NSPAWN_TMPFS_TMP = "0";
       # Reclaim orphaned pre-migration siblings left behind when workDir moved
-      # from /var/lib/em-ci/work to /var/lib/em-ci/work/${name}.
+      # from /var/lib/em-ci/work to /var/lib/em-ci/work/${name}, and stamp the
+      # unit + PAT applied by this container start for em-ci-pending-restart.
       preStart = lib.mkAfter ''
         work_parent=${lib.escapeShellArg "/var/lib/nixos-containers/${name}/var/lib/em-ci/work"}
         if [ -d "$work_parent" ] && [ ! -L "$work_parent" ]; then
@@ -552,6 +555,11 @@ in
               ;;
           esac
         fi
+        ${pkgs.coreutils}/bin/mkdir -p /run/em-ci-applied
+        unit_real="$(${pkgs.coreutils}/bin/readlink -f /etc/systemd/system/container@${name}.service 2>/dev/null || echo missing)"
+        pat_real="$(${pkgs.coreutils}/bin/readlink -f ${lib.escapeShellArg config.sops.secrets.${cfg.patSecret}.path} 2>/dev/null || echo missing)"
+        printf '%s %s\n' "$unit_real" "$pat_real" > /run/em-ci-applied/${name}.tmp
+        ${pkgs.coreutils}/bin/mv -f /run/em-ci-applied/${name}.tmp /run/em-ci-applied/${name}
       '';
       postStop = lib.mkAfter ''
         ${cleanGcRootsScript} ${lib.escapeShellArg "/var/lib/nixos-containers/${name}/var/lib/em-ci/work/${name}"} ${lib.escapeShellArg "/var/lib/nixos-containers/${name}/"}
@@ -747,6 +755,22 @@ in
       #   sudo systemctl start container@em-ci-{1,2,3}   # gamebox
       # Exits non-zero when it fires so the unit shows failed. Chat
       # alerting hooks in with bead eternal-machinery-0oycj.5.
+      em-ci-pending-restart = {
+        description = "Restart stale em-ci runner containers once idle";
+        path = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.systemd ];
+        environment = {
+          EM_CI_CONTAINERS = lib.concatStringsSep " " (lib.attrNames cfg.runners);
+          EM_CI_PAT_PATH = config.sops.secrets.${cfg.patSecret}.path;
+          EM_CI_PAUSE_FLAG = lib.optionalString (cfg.pauseFlag != null) cfg.pauseFlag;
+          EM_CI_STALE_WARN_SEC = "5400";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          StateDirectory = "em-ci-pending-restart";
+        };
+        script = builtins.readFile ./em-ci-pending-restart.sh;
+      };
+
       em-ci-disk-watchdog = {
         description = "Stop em-ci runner containers when root disk is low";
         serviceConfig.Type = "oneshot";
@@ -766,6 +790,15 @@ in
     systemd.timers.em-ci-schedule = mkIf (cfg.schedule != null) {
       wantedBy = [ "timers.target" ];
       timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "1min"; AccuracySec = "5s"; };
+    };
+
+    systemd.timers.em-ci-pending-restart = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitInactiveSec = "1min";
+        AccuracySec = "5s";
+      };
     };
 
     systemd.timers.em-ci-disk-watchdog = {
