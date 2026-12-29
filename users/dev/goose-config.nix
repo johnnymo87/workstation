@@ -32,22 +32,14 @@ let
   # the running serve) on every NixOS goose host before a pin PR merges.
   gooseOnPath =
     if isDarwin then gooseCli
-    else pkgs.writeShellScriptBin "goose" (lib.optionalString isGamebox ''
-      # gamebox has no goose-serve, so the anthropic key reaches goose here
-      # and nowhere else: not in any shell's environment, where Claude Code
-      # would prefer it to the subscription login (home.gamebox.nix).
-      if [ -z "''${ANTHROPIC_API_KEY:-}" ] && [ -r /run/secrets/anthropic_api_key ]; then
-        ANTHROPIC_API_KEY="$(cat /run/secrets/anthropic_api_key)"
-        export ANTHROPIC_API_KEY
-      fi
-    '' + ''
+    else pkgs.writeShellScriptBin "goose" ''
       goose=/var/lib/goose/current/bin/goose
       if [ ! -e /var/lib/goose/current ]; then
         echo "goose: /var/lib/goose/current absent (system config predates L6; sudo nixos-rebuild switch); running the pin" >&2
         goose=${gooseCli}/bin/goose
       fi
       exec "$goose" "$@"
-    '');
+    '';
 
   isGoose160 = lib.versionAtLeast gooseCli.version "1.60";
 
@@ -141,9 +133,9 @@ let
     # workstation-6w7i.18.
   } // lib.optionalAttrs isGamebox {
     # gamebox has no goose-serve yet, so nothing sets a provider by env: the
-    # CLI reads these. anthropic with an API key (ANTHROPIC_API_KEY, read by
-    # the wrapper above once the secret exists); the same default model as
-    # goose-serve on devbox and cloudbox. Bead workstation-qay9.1.
+    # CLI reads these. The same default model as goose-serve on devbox and
+    # cloudbox. No credential is configured on this host, so a turn fails until
+    # model access is decided (workstation-qay9.7). Bead workstation-qay9.1.
     GOOSE_PROVIDER = "anthropic";
     GOOSE_MODEL = import ./default-opus-model.nix;
   };

@@ -40,7 +40,7 @@ let
 in
 lib.mkIf (isCloudbox || isDevbox || isDarwin || isGamebox) {
   home.file.".config/goose/subagent-roles".source =
-    # gamebox: anthropic too, but with an API key and no codex-lb, so only the
+    # gamebox: anthropic too, but there is no codex-lb, so only the
     # anthropic roles and twins (fable) are emitted (workstation-qay9.1).
     if isGamebox
     then localPkgs.goose-roles.override {
