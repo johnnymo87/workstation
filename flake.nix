@@ -584,6 +584,89 @@
         touch $out
       '';
 
+      # em-ci GC root cleanup regression tests (modules/em-ci-runners.nix).
+      # Exercises the exact built em-ci-clean-gc-roots script referenced by
+      # cloudbox container@em-ci-1 postStop.
+      em-ci-clean-gc-roots-tests = let
+        postStopScript = self.nixosConfigurations.cloudbox.config.systemd.services."container@em-ci-1".postStop;
+      in devboxPkgs.runCommand "em-ci-clean-gc-roots-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+      } ''
+        set -euo pipefail
+        script=$(grep -oE '/nix/store/[^[:space:]]+-em-ci-clean-gc-roots' <<'EOF'
+        ${postStopScript}
+        EOF
+        )
+        [ -x "$script" ] || { echo "FAIL: could not extract executable em-ci-clean-gc-roots from postStop" >&2; exit 1; }
+
+        setup_tree() {
+          local root="$1"
+          rm -rf "$root"
+          mkdir -p "$root/owner/repo/.devenv/gc/sub"
+          mkdir -p "$root/owner/repo/.devenv/state/venv/bin"
+          mkdir -p "$root/owner/repo/.worktrees/wt1/.devenv/gc"
+          mkdir -p "$root/owner/repo/.git/.devenv/gc"
+          ln -s /nix/store/fake-shell "$root/owner/repo/.devenv/gc/shell"
+          ln -s /nix/store/fake-task "$root/owner/repo/.devenv/gc/sub/task"
+          ln -s /nix/store/fake-bash "$root/owner/repo/.devenv/bash-bash"
+          ln -s /nix/store/fake-profile "$root/owner/repo/.devenv/profile"
+          ln -s /nix/store/fake-python "$root/owner/repo/.devenv/state/venv/bin/python"
+          ln -s /tmp/devenv-123 "$root/owner/repo/.devenv/run"
+          ln -s /nix/store/fake-wt-shell "$root/owner/repo/.worktrees/wt1/.devenv/gc/shell"
+          ln -s /nix/store/fake-git-shell "$root/owner/repo/.git/.devenv/gc/shell"
+        }
+
+        assert_gone() { [ ! -L "$1" ] || { echo "FAIL: expected symlink removed: $1" >&2; exit 1; }; }
+        assert_kept() { [ -L "$1" ] || { echo "FAIL: expected symlink preserved: $1" >&2; exit 1; }; }
+
+        # Case 1: expected_prefix mismatch refuses to delete anything.
+        c1="$TMPDIR/c1"
+        setup_tree "$c1/real-work"
+        "$script" "$c1/real-work" "$c1/other-prefix/"
+        assert_kept "$c1/real-work/owner/repo/.devenv/gc/shell"
+        assert_kept "$c1/real-work/owner/repo/.devenv/bash-bash"
+        assert_kept "$c1/real-work/owner/repo/.devenv/profile"
+        assert_kept "$c1/real-work/owner/repo/.devenv/state/venv/bin/python"
+        assert_kept "$c1/real-work/owner/repo/.devenv/run"
+
+        # Case 2: symlink steering work_dir outside expected_prefix refuses to delete anything.
+        c2="$TMPDIR/c2"
+        setup_tree "$c2/outside"
+        mkdir -p "$c2/inside"
+        ln -s "$c2/outside" "$c2/inside/work"
+        "$script" "$c2/inside/work" "$c2/inside/"
+        assert_kept "$c2/outside/owner/repo/.devenv/gc/shell"
+        assert_kept "$c2/outside/owner/repo/.devenv/bash-bash"
+
+        # Case 3: symlinked .devenv/gc is not followed.
+        c3="$TMPDIR/c3"
+        setup_tree "$c3/work"
+        rm -rf "$c3/work/owner/repo/.devenv/gc"
+        mkdir -p "$c3/ext-gc"
+        ln -s /nix/store/fake-ext "$c3/ext-gc/shell"
+        ln -s "$c3/ext-gc" "$c3/work/owner/repo/.devenv/gc"
+        "$script" "$c3/work" "$c3/"
+        assert_kept "$c3/ext-gc/shell"
+        assert_gone "$c3/work/owner/repo/.devenv/bash-bash"
+
+        # Case 4: normal run (through host symlink, matching expected_prefix) removes only
+        # /nix/store/* symlinks directly under .devenv/ and under .devenv/gc/.
+        c4="$TMPDIR/c4"
+        setup_tree "$c4/container/work"
+        ln -s "$c4/container/work" "$c4/host-link"
+        "$script" "$c4/host-link" "$c4/container/"
+        assert_gone "$c4/container/work/owner/repo/.devenv/gc/shell"
+        assert_gone "$c4/container/work/owner/repo/.devenv/gc/sub/task"
+        assert_gone "$c4/container/work/owner/repo/.devenv/bash-bash"
+        assert_gone "$c4/container/work/owner/repo/.devenv/profile"
+        assert_gone "$c4/container/work/owner/repo/.worktrees/wt1/.devenv/gc/shell"
+        assert_kept "$c4/container/work/owner/repo/.devenv/state/venv/bin/python"
+        assert_kept "$c4/container/work/owner/repo/.devenv/run"
+        assert_kept "$c4/container/work/owner/repo/.git/.devenv/gc/shell"
+
+        echo "em-ci-clean-gc-roots-tests: ALL PASS" > "$out"
+      '';
+
       # slack_send, shared by the em-* monitors (#em-alerts, pigeon bead pigeon-4ogz.9).
       # Pinned assertion count; see hosts/devbox/test-em-slack.sh.
       em-slack-tests = devboxPkgs.runCommand "em-slack-tests" {
@@ -921,7 +1004,7 @@
             ) ems;
           "${host}: every em-ci runner cleans .devenv GC root symlinks on job completion" =
             builtins.all (n:
-              (c.containers.${n}.config.services.github-runners.em-ci.extraEnvironment.ACTIONS_RUNNER_HOOK_JOB_COMPLETED or "") != ""
+              lib.hasSuffix ".sh" (c.containers.${n}.config.services.github-runners.em-ci.extraEnvironment.ACTIONS_RUNNER_HOOK_JOB_COMPLETED or "")
             ) ems;
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
