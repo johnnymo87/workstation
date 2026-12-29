@@ -567,6 +567,20 @@
         touch $out
       '';
 
+      # Deferred idle restarts for em-ci runner containers (workstation-aty9.9).
+      # Pinned assertion count; see modules/test-em-ci-pending-restart.sh.
+      em-ci-pending-restart-tests = devboxPkgs.runCommand "em-ci-pending-restart-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.findutils devboxPkgs.util-linux ];
+      } ''
+        cd ${self}
+        bash modules/test-em-ci-pending-restart.sh 2>&1 | tee "$TMPDIR/p.txt"
+        grep -q '^ALL PASS (68 assertions)' "$TMPDIR/p.txt" || {
+          echo "GATE FAILURE: em-ci-pending-restart suite did not reach ALL PASS (68 assertions)." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # em-ci cloudbox switch (pressure + toggle, beads eternal-machinery-evos1, stue2).
       # Pinned count; see pkgs/em-ci-schedule/test.sh.
       em-ci-schedule-tests = devboxPkgs.runCommand "em-ci-schedule-tests" {
@@ -1024,6 +1038,14 @@
             builtins.all (n:
               lib.hasSuffix ".sh" (c.containers.${n}.config.services.github-runners.em-ci.extraEnvironment.ACTIONS_RUNNER_HOOK_JOB_COMPLETED or "")
             ) ems;
+          "${host}: every em-ci container has restartIfChanged = false" =
+            builtins.all (n: ((esvc n).restartIfChanged or true) == false) ems;
+          "${host}: em-ci PAT secret does not force immediate container restarts" =
+            (c.sops.secrets.${em.patSecret}.restartUnits or [ ]) == [ ];
+          "${host}: em-ci-pending-restart service and timer configured" =
+            c.systemd.services ? em-ci-pending-restart && c.systemd.timers ? em-ci-pending-restart;
+          "${host}: em-ci-egress-fence reloads instead of restarting on switch" =
+            (c.systemd.services.em-ci-egress-fence.reloadIfChanged or false) == true;
         } // lib.optionalAttrs (host == "cloudbox") {
           "cloudbox: every em-ci container in machine-emci.slice" =
             builtins.all (n: ((esvc n).serviceConfig.Slice or null) == "machine-emci.slice") ems;

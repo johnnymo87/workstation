@@ -227,9 +227,33 @@ he can run `em-ci-cloudbox on`.
 
 ## Deploying
 
-A system switch on a host restarts its em-ci containers when their unit
-changes, which kills running jobs. Drain first, per host, wait until its runners
-are idle, then switch:
+`container@em-ci-N` units set `restartIfChanged = false`, `em-ci-egress-fence`
+sets `reloadIfChanged = true` (so a fence change reloads in place without
+stopping containers through `Requires=`), and the PAT secret does not set
+`restartUnits`, so a `nixos-rebuild switch` (or PAT rotation) no longer
+restarts containers immediately or kills running jobs. Removing a container
+from `runners` still stops that container immediately on switch
+(`X-StopOnRemoval`).
+
+Instead, each container records the `readlink -f` target of its unit file and
+the SHA-256 content hash of the PAT file in `/run/em-ci-applied/<name>` on
+start, and `em-ci-pending-restart.timer` (every minute, skipping passes while
+`/run/nixos/switch-to-configuration.lock` is held) restarts any active
+container whose recorded stamp no longer matches once it has no
+`Runner.Worker` process. A `sops-nix` generation bump with identical PAT
+content does not trigger a restart. To narrow the idle-check-to-restart race,
+it freezes `github-runner-em-ci.service` via cgroup v2, re-checks for
+`Runner.Worker`, kills the frozen listener PIDs, unfreezes, and runs
+`systemctl try-restart`. If a container stays on old config for more than 90
+minutes, `em-ci-pending-restart.service` logs a `<3>` warning (with the
+reason) and exits non-zero; overdue failures are surfaced via
+`systemctl --failed` (not yet wired to `#em-alerts`). It skips when the pause
+flag is present or `em-ci-disk-watchdog.service` is failed, defers when the
+unit/PAT or payload cgroup cannot be read, and never starts a stopped
+container.
+
+For an immediate cutover (or on the first deploy before this change is active),
+drain first, per host, wait until its runners are idle, then switch:
 
 - **gamebox:** delete `em-ci` and `em-ci-light` from its runners with the API
   (failover keeps re-adding `em-ci-control`; control jobs take seconds), then
