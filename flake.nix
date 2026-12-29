@@ -3864,6 +3864,7 @@
         ./modules/cfp-prefetch.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
+        ./hosts/gamebox/self-reboot.nix
         ./hosts/gamebox/streaming.nix
         ./hosts/gamebox/em-ci.nix
         ./hosts/gamebox/tc-fallback-proxy.nix
