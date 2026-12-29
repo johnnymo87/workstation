@@ -71,12 +71,20 @@ emci_sched_eval() { # $1 value, $2 now
 #   EMCI_P_CORES_HI/LO   CPU use outside EMCI_CPU_EXCLUDE_CGROUP (machine.slice:
 #                        both CI tenants; private-ci is pinned to CPUs em-ci
 #                        never uses, so its load is not one em-ci can relieve),
-#                        cores, over the last pass
+#                        cores, mean over the last EMCI_P_CORES_WINDOW_S
 #   EMCI_P_MEM_HI/LO     others' memory in use, GiB (MemTotal - MemAvailable,
 #                        less the CI slice's anon+shmem)
 #   EMCI_P_CPU_PSI_HI/LO EMCI_AGENTS_CGROUP's cpu.pressure some avg60, %
 #                        (user.slice: the agents' tool commands and builds)
 #   EMCI_P_MEM_PSI_HI/LO the host's memory pressure some avg60, %
+#   EMCI_P_CORES_WINDOW_S  what the cores are averaged over. Not one pass: a
+#                        one-minute burst (a session's test run, a build) then
+#                        cost CI 15+ min each time. 12-25..12-29: 38 of the 43
+#                        bursts at 8+ cores lasted 1-2 min, and others used
+#                        under 6 cores in 74% of the minutes CI was off
+#                        (bead eternal-machinery-nca33). A burst that does
+#                        stall the agents still turns CI off at once, through
+#                        their CPU stall.
 #   EMCI_P_COOLDOWN_S    how long every signal must stay under its LO before
 #                        CI is taken again
 # Off as soon as any signal reaches its HI. On again only after all of them
@@ -90,6 +98,7 @@ emci_p() { # $1 name -> threshold (env or default)
     CPU_PSI_HI) echo "${!v:-20}" ;; CPU_PSI_LO) echo "${!v:-10}" ;;
     MEM_PSI_HI) echo "${!v:-10}" ;; MEM_PSI_LO) echo "${!v:-5}" ;;
     COOLDOWN_S) echo "${!v:-900}" ;;
+    CORES_WINDOW_S) echo "${!v:-300}" ;;
   esac
 }
 
@@ -130,29 +139,48 @@ emci_pressure_decide() {
   echo "$state $marker $last $sig"
 }
 
-# emci_measure <state-file>: one line "cores mem_gib cpu_psi mem_psi" for the
-# host as seen at EMCI_CGROOT (/sys/fs/cgroup) and EMCI_PROC (/proc). Cores:
-# the root's CPU time less EMCI_CPU_EXCLUDE_CGROUP's (machine.slice); memory:
-# in use less EMCI_CI_CGROUP's anon+shmem (machine.slice/machine-emci.slice);
+# emci_measure <state-file>: one line "cores mem_gib cpu_psi mem_psi cores_last"
+# for the host as seen at EMCI_CGROOT (/sys/fs/cgroup) and EMCI_PROC (/proc).
+# Cores: the root's CPU time less EMCI_CPU_EXCLUDE_CGROUP's (machine.slice), mean
+# over EMCI_P_CORES_WINDOW_S (cores_last: since the last pass, for the log);
+# memory: in use less EMCI_CI_CGROUP's anon+shmem (machine.slice/machine-emci.slice);
 # CPU stall: EMCI_AGENTS_CGROUP's (user.slice). Paths are relative to the
-# root. Cores need the previous pass's counters, kept in <state-file>
-# (written each call); NA on the first pass or after a counter reset. Any
-# other NA, or a missing EMCI_CI_CGROUP, is a measurement fault: the controller
-# fails the unit for it. Fails when the root's counters cannot be read.
+# root. Cores need earlier passes' counters, kept in <state-file> (one line per
+# pass, the window's worth): the base is the oldest pass inside the window, or
+# the newest there is when all are older (after a gap). NA on the first pass or
+# after a counter reset. Any other NA, or a missing EMCI_CI_CGROUP, is a
+# measurement fault: the controller fails the unit for it. Fails when the
+# root's counters cannot be read.
 emci_measure() {
   local sf=$1 cg=${EMCI_CGROOT:-/sys/fs/cgroup} pr=${EMCI_PROC:-/proc}
   local ci=$cg/${EMCI_CI_CGROUP:-machine.slice/machine-emci.slice} ag=$cg/${EMCI_AGENTS_CGROUP:-user.slice}
   local ex=$cg/${EMCI_CPU_EXCLUDE_CGROUP:-machine.slice}
-  local now root exu cores=NA p_ts p_root p_ex mem cpsi mpsi ci_mem
+  local now root exu keep="" cores=NA cores_last=NA mem cpsi mpsi ci_mem
   now=${EMCI_NOW:-$(date +%s)}
   root=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat" 2>/dev/null || true)
   [[ $root =~ ^[0-9]+$ ]] || { echo "em-ci schedule: cannot read $cg/cpu.stat" >&2; return 1; }
   exu=$(awk '$1 == "usage_usec" { print $2 }' "$ex/cpu.stat" 2>/dev/null || true)
   [[ $exu =~ ^[0-9]+$ ]] || exu=0
-  if read -r _ p_ts p_root p_ex 2>/dev/null <"$sf" &&
-     [ "$now" -gt "$p_ts" ] && [ "$root" -ge "$p_root" ] && [ "$exu" -ge "$p_ex" ]; then
-    cores=$(awk -v r=$((root - p_root)) -v c=$((exu - p_ex)) -v t=$((now - p_ts)) \
-      'BEGIN { v = (r - c) / (t * 1e6); if (v < 0) v = 0; printf "%.1f", v }')
+  # Line 1: the two means. Then the samples to keep. The 30 s of slack: passes
+  # run a little over a minute apart, so five of them span a little over 300 s.
+  if [ -s "$sf" ]; then
+    keep=$(awk -v now="$now" -v root="$root" -v ex="$exu" -v w="$(emci_p CORES_WINDOW_S)" '
+      function mean(i,   v) {
+        v = ((root - r[i]) - (ex - x[i])) / ((now - t[i]) * 1e6)
+        return sprintf("%.1f", v < 0 ? 0 : v)
+      }
+      $1 == "usage" && NF == 4 && $2 < now && $3 <= root && $4 <= ex {
+        n++; t[n] = $2 + 0; r[n] = $3 + 0; x[n] = $4 + 0; line[n] = $0
+      }
+      END {
+        if (!n) { print "NA NA"; exit }
+        b = n
+        for (i = n; i >= 1 && t[i] >= now - w - 30; i--) b = i
+        print mean(b), mean(n)
+        for (i = b; i <= n; i++) print line[i]
+      }' "$sf")
+    read -r cores cores_last <<<"$keep"
+    if [[ $keep == *$'\n'* ]]; then keep=${keep#*$'\n'}; else keep=""; fi
   fi
   ci_mem=$(awk '$1 == "anon" || $1 == "shmem" { s += $2 } END { print s + 0 }' "$ci/memory.stat" 2>/dev/null || echo 0)
   mem=$(awk -v ci="${ci_mem:-0}" '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
@@ -161,6 +189,6 @@ emci_measure() {
   mem=${mem:-NA}
   cpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$ag/cpu.pressure" 2>/dev/null || true); cpsi=${cpsi:-NA}
   mpsi=$(awk '$1 == "some" { sub("avg60=", "", $3); print $3 }' "$pr/pressure/memory" 2>/dev/null || true); mpsi=${mpsi:-NA}
-  printf 'usage %s %s %s\n' "$now" "$root" "$exu" >"$sf"
-  echo "$cores $mem $cpsi $mpsi"
+  { [ -z "$keep" ] || printf '%s\n' "$keep"; printf 'usage %s %s %s\n' "$now" "$root" "$exu"; } >"$sf"
+  echo "$cores $mem $cpsi $mpsi $cores_last"
 }

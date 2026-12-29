@@ -20,11 +20,12 @@ By default (`auto`) cloudbox **yields to pressure, not the clock**: it takes
 jobs while everything else on cloudbox (Jonathan's agent sessions, their
 builds, private-ci, the nix-daemon) leaves room, and takes **no new jobs**
 once that load needs the CPU or memory. A job already running when it switches
-off finishes. Changes take effect within a minute.
+off finishes. A toggle takes effect within a minute; CPU use counts as a
+five-minute mean, the other signals at once.
 
 | Signal (measured on cloudbox every minute) | Off at | On again when under, for 15 min |
 |---|---|---|
-| CPU used outside `machine.slice` (both CI tenants), cores (of 16) | 8 | 6 |
+| CPU used outside `machine.slice` (both CI tenants), cores (of 16), mean over 5 min | 8 | 6 |
 | memory in use by everything except em-ci, GiB (of 62) | 30 | 26 |
 | CPU stall of the agents' tool commands and builds (`user.slice` `cpu.pressure` some avg60), % | 20 | 10 |
 | host memory stall (`/proc/pressure/memory` some avg60), % | 10 | 5 |
@@ -45,6 +46,27 @@ against a 90-minute sample of cloudbox in working hours with CI forced on
   off for good, so the marks are 10 and 5.
 - The nix-daemon used at most 0.19 cores, so CI's own builds through it do not
   move the CPU signal.
+
+**Audit of 2026-12-29** (bead eternal-machinery-nca33; cloudbox's journal
+12-25 to 12-29, all it still held). Until then CPU was judged on single
+one-minute samples, and CI was off far more than the box needed:
+
+- 10 offs, 9.4 h in 4.5 days (4.2 h of 12-29 before 13:30), every one
+  triggered by `cores`. No memory or stall signal ever triggered one.
+- 38 of the 43 bursts at 8+ cores lasted one or two minutes. While CI was off,
+  the rest of the box used under 6 of 16 cores in 74 % of the minutes. Each
+  new one-minute burst restarted the 15-minute wait.
+- CI did not slow the agents: with the rest of the box under 4 cores, the
+  p90 of their CPU stall was 0.13 % with four CI jobs running and 0.01 % with
+  none. The stall reached 10 % only when their own load passed 8 cores.
+- No job started on cloudbox while it was off, and no running job was stopped
+  by a switch.
+
+Hence the five-minute mean (`coresWindowSec`), with the marks and the
+15-minute wait unchanged. Replayed over the same 4.5 days it gives 4 offs and
+2.0 h (1.3 h on 12-29). A burst that makes the agents wait still turns CI off
+at once, through the CPU stall signal. The replay cannot show how much stall CI
+would have added in the hours it was off: watch `agents cpu psi` in the journal.
 
 Marks are
 `services.em-ci-runners.schedule.pressure` in `hosts/cloudbox/em-ci.nix`.
@@ -104,7 +126,8 @@ custom labels:
   is on again.
 
 The journal line of every pass names the signals and the reason, e.g.
-`auto: cloudbox yields to pressure: pressure: cores>=8 (others 9.1 cores, ...)`.
+`auto: cloudbox yields to pressure: pressure: cores>=8 (others 9.1 cores, ...); last pass 12.3 cores`
+(the first number is the five-minute mean the decision uses).
 CPU is counted outside `machine.slice`: em-ci's own load never switches em-ci
 off, and private-ci (pinned to CPUs 10-15, which em-ci never uses) is load
 em-ci yielding could not relieve. Memory is counted outside em-ci's anon+shmem,
@@ -173,6 +196,15 @@ sudo systemctl stop em-ci-pause                                # end a pause now
 
 A pause that ends while the disk watchdog is failed leaves the runners stopped,
 as the watchdog wants.
+
+## When gamebox is off too
+
+With gamebox off (a game stream) and cloudbox yielding, devbox carries CI alone
+on two runners. The Elixir job then takes 53-55 min or more there, so its limit
+in eternal-machinery's `ci.yml` is 80 min (it was 55, and two jobs were
+cancelled at it on 2026-12-29). cloudbox's marks are the same whether gamebox
+is on or off: Jonathan's work comes first there either way. If CI is urgent,
+he can run `em-ci-cloudbox on`.
 
 ## Alerts (Slack #em-alerts, from devbox's em-ci-failover)
 

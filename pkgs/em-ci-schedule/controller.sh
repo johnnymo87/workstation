@@ -17,7 +17,7 @@
 # the next pass, within a minute, puts the decision back.
 #
 # State (STATE_DIRECTORY, or EMCI_STATE_DIR): `usage` (the CPU counters of
-# the last pass) and `decision` ("<on|off> <last_loud>", the pressure memory).
+# the last five minutes' passes) and `decision` ("<on|off> <last_loud>", the pressure memory).
 # An unreadable variable (not 404) applies auto rather than freezing the last
 # override, and fails the unit.
 
@@ -66,8 +66,8 @@ sd=${EMCI_STATE_DIR:-${STATE_DIRECTORY:?}}
 prev=on; last=0; pwhy=""
 read -r prev last pwhy 2>/dev/null <"$sd/decision" || true
 had_usage=0; [ ! -s "$sd/usage" ] || had_usage=1
-read -r cores mem cpsi mpsi < <(emci_measure "$sd/usage") || true
-cores=${cores:-NA}; mem=${mem:-NA}; cpsi=${cpsi:-NA}; mpsi=${mpsi:-NA}
+read -r cores mem cpsi mpsi cores_last < <(emci_measure "$sd/usage") || true
+cores=${cores:-NA}; mem=${mem:-NA}; cpsi=${cpsi:-NA}; mpsi=${mpsi:-NA}; cores_last=${cores_last:-NA}
 # A signal that cannot be read has no say in the decision (it fails open to
 # on); the unit fails so it is seen. Cores are NA on a first pass by design.
 measure_fault=""
@@ -119,6 +119,7 @@ while IFS=$'\t' read -r id name have; do
 done < <(jq -r --arg p "$EMCI_RUNNER_PREFIX" '.runners[] | select(.name | startswith($p))
   | [.id, .name, ([.labels[] | select(.type == "custom") | .name] | sort | tojson)] | @tsv' <<<"$runners")
 
+reason="$reason; last pass $cores_last cores"
 if [ -n "$changed" ]; then
   echo "em-ci schedule: $state ($reason); labels set to $want on:$changed"
 else

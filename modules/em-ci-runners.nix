@@ -363,6 +363,7 @@ in
                 cpuPsiHigh = 20; cpuPsiLow = 10;
                 memPsiHigh = 10; memPsiLow = 5;
               } // {
+                coresWindowSec = mkOption { type = types.ints.positive; default = 300; description = "What `cores` is averaged over, so that a one-minute burst does not turn CI off (cpuPsi still does if the agents stall)."; };
                 cooldownSec = mkOption { type = types.ints.positive; default = 900; description = "How long every signal must stay under its low mark before CI is taken again."; };
               };
             };
@@ -626,6 +627,7 @@ in
           EMCI_P_MEM_HI = toString p.memGiBHigh;    EMCI_P_MEM_LO = toString p.memGiBLow;
           EMCI_P_CPU_PSI_HI = toString p.cpuPsiHigh; EMCI_P_CPU_PSI_LO = toString p.cpuPsiLow;
           EMCI_P_MEM_PSI_HI = toString p.memPsiHigh; EMCI_P_MEM_PSI_LO = toString p.memPsiLow;
+          EMCI_P_CORES_WINDOW_S = toString p.coresWindowSec;
           EMCI_P_COOLDOWN_S = toString p.cooldownSec;
         };
         serviceConfig = {
@@ -633,7 +635,7 @@ in
           ExecStart = lib.getExe (pkgs.callPackage ../pkgs/em-ci-schedule { }).controller;
           TimeoutStartSec = "5min";
           DynamicUser = true;
-          # usage (last pass's CPU counters) and decision (the pressure memory).
+          # usage (the last five minutes' CPU counters) and decision (the pressure memory).
           StateDirectory = "em-ci-schedule";
           # The registration PAT (root 0400); it can edit runner labels and read variables.
           LoadCredential = [ "gh_token:${config.sops.secrets.${cfg.patSecret}.path}" ];

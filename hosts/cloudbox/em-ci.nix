@@ -66,7 +66,8 @@
 # finishes. devbox's em-ci-failover posts each switch to #em-alerts.
 # Signals, marks and their measurement: `schedule.pressure` (module defaults)
 # and pkgs/em-ci-schedule/lib.sh; the marks' calibration (a 90-min sample of
-# cloudbox in working hours, 12-08) is in the runbook. The containers stay up either way (idle runners
+# cloudbox in working hours, 12-08) and the audit that made the CPU signal a
+# five-minute mean (12-29, bead nca33) are in the runbook. The containers stay up either way (idle runners
 # cost ~0.1 GiB each).
 # Runbook (toggle, variable forms): docs/runbooks/em-ci-runners.md.
 # Toggle, from any host with gh: em-ci-cloudbox status | on | off | auto
