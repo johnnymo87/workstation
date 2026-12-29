@@ -1,12 +1,15 @@
 # Daily eternal-machinery Renovate triage (devbox).
 #
 # Renovate automerges its green PRs on its own (eternal-machinery
-# .github/renovate.json5). It cannot fix a red one, or merge the nixpkgs pin, which never
-# automerges. Once a day this runs origin/main's `bin/deps-triage` from the eternal-machinery
-# repo. The script lists the open Renovate PRs, and only when one is red, is the green
-# nixpkgs pin, or has been open over 3 days, it launches ONE headless goose deps worker
-# (`honk launch`, tag eternal-machinery) in a fresh worktree. The same set of PRs at the same
-# head shas never launches twice. A quiet day is one `gh pr list` call. The full story is in
+# .github/renovate.json5). It cannot fix a red one, or merge what never automerges: the
+# nixpkgs pin and the PRs labelled deps-worker (majors, 0.x minors, the devenv modules), which
+# a worker ports, adversarially reviews and merges (Jonathan, 12-29: "I want everything to
+# merge in this repo"). Once a day this runs origin/main's `bin/deps-triage` from the
+# eternal-machinery repo. The script lists the open Renovate PRs, and only when one is red,
+# is the green nixpkgs pin, is a green deps-worker PR, or has been open over 3 days, it
+# launches ONE headless goose deps worker (`honk launch`, tag eternal-machinery) in a fresh
+# worktree. A PR at the same head sha is offered again only for a new reason or once its age
+# crosses another 3-day mark, and at most 3 times in all. A quiet day is one `gh pr list` call. The full story is in
 # eternal-machinery docs/runbooks/renovate.md, "Keeping them merging".
 #
 # Jonathan, 12-23: "get a devbox deps-worker running to keep eternal-machinery dependabot PRs
@@ -17,7 +20,7 @@
 # script at the root, so it adds its worktree there.
 #
 # 15:00 UTC: after the 09:00 UTC Renovate run (eternal-machinery .github/workflows/renovate.yml)
-# has had time for its PRs' CI (~35 min each, at most 4 open).
+# has had time for its PRs' CI (~35 min each, at most 6 open).
 #
 # FAILURE ALERTS. A failed run (fetch, gh or honk failing, or exit 2: a PR past its cap of 3
 # launched workers, held for a person) posts one pigeon /alert per failure streak, as
