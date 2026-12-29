@@ -46,9 +46,9 @@
 
   # PID 1 pings the chipset watchdog at half this time, so it has to be stuck for
   # at least 2.5 minutes before a reset. Load (CI, a game, a big build, swapping)
-  # should not do that. The chipset resets on the second expiry, so a hang lasts up
-  # to 10 minutes (9 to 10 in a VM). It is also longer than the lockup detectors above, which
-  # leave a trace and so should win.
+  # should not do that. It is also longer than the lockup detectors above, which
+  # leave a trace and so should win. The chipset resets on the second expiry, so
+  # a hang lasts up to 10 minutes (9 to 10 in a VM).
   systemd.settings.Manager.RuntimeWatchdogSec = "5min";
   # The board has a second watchdog, which would become /dev/watchdog0, the one
   # systemd uses. Keep to iTCO, the one that was tried here.
