@@ -203,6 +203,13 @@ let
         # Stops (watchdog, pause) are not failures and never trigger this.
         Restart = lib.mkForce "on-failure";
         RestartSec = "60s";
+        # When a job process (e.g. beam.smp) hits the container's MemoryMax, the
+        # kernel OOM-kills that process. systemd's default OOMPolicy=stop would
+        # then stop github-runner-em-ci.service itself, making GitHub report the
+        # job as Canceled instead of a failed step. Keep the container's MemoryMax
+        # cap as-is; the host's container@em-ci-N unit already defaults to
+        # OOMPolicy=continue.
+        OOMPolicy = "continue";
         # Warm caches (ccache, pip, npm, mix/hex) live outside the workDir wipe.
         ReadWritePaths = [ "/var/lib/em-ci/cache" ];
         # The module's ProtectHome=yes makes /home mode 000, so eternal-
