@@ -206,9 +206,9 @@ as the watchdog wants.
 ## When gamebox is off too
 
 With gamebox off (a game stream) and cloudbox yielding, devbox carries CI alone
-on two runners. The Elixir job then takes 53-55 min or more there, so its limit
-in eternal-machinery's `ci.yml` is 80 min (it was 55, and two jobs were
-cancelled at it on 2026-12-29). cloudbox's marks are the same whether gamebox
+on two runners. On 2026-12-29 the Elixir job took 53-54 min there and two more
+were cancelled at its 55-min limit; bead eternal-machinery-kdubj.130 regroups
+the tests to shorten it. cloudbox's marks are the same whether gamebox
 is on or off: Jonathan's work comes first there either way. If CI is urgent,
 he can run `em-ci-cloudbox on`.
 
