@@ -7,6 +7,7 @@
     ./home.base.nix
     ./home.devbox.nix
     ./home.cloudbox.nix
+    ./home.gamebox.nix
     ./gnome-keyring.nix
     ./disk-cleanup.nix
     ./em-drift-detector.nix

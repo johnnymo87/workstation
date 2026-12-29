@@ -71,6 +71,10 @@
     devboxSystem = "aarch64-linux";
     devboxPkgs = pkgsFor devboxSystem;
 
+    # gamebox, the physical x86_64 PC (nixosConfigurations.gamebox and
+    # homeConfigurations.gamebox).
+    gameboxSystem = "x86_64-linux";
+
     # Darwin (macOS) pkgs
     darwinSystem = "aarch64-darwin";
     darwinPkgs = pkgsFor darwinSystem;
@@ -215,7 +219,7 @@
       (_: p: !(p ? platforms) || builtins.elem platform p.platforms)
       allProjects;
     # All systems we target
-    systems = [ devboxSystem darwinSystem ];
+    systems = [ devboxSystem gameboxSystem darwinSystem ];
 
     lgtmMonoSrc = ./pkgs/lgtm-mono;
 
@@ -286,6 +290,14 @@
     checks.${devboxSystem} = {
       home-dev = self.homeConfigurations.dev.activationPackage;
       home-cloudbox = self.homeConfigurations.cloudbox.activationPackage;
+      # gamebox is x86_64, so its home cannot be BUILT here; evaluating its
+      # derivation path catches a module that breaks on that host. The string
+      # context is dropped so nothing x86_64 is instantiated as a build input.
+      # Like nixosConfigurations.gamebox, evaluating it on aarch64 needs
+      # `--option always-allow-substitutes true` (devenv's x86_64 IFD; ci.yml).
+      home-gamebox-eval = devboxPkgs.writeText "home-gamebox-eval"
+        (builtins.unsafeDiscardStringContext
+          self.homeConfigurations.gamebox.activationPackage.drvPath);
       nixos-devbox = self.nixosConfigurations.devbox.config.system.build.toplevel;
       nixos-cloudbox = self.nixosConfigurations.cloudbox.config.system.build.toplevel;
 
@@ -929,6 +941,7 @@
           # needs always-allow-substitutes, which CI sets (ci.yml) and the
           # AGENTS.md flake-check section documents for local runs.
           "gamebox: nix-daemon carries no credential (em-ci runners reach it)" = daemonClean gameboxCfg;
+          "gamebox: cfp-prefetch seeds the private assets instead" = gameboxCfg.systemd.timers ? cfp-prefetch;
         };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
@@ -3692,7 +3705,7 @@
     };
 
     # NixOS system configuration for the physical x86_64 gaming PC (headless
-    # Sunshine streaming host). The flake's only x86_64-linux output: CI runs
+    # Sunshine streaming host). x86_64-linux, like homeConfigurations.gamebox: CI runs
     # on aarch64, so this is evaluated by `nix flake check` but never built
     # there (build it on the box itself). devenvPkg for x86_64 needs
     # import-from-derivation of an x86_64-only drv (cabal2nix-cachix,
@@ -3709,6 +3722,10 @@
         disko.nixosModules.disko
         sops-nix.nixosModules.sops
         ./hosts/gamebox/configuration.nix
+        # The approved goose binary at /var/lib/goose/current, which the
+        # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
+        ./modules/goose-current.nix
+        ./modules/cfp-prefetch.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
         ./hosts/gamebox/streaming.nix
@@ -3735,6 +3752,7 @@
         isDarwin = false;
         isDevbox = true;
         isCloudbox = false;
+        isGamebox = false;
       };
     };
 
@@ -3756,6 +3774,38 @@
         isDarwin = false;
         isDevbox = false;
         isCloudbox = true;
+        isGamebox = false;
+      };
+    };
+
+    # Home-manager configuration for gamebox (standalone, x86_64-linux):
+    # a dev host with the goose CLI, roles, skills and agent instructions, and
+    # none of devbox's or cloudbox's jobs (bead workstation-qay9.1). Like
+    # nixosConfigurations.gamebox it cannot be built on the aarch64 hosts or in
+    # CI; build and switch it on gamebox itself:
+    #   nix run home-manager -- switch --flake .#gamebox
+    # The `home-gamebox-eval` check (checks.aarch64-linux, above) evaluates it,
+    # so a module that breaks on this host still fails CI. goose-cutover is not
+    # on gamebox, so after a pkgs/goose bump its /var/lib/goose/current stays
+    # put until `sudo goose-link pinned` (modules/goose-current.nix).
+    homeConfigurations.gamebox = home-manager.lib.homeManagerConfiguration {
+      pkgs = pkgsFor gameboxSystem;
+      modules = [
+        sops-nix.homeManagerModules.sops
+        ./users/dev/home.nix
+      ];
+      extraSpecialArgs = {
+        inherit self;
+        localPkgs = localPkgsFor gameboxSystem;
+        devenvPkg = devenv.packages.${gameboxSystem}.devenv;
+        honkPkg = honk.packages.${gameboxSystem}.honkd;
+        assetsPath = ./assets;
+        projects = projectsFor "gamebox";
+        isLinux = true;
+        isDarwin = false;
+        isDevbox = false;
+        isCloudbox = false;
+        isGamebox = true;
       };
     };
 
@@ -3795,6 +3845,7 @@
         isDarwin = true;
         isDevbox = false;
         isCloudbox = false;
+        isGamebox = false;
       };
     };
 

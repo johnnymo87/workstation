@@ -2,10 +2,10 @@
 # workstation-6w7i.17). Ensures each host runs the packaged goose CLI on PATH, warn on stray hand-installed
 # binaries, and enforce platform extension defaults and subagent roles policy
 # on ~/.config/goose/config.yaml without clobbering writable runtime state.
-{ config, pkgs, lib, isCloudbox, isDevbox, isDarwin, ... }:
+{ config, pkgs, lib, isCloudbox, isDevbox, isDarwin, isGamebox, ... }:
 
 let
-  isGooseHost = isCloudbox || isDevbox || isDarwin;
+  isGooseHost = isCloudbox || isDevbox || isDarwin || isGamebox;
 
   # goose: the SAME package goose-serve runs (hosts/{cloudbox,devbox}, the launchd agent in
   # users/dev/home.darwin.nix, pkgs/goose), so the
@@ -32,14 +32,20 @@ let
   # the running serve) on every NixOS goose host before a pin PR merges.
   gooseOnPath =
     if isDarwin then gooseCli
-    else pkgs.writeShellScriptBin "goose" ''
+    else pkgs.writeShellScriptBin "goose" (''
       goose=/var/lib/goose/current/bin/goose
       if [ ! -e /var/lib/goose/current ]; then
         echo "goose: /var/lib/goose/current absent (system config predates L6; sudo nixos-rebuild switch); running the pin" >&2
         goose=${gooseCli}/bin/goose
       fi
+    '' + lib.optionalString isGamebox ''
+      # Route CLI goose through cfp-shaper -> TeamClaude without exporting
+      # ANTHROPIC_API_KEY into shells (where Claude Code would pick it up
+      # instead of its subscription login).
+      export ANTHROPIC_API_KEY="''${ANTHROPIC_API_KEY:-teamclaude-managed}"
+    '' + ''
       exec "$goose" "$@"
-    '';
+    '');
 
   isGoose160 = lib.versionAtLeast gooseCli.version "1.60";
 
@@ -131,6 +137,14 @@ let
     # goose-serve's env (hosts/cloudbox), because in this file it would also turn
     # thinking on for the CLI and honk's haiku test sandbox. Bead
     # workstation-6w7i.18.
+  } // lib.optionalAttrs isGamebox {
+    # gamebox has no goose-serve yet, so nothing sets a provider by env: the
+    # CLI reads these. The same default model as goose-serve on devbox and
+    # cloudbox. CLI goose routes Anthropic requests through cfp-shaper
+    # (127.0.0.1:3457) -> TeamClaude (127.0.0.1:3456). Bead workstation-qay9.1.
+    GOOSE_PROVIDER = "anthropic";
+    GOOSE_MODEL = import ./default-opus-model.nix;
+    ANTHROPIC_HOST = "http://127.0.0.1:3457";
   };
 
   gooseExtensionPolicy =
@@ -178,6 +192,20 @@ lib.mkIf isGooseHost {
       fi
     done
   '';
+
+  # gamebox is a fresh host: goose has never written config.yaml there, and
+  # goose-config-enforce leaves a missing file missing, so the policy above
+  # would never apply. Seed an empty mapping whenever the file is missing;
+  # goose and the enforcer fill it in. Only here: on the hosts with a
+  # goose-serve, a missing file is an error its preflight is meant to report,
+  # so revisit this when gamebox gets one (workstation-qay9.2).
+  home.activation.seedGooseConfig = lib.mkIf isGamebox
+    (lib.hm.dag.entryBetween [ "enforceGooseExtensions" ] [ "writeBoundary" ] ''
+      if [ ! -e "$HOME/.config/goose/config.yaml" ]; then
+        run mkdir -p "$HOME/.config/goose"
+        run ${pkgs.bash}/bin/bash -c 'umask 077; echo "{}" > "$1"' _ "$HOME/.config/goose/config.yaml"
+      fi
+    '');
 
   # Apply gooseExtensionsEnabled (above) to the writable config.yaml. New
   # sessions read the file per lookup, so no goose-serve restart is needed.

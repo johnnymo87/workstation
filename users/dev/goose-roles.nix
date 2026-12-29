@@ -5,7 +5,7 @@
 #   GOOSE_SUBAGENT_ROLES_DIR: /home/dev/.config/goose/subagent-roles/roles
 #   GOOSE_SUBAGENT_DEFAULT_RECIPE: /home/dev/.config/goose/subagent-roles/unscoped.yaml
 # Requires goose >= patched-1.54.0.10. Design: docs/plans/2026-10-20-goose-subagent-roles-design.md
-{ lib, localPkgs, isCloudbox, isDevbox, isDarwin, ... }:
+{ lib, localPkgs, isCloudbox, isDevbox, isDarwin, isGamebox, ... }:
 
 #
 # PROVIDER IS PER HOST. A role's settings.goose_provider outranks every other
@@ -38,9 +38,16 @@
 let
   codexLb = import ./codex-lb-models.nix;
 in
-lib.mkIf (isCloudbox || isDevbox || isDarwin) {
+lib.mkIf (isCloudbox || isDevbox || isDarwin || isGamebox) {
   home.file.".config/goose/subagent-roles".source =
-    if isDevbox
+    # gamebox: anthropic too, but there is no codex-lb, so only the
+    # anthropic roles and twins (fable) are emitted (workstation-qay9.1).
+    if isGamebox
+    then localPkgs.goose-roles.override {
+      provider = "anthropic";
+      availableProviders = [ "anthropic" ];
+    }
+    else if isDevbox
     then localPkgs.goose-roles.override {
       provider = "anthropic";
       availableProviders = [ "anthropic" codexLb.provider ];

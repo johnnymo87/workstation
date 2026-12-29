@@ -84,7 +84,11 @@ writeShellApplication {
     fi
 
     # Ask the flake what it wants, so this can never drift from default.nix.
-    sources="$(nix eval --json "$flake#claude-failover-proxy.passthru.privateSources")"
+    # Query cfp-shaper rather than claude-failover-proxy because cfp-shaper is
+    # exposed on both aarch64-linux and x86_64-linux (gamebox), whereas
+    # claude-failover-proxy is only on aarch64-linux/aarch64-darwin; both expose
+    # the identical per-system privateSources list.
+    sources="$(nix eval --json "$flake#cfp-shaper.passthru.privateSources")"
 
     root_dir="''${XDG_STATE_HOME:-$HOME/.local/state}/cfp-prefetch"
     mkdir -p "$root_dir"

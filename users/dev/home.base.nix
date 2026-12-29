@@ -1,6 +1,6 @@
 # Cross-platform home-manager configuration
 # Platform-specific code lives in home.linux.nix and home.darwin.nix
-{ config, pkgs, lib, localPkgs, devenvPkg, assetsPath, isDarwin, isDevbox, isCloudbox, ... }:
+{ config, pkgs, lib, localPkgs, devenvPkg, assetsPath, isDarwin, isDevbox, isCloudbox, isGamebox, ... }:
 
 let
 
@@ -305,6 +305,11 @@ in
     # AST-based shell guard (bead workstation-iw47). Installed in the user
     # profile so goose-tool-shell and ro-shell pick up rule updates on
     # home-manager switch with no goose-serve restart.
+    localPkgs.goose-shell-guard
+  ]
+  # gamebox: the shell guard alone, for Claude Code's PreToolUse hook
+  # (breakglass.nix); ask-question and cdp-focus-proxy need tunnels it has not.
+  ++ lib.optionals isGamebox [
     localPkgs.goose-shell-guard
   ]
   # Terraform CLI required by infra repositories on work hosts.

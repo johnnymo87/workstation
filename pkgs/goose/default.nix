@@ -259,9 +259,9 @@ let
   # gnu, not musl: the gnu asset is the one the integration was measured
   # against, and is what was already installed on both Linux hosts.
   #
-  # Both NixOS hosts here are aarch64, so the x86_64 entry builds nowhere
-  # today. It is kept because the hash is verified and a wrong-arch throw at
-  # eval time is a worse failure than a pinned line nobody uses.
+  # devbox and cloudbox are aarch64; the x86_64 entry is gamebox's
+  # (homeConfigurations.gamebox, modules/goose-current.nix). CI cannot build
+  # it, so a wrong hash there shows up only on gamebox: keep it verified.
   #
   # Darwin follows the top-level pin again since patched-1.60.2.3 (bead
   # workstation-6w7i.26.15); an entry with its own version/tag holds a platform back.

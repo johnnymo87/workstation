@@ -14,6 +14,9 @@
 # profile: NetworkManager brings it up with DHCP automatically.
 { config, lib, pkgs, ... }:
 
+let
+  cfp-shaper = (pkgs.callPackage ../../pkgs/claude-failover-proxy { }).shaper;
+in
 {
   nixpkgs.config.allowUnfree = true;
 
@@ -121,6 +124,36 @@
   };
 
   security.sudo.wheelNeedsPassword = false;
+
+  # cfp-shaper: request shaper frontend for TeamClaude (Anthropic Max pool).
+  # TeamClaude (user service on 127.0.0.1:3456, users/dev/home.gamebox.nix)
+  # rotates personal Max accounts and injects OAuth bearer tokens, while
+  # cfp-shaper adapts standard Anthropic requests into Claude-Code-shaped
+  # requests on loopback (127.0.0.1:3457), matching devbox.
+  #
+  # Defined as a NixOS system service (not home-manager) to keep cfp-shaper
+  # out of the home-gamebox closure. Pre-seed before switching:
+  #   nix run .#cfp-prefetch -- --flake .
+  systemd.services.cfp-shaper = {
+    description = "Claude failover proxy traffic shaper for TeamClaude";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+
+    serviceConfig = {
+      Type = "simple";
+      User = "dev";
+      Group = config.users.users.dev.group;
+      Environment = [
+        "CFP_SHAPER_HOST=127.0.0.1"
+        "CFP_SHAPER_PORT=3457"
+        "CFP_TEAMCLAUDE_URL=http://127.0.0.1:3456"
+      ];
+      ExecStart = "${cfp-shaper}/bin/cfp-shaper";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
 
   environment.systemPackages = with pkgs; [
     curl

@@ -12,7 +12,7 @@
 #        ~/.claude/CLAUDE.md and ~/.agents/skills via ~/.claude/skills.
 #   3. breakglass-probe: weekly alert-only smoke test executing one read-only
 #      tool call per wrapper (Linux systemd user timer on cloudbox & devbox).
-{ config, pkgs, lib, localPkgs, isDevbox, isCloudbox, isDarwin, ... }:
+{ config, pkgs, lib, localPkgs, isDevbox, isCloudbox, isDarwin, isGamebox, ... }:
 
 let
   gooseCli = pkgs.callPackage ../../pkgs/goose { };
@@ -38,8 +38,10 @@ let
 
   hostName = if isCloudbox then "cloudbox" else if isDevbox then "devbox" else "darwin";
 in
-lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
-  {
+lib.mkIf (isCloudbox || isDevbox || isDarwin || isGamebox) (lib.mkMerge [
+  # gamebox takes only the Claude Code links and hook below: no break-glass
+  # wrappers or probe (its `claude` is plain Claude Code, home.gamebox.nix).
+  (lib.mkIf (isCloudbox || isDevbox || isDarwin) {
     home.packages = [
       gooseBreakglass
       breakglassProbe
@@ -50,13 +52,13 @@ lib.mkIf (isCloudbox || isDevbox || isDarwin) (lib.mkMerge [
       pkgs.antigravity-cli
       agyBreakglass
     ];
-  }
+  })
 
-  # Share global instructions and skills with Claude Code on devbox without
+  # Share global instructions and skills with Claude Code on devbox and gamebox without
   # clobbering pre-existing user files (home.file would abort activation on
   # collision), and register the fail-open goose-shell-guard PreToolUse Bash
   # hook in ~/.claude/settings.json (bead workstation-iw47).
-  (lib.mkIf isDevbox (let
+  (lib.mkIf (isDevbox || isGamebox) (let
     claudeShellGuardEntry = builtins.toJSON {
       matcher = "Bash";
       hooks = [{
