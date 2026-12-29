@@ -19,7 +19,7 @@
 # system service on 127.0.0.1:3457 (hosts/gamebox/configuration.nix). The goose
 # CLI routes Anthropic requests through 127.0.0.1:3457 -> TeamClaude, while
 # `claude` (Claude Code) remains signed in with one account's own login
-# (`ANTHROPIC_API_KEY` is not exported in shells).
+# (`ANTHROPIC_API_KEY` is not exported in shells, and `claude` drops it).
 # Claude Code reads AGENTS.md and the skills through ~/.claude (breakglass.nix).
 { config, pkgs, lib, localPkgs, isGamebox, ... }:
 
@@ -43,8 +43,13 @@ lib.mkIf isGamebox {
 
   home.packages = [
     # Claude Code, signed in with one account's own login (`claude`, then
-    # /login). Same package as the other hosts' (nixpkgs-unstable).
-    localPkgs.claude-code
+    # /login). Same package as the other hosts' (nixpkgs-unstable), behind a
+    # wrapper that drops ANTHROPIC_API_KEY, as pkgs/claude-breakglass does: a
+    # `claude` started from a goose tool shell would otherwise inherit goose's
+    # dummy `teamclaude-managed` key instead of using its subscription login.
+    (pkgs.writeShellScriptBin "claude" ''
+      exec env -u ANTHROPIC_API_KEY ${localPkgs.claude-code}/bin/claude "$@"
+    '')
     # TeamClaude CLI on PATH so the interactive seed flow works:
     #   teamclaude login        # PKCE OAuth, one per Max account (needs TTY+browser)
     #   teamclaude accounts     # verify
