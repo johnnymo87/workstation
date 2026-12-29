@@ -68,12 +68,12 @@
 }:
 
 let
-  version = "0.21.0";
+  version = "0.21.1";
 
   sources = {
     "aarch64-linux" = fetchurl {
       name = "claude-failover-proxy-${version}-linux-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/923607972";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/966639601";
       hash = "sha256-L32IbFbccDy6ltenQ6dIJy68nspJHulx8QbG8D/IDJ0=";
       # Stream the raw asset bytes rather than the JSON metadata.
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
@@ -87,7 +87,7 @@ let
 
     "aarch64-darwin" = fetchurl {
       name = "claude-failover-proxy-${version}-darwin-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/923607973";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/966639603";
       hash = "sha256-x/J1WC0nCUu4/f23wMH2YfwagBKDiJ4t8s5FqpkoYGc=";
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
       netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
@@ -100,8 +100,19 @@ let
   shaperSources = {
     "aarch64-linux" = fetchurl {
       name = "cfp-shaper-${version}-linux-arm64";
-      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/923607975";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/966639610";
       hash = "sha256-PzPYub+NIJFRTv+Kp0PSDoZasZhEafoeY5Kab/0P7LA=";
+      curlOptsList = [ "-H" "Accept: application/octet-stream" ];
+      netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
+      netrcPhase = ''
+        echo "machine api.github.com login x-access-token password $GITHUB_TOKEN" > netrc
+      '';
+    };
+
+    "x86_64-linux" = fetchurl {
+      name = "cfp-shaper-${version}-linux-x64";
+      url = "https://api.github.com/repos/johnnymo87/claude-failover-proxy/releases/assets/966639605";
+      hash = "sha256-WgjnptrCtLNYVlvSpX/IBiIDdTvB2Ukb2h0eTWbeuHI=";
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
       netrcImpureEnvVars = [ "GITHUB_TOKEN" ];
       netrcPhase = ''
@@ -120,7 +131,14 @@ let
   # artifact needs none of this: a Mach-O binary carries its own load commands
   # and links against the system libSystem.
   libPath = lib.makeLibraryPath [ glibc stdenv.cc.cc.lib ];
-  interpreter = "${glibc}/lib/ld-linux-aarch64.so.1";
+  interpreter =
+    if stdenv.hostPlatform.isAarch64 then "${glibc}/lib/ld-linux-aarch64.so.1"
+    else if stdenv.hostPlatform.isx86_64 then "${glibc}/lib/ld-linux-x86-64.so.2"
+    else throw "claude-failover-proxy: unsupported Linux architecture ${stdenv.hostPlatform.system}";
+  expectedElfMachine =
+    if stdenv.hostPlatform.isAarch64 then "b700"
+    else if stdenv.hostPlatform.isx86_64 then "3e00"
+    else throw "claude-failover-proxy: unsupported Linux architecture ${stdenv.hostPlatform.system}";
 
   privateSources = lib.filter (s: s != null) [
     (if sources ? ${stdenv.hostPlatform.system} then {
@@ -142,7 +160,7 @@ let
     inherit version;
 
     src = shaperSources.${stdenv.hostPlatform.system}
-      or (throw "cfp-shaper: unsupported system ${stdenv.hostPlatform.system} (released targets: aarch64-linux)");
+      or (throw "cfp-shaper: unsupported system ${stdenv.hostPlatform.system} (released targets: aarch64-linux, x86_64-linux)");
 
     dontUnpack = true;
     dontFixup = true;
@@ -154,7 +172,14 @@ let
         magic="$(od -An -tx1 -N4 "$src" | tr -d ' \n')"
         if [ "$magic" != "7f454c46" ]; then
           echo "cfp-shaper: expected an ELF binary for ${stdenv.hostPlatform.system}, got magic $magic" >&2
-          echo "  The aarch64-linux shaperSources entry is probably pointing at another target's asset." >&2
+          echo "  The ${stdenv.hostPlatform.system} shaperSources entry is probably pointing at another target's asset." >&2
+          exit 1
+        fi
+
+        e_machine="$(od -An -tx1 -j18 -N2 "$src" | tr -d ' \n')"
+        if [ "$e_machine" != "${expectedElfMachine}" ]; then
+          echo "cfp-shaper: expected ELF e_machine ${expectedElfMachine} for ${stdenv.hostPlatform.system}, got $e_machine" >&2
+          echo "  The ${stdenv.hostPlatform.system} shaperSources entry is probably pointing at another architecture's asset." >&2
           exit 1
         fi
 
@@ -178,7 +203,7 @@ let
       license = licenses.mit;
       sourceProvenance = with sourceTypes; [ binaryNativeCode ];
       mainProgram = "cfp-shaper";
-      platforms = [ "aarch64-linux" ];
+      platforms = [ "aarch64-linux" "x86_64-linux" ];
     };
 
     passthru = {

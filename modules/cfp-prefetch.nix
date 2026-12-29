@@ -1,4 +1,4 @@
-# cfp-prefetch on the NixOS hosts (cloudbox, devbox): keep the private
+# cfp-prefetch on the NixOS hosts (cloudbox, devbox, gamebox): keep the private
 # claude-failover-proxy / cfp-shaper release assets seeded in the store so no
 # nix-daemon needs a GitHub credential. See pkgs/cfp-prefetch/default.nix for
 # why the token left the daemon and why seeding is sound.
@@ -52,7 +52,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "dev";
-      Group = "dev";
+      Group = config.users.users.dev.group;
       # Holds the alert throttle state; owned by dev.
       StateDirectory = "cfp-prefetch";
       # Reads the dev-owned /run/secrets/github_api_token; holds it only in

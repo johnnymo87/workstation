@@ -11,14 +11,17 @@
 # gift-scout, reading-archive, quota telemetry, codex-lb, ...), which stay
 # gated on isDevbox/isCloudbox, and goose-serve, honkd and pigeon, which come
 # with the system config and the pigeon machine key (workstation-qay9.2,
-# .4). There is no TeamClaude or cfp-shaper on this host.
+# .4).
 #
-# Model access: `claude` (Claude Code) signs in with one Claude account's own
-# login. goose defaults to the anthropic provider but has no credential here:
-# it starts, and its first turn fails, until model access for it is decided
-# (workstation-qay9.7).
+# Model access: TeamClaude runs as a user service on 127.0.0.1:3456 (seeded via
+# `teamclaude login` + `teamclaude probe 90`, then
+# `systemctl --user enable --now teamclaude`). `cfp-shaper` runs as a NixOS
+# system service on 127.0.0.1:3457 (hosts/gamebox/configuration.nix). The goose
+# CLI routes Anthropic requests through 127.0.0.1:3457 -> TeamClaude, while
+# `claude` (Claude Code) remains signed in with one account's own login
+# (`ANTHROPIC_API_KEY` is not exported in shells).
 # Claude Code reads AGENTS.md and the skills through ~/.claude (breakglass.nix).
-{ lib, localPkgs, isGamebox, ... }:
+{ config, pkgs, lib, localPkgs, isGamebox, ... }:
 
 lib.mkIf isGamebox {
   home.username = "dev";
@@ -42,5 +45,46 @@ lib.mkIf isGamebox {
     # Claude Code, signed in with one account's own login (`claude`, then
     # /login). Same package as the other hosts' (nixpkgs-unstable).
     localPkgs.claude-code
+    # TeamClaude CLI on PATH so the interactive seed flow works:
+    #   teamclaude login        # PKCE OAuth, one per Max account (needs TTY+browser)
+    #   teamclaude accounts     # verify
+    #   teamclaude probe 90     # enable the proactive usage probe
+    localPkgs.teamclaude
   ];
+
+  # TeamClaude: multi-account Claude Max rotator on 127.0.0.1:3456. Matches
+  # users/dev/home.devbox.nix (runtime config in ~/.config/teamclaude.json,
+  # seeded out-of-band via `teamclaude login` + `teamclaude probe 90`, then
+  # `systemctl --user enable --now teamclaude`).
+  systemd.user.services.teamclaude = {
+    Unit = {
+      Description = "TeamClaude (multi-account Claude Max rotator)";
+      After = [ "network-online.target" ];
+      Wants = [ "network-online.target" ];
+      ConditionPathExists = "%h/.config/teamclaude.json";
+      StartLimitIntervalSec = 300;
+      StartLimitBurst = 5;
+      X-SwitchMethod = "keep-old";
+    };
+    Service = {
+      Type = "simple";
+      WorkingDirectory = config.home.homeDirectory;
+      Environment = [
+        "HOME=${config.home.homeDirectory}"
+        "NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000"
+        "TEAMCLAUDE_CONFIG=${config.home.homeDirectory}/.config/teamclaude.json"
+        "TEAMCLAUDE_CACHE_TTL_FILE=${config.home.homeDirectory}/.config/teamclaude-cache-ttl.json"
+        "TEAMCLAUDE_USAGE_LOG=${config.home.homeDirectory}/.local/state/teamclaude/usage.jsonl"
+        "PATH=/run/wrappers/bin:/run/current-system/sw/bin:${config.home.homeDirectory}/.nix-profile/bin"
+      ];
+      ExecCondition = "${localPkgs.teamclaude}/bin/teamclaude-seeded";
+      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${config.home.homeDirectory}/.local/state/teamclaude";
+      ExecStart = "${localPkgs.teamclaude}/bin/teamclaude server --headless";
+      Restart = "always";
+      RestartSec = 10;
+    };
+    Install = {
+      WantedBy = [ "default.target" ];
+    };
+  };
 }

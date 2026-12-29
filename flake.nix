@@ -219,7 +219,7 @@
       (_: p: !(p ? platforms) || builtins.elem platform p.platforms)
       allProjects;
     # All systems we target
-    systems = [ devboxSystem darwinSystem ];
+    systems = [ devboxSystem gameboxSystem darwinSystem ];
 
     lgtmMonoSrc = ./pkgs/lgtm-mono;
 
@@ -941,6 +941,7 @@
           # needs always-allow-substitutes, which CI sets (ci.yml) and the
           # AGENTS.md flake-check section documents for local runs.
           "gamebox: nix-daemon carries no credential (em-ci runners reach it)" = daemonClean gameboxCfg;
+          "gamebox: cfp-prefetch seeds the private assets instead" = gameboxCfg.systemd.timers ? cfp-prefetch;
         };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
@@ -3724,6 +3725,7 @@
         # The approved goose binary at /var/lib/goose/current, which the
         # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
         ./modules/goose-current.nix
+        ./modules/cfp-prefetch.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
         ./hosts/gamebox/streaming.nix

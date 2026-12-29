@@ -32,14 +32,20 @@ let
   # the running serve) on every NixOS goose host before a pin PR merges.
   gooseOnPath =
     if isDarwin then gooseCli
-    else pkgs.writeShellScriptBin "goose" ''
+    else pkgs.writeShellScriptBin "goose" (''
       goose=/var/lib/goose/current/bin/goose
       if [ ! -e /var/lib/goose/current ]; then
         echo "goose: /var/lib/goose/current absent (system config predates L6; sudo nixos-rebuild switch); running the pin" >&2
         goose=${gooseCli}/bin/goose
       fi
+    '' + lib.optionalString isGamebox ''
+      # Route CLI goose through cfp-shaper -> TeamClaude without exporting
+      # ANTHROPIC_API_KEY into shells (where Claude Code would pick it up
+      # instead of its subscription login).
+      export ANTHROPIC_API_KEY="''${ANTHROPIC_API_KEY:-teamclaude-managed}"
+    '' + ''
       exec "$goose" "$@"
-    '';
+    '');
 
   isGoose160 = lib.versionAtLeast gooseCli.version "1.60";
 
@@ -134,10 +140,11 @@ let
   } // lib.optionalAttrs isGamebox {
     # gamebox has no goose-serve yet, so nothing sets a provider by env: the
     # CLI reads these. The same default model as goose-serve on devbox and
-    # cloudbox. No credential is configured on this host, so a turn fails until
-    # model access is decided (workstation-qay9.7). Bead workstation-qay9.1.
+    # cloudbox. CLI goose routes Anthropic requests through cfp-shaper
+    # (127.0.0.1:3457) -> TeamClaude (127.0.0.1:3456). Bead workstation-qay9.1.
     GOOSE_PROVIDER = "anthropic";
     GOOSE_MODEL = import ./default-opus-model.nix;
+    ANTHROPIC_HOST = "http://127.0.0.1:3457";
   };
 
   gooseExtensionPolicy =

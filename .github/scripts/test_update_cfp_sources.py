@@ -55,6 +55,13 @@ let
       hash = "sha256-SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSQ=";
       curlOptsList = [ "-H" "Accept: application/octet-stream" ];
     };
+
+    "x86_64-linux" = fetchurl {
+      name = "cfp-shaper-${version}-linux-x64";
+      url = "https://api.github.com/repos/o/r/releases/assets/666";
+      hash = "sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXQ=";
+      curlOptsList = [ "-H" "Accept: application/octet-stream" ];
+    };
   };
 in
 { }
@@ -64,6 +71,7 @@ NEW = {
     "aarch64-linux": ("333", "sha256-NEWLINUXNEWLINUXNEWLINUXNEWLINUXNEWLINUXXQ="),
     "aarch64-darwin": ("444", "sha256-NEWDARWINNEWDARWINNEWDARWINNEWDARWINNEWDQ="),
     "cfp-shaper-linux": ("777", "sha256-NEWSHAPERNEWSHAPERNEWSHAPERNEWSHAPERNEWSQ="),
+    "cfp-shaper-x64": ("888", "sha256-NEWSHAPERX64NEWSHAPERX64NEWSHAPERX64NEWSHX6Q="),
 }
 
 
@@ -73,40 +81,52 @@ class RewriteTest(unittest.TestCase):
 
         sources_part, shaper_part = out.split("shaperSources")
         linux_block, darwin_block = sources_part.split('"aarch64-darwin"')
+        shaper_linux_block, shaper_x64_block = shaper_part.split('"x86_64-linux"')
 
         self.assertIn("releases/assets/333", linux_block)
         self.assertIn(NEW["aarch64-linux"][1], linux_block)
         self.assertIn("releases/assets/444", darwin_block)
         self.assertIn(NEW["aarch64-darwin"][1], darwin_block)
-        self.assertIn("releases/assets/777", shaper_part)
-        self.assertIn(NEW["cfp-shaper-linux"][1], shaper_part)
+        self.assertIn("releases/assets/777", shaper_linux_block)
+        self.assertIn(NEW["cfp-shaper-linux"][1], shaper_linux_block)
+        self.assertIn("releases/assets/888", shaper_x64_block)
+        self.assertIn(NEW["cfp-shaper-x64"][1], shaper_x64_block)
 
         # None of the blocks bleed into each other
-        self.assertNotIn("releases/assets/333", darwin_block)
-        self.assertNotIn("releases/assets/333", shaper_part)
-        self.assertNotIn("releases/assets/444", linux_block)
-        self.assertNotIn("releases/assets/444", shaper_part)
-        self.assertNotIn("releases/assets/777", linux_block)
-        self.assertNotIn("releases/assets/777", darwin_block)
+        blocks = {
+            "aarch64-linux": linux_block,
+            "aarch64-darwin": darwin_block,
+            "cfp-shaper-linux": shaper_linux_block,
+            "cfp-shaper-x64": shaper_x64_block,
+        }
+        for target, (asset_id, sri) in NEW.items():
+            for other, block in blocks.items():
+                if other != target:
+                    self.assertNotIn(f"releases/assets/{asset_id}", block)
+                    self.assertNotIn(sri, block)
 
-    def test_three_blocks_rewritten_independently(self) -> None:
-        """Explicit test that linux, darwin, and shaper blocks update independently."""
+    def test_four_blocks_rewritten_independently(self) -> None:
+        """Explicit test that all four source blocks update independently."""
         out = mod.rewrite(FIXTURE, "0.9.4", "0.9.5", NEW)
 
-        # Linux block has its values and neither of the other two
         self.assertIn("releases/assets/333", out)
         self.assertIn("releases/assets/444", out)
         self.assertIn("releases/assets/777", out)
+        self.assertIn("releases/assets/888", out)
 
         sources_part, shaper_part = out.split("shaperSources")
         linux_block, darwin_block = sources_part.split('"aarch64-darwin"')
-
-        self.assertNotIn(NEW["aarch64-linux"][1], darwin_block)
-        self.assertNotIn(NEW["aarch64-linux"][1], shaper_part)
-        self.assertNotIn(NEW["aarch64-darwin"][1], linux_block)
-        self.assertNotIn(NEW["aarch64-darwin"][1], shaper_part)
-        self.assertNotIn(NEW["cfp-shaper-linux"][1], linux_block)
-        self.assertNotIn(NEW["cfp-shaper-linux"][1], darwin_block)
+        shaper_linux_block, shaper_x64_block = shaper_part.split('"x86_64-linux"')
+        blocks = {
+            "aarch64-linux": linux_block,
+            "aarch64-darwin": darwin_block,
+            "cfp-shaper-linux": shaper_linux_block,
+            "cfp-shaper-x64": shaper_x64_block,
+        }
+        for target, (_, sri) in NEW.items():
+            for other, block in blocks.items():
+                if other != target:
+                    self.assertNotIn(sri, block)
 
     def test_version_bumped_once(self) -> None:
         out = mod.rewrite(FIXTURE, "0.9.4", "0.9.5", NEW)
@@ -125,12 +145,13 @@ class RewriteTest(unittest.TestCase):
                     "aarch64-linux": ("333", same),
                     "aarch64-darwin": ("444", "sha256-diff1="),
                     "cfp-shaper-linux": ("777", same),
+                    "cfp-shaper-x64": ("888", "sha256-diff2="),
                 },
             )
 
     def test_missing_block_is_fatal(self) -> None:
         with self.assertRaises(SystemExit):
-            mod.rewrite_source(FIXTURE, "x86_64-linux", "999", "sha256-x")
+            mod.rewrite_source(FIXTURE, "riscv64-linux", "999", "sha256-x")
 
     def test_wrong_current_version_is_fatal(self) -> None:
         with self.assertRaises(SystemExit):
@@ -145,6 +166,7 @@ class RewriteTest(unittest.TestCase):
         self.assertIn("releases/assets/333", out)
         self.assertIn("releases/assets/444", out)
         self.assertIn("releases/assets/777", out)
+        self.assertIn("releases/assets/888", out)
 
 
 if __name__ == "__main__":

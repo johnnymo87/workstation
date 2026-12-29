@@ -3,7 +3,7 @@
 
 Bumps `version`, and rewrites the asset id + hash INSIDE EACH source block
 separately (claude-failover-proxy linux-arm64, claude-failover-proxy darwin-arm64,
-and cfp-shaper linux-arm64).
+cfp-shaper linux-arm64, and cfp-shaper linux-x64).
 
 Why this exists as a script rather than unanchored sed calls: cfp ships multiple
 assets across targets and binaries, each with its own asset id and its own hash.
@@ -27,12 +27,14 @@ TARGET_FLAGS = {
     "aarch64-linux": ("linux-asset-id", "linux-hash"),
     "aarch64-darwin": ("darwin-asset-id", "darwin-hash"),
     "cfp-shaper-linux": ("shaper-asset-id", "shaper-hash"),
+    "cfp-shaper-x64": ("shaper-x64-asset-id", "shaper-x64-hash"),
 }
 
 BLOCK_PATTERNS = {
     "aarch64-linux": r'(sources\s*=\s*\{.*?["\']aarch64-linux["\']\s*=\s*fetchurl\s*\{)(.*?)(\n    \};)',
     "aarch64-darwin": r'(sources\s*=\s*\{.*?["\']aarch64-darwin["\']\s*=\s*fetchurl\s*\{)(.*?)(\n    \};)',
     "cfp-shaper-linux": r'(shaperSources\s*=\s*\{.*?["\']aarch64-linux["\']\s*=\s*fetchurl\s*\{)(.*?)(\n    \};)',
+    "cfp-shaper-x64": r'(shaperSources\s*=\s*\{.*?["\']x86_64-linux["\']\s*=\s*fetchurl\s*\{)(.*?)(\n    \};)',
 }
 
 

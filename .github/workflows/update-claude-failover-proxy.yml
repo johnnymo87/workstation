@@ -69,7 +69,7 @@ jobs:
           fi
 
       # Resolve all released assets: claude-failover-proxy (linux-arm64, darwin-arm64)
-      # and cfp-shaper (linux-arm64). default.nix has an entry per asset, each
+      # and cfp-shaper (linux-arm64, linux-x64). default.nix has an entry per asset, each
       # with its OWN asset id and hash.
       - name: Resolve asset ids + hashes
         if: steps.check.outputs.up_to_date == 'false'
@@ -109,26 +109,33 @@ jobs:
             echo "${target}: asset_id=$asset_id sri=$sri"
           done
 
-          # Resolve cfp-shaper-linux-arm64
-          shaper_name="cfp-shaper-linux-arm64"
-          shaper_asset_id=$(gh api "repos/johnnymo87/claude-failover-proxy/releases/tags/${tag}" \
-            --jq ".assets[] | select(.name==\"${shaper_name}\") | .id")
-          if [ -z "$shaper_asset_id" ]; then
-            echo "asset ${shaper_name} not found on ${tag}" >&2
-            exit 1
-          fi
+          # Resolve cfp-shaper (linux-arm64, linux-x64)
+          for target in linux-arm64 linux-x64; do
+            shaper_name="cfp-shaper-${target}"
+            shaper_asset_id=$(gh api "repos/johnnymo87/claude-failover-proxy/releases/tags/${tag}" \
+              --jq ".assets[] | select(.name==\"${shaper_name}\") | .id")
+            if [ -z "$shaper_asset_id" ]; then
+              echo "asset ${shaper_name} not found on ${tag}" >&2
+              exit 1
+            fi
 
-          gh release download "$tag" \
-            --repo johnnymo87/claude-failover-proxy \
-            --pattern "$shaper_name" \
-            --output asset.bin --clobber
-          h=$(nix-prefetch-url "file://$PWD/asset.bin" 2>/dev/null)
-          shaper_sri=$(nix hash convert --hash-algo sha256 --to sri "$h")
-          rm -f asset.bin
+            gh release download "$tag" \
+              --repo johnnymo87/claude-failover-proxy \
+              --pattern "$shaper_name" \
+              --output asset.bin --clobber
+            h=$(nix-prefetch-url "file://$PWD/asset.bin" 2>/dev/null)
+            shaper_sri=$(nix hash convert --hash-algo sha256 --to sri "$h")
+            rm -f asset.bin
 
-          echo "shaper_asset_id=$shaper_asset_id" >> "$GITHUB_OUTPUT"
-          echo "shaper_sri=$shaper_sri" >> "$GITHUB_OUTPUT"
-          echo "shaper: asset_id=$shaper_asset_id sri=$shaper_sri"
+            if [ "$target" = "linux-arm64" ]; then
+              prefix="shaper"
+            else
+              prefix="shaper_x64"
+            fi
+            echo "${prefix}_asset_id=$shaper_asset_id" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_sri=$shaper_sri" >> "$GITHUB_OUTPUT"
+            echo "${shaper_name}: asset_id=$shaper_asset_id sri=$shaper_sri"
+          done
 
       # Rewrite each source entry IN ITS OWN BLOCK.
       #
@@ -152,7 +159,9 @@ jobs:
             --darwin-asset-id "${{ steps.asset.outputs.darwin_arm64_asset_id }}" \
             --darwin-hash "${{ steps.asset.outputs.darwin_arm64_sri }}" \
             --shaper-asset-id "${{ steps.asset.outputs.shaper_asset_id }}" \
-            --shaper-hash "${{ steps.asset.outputs.shaper_sri }}"
+            --shaper-hash "${{ steps.asset.outputs.shaper_sri }}" \
+            --shaper-x64-asset-id "${{ steps.asset.outputs.shaper_x64_asset_id }}" \
+            --shaper-x64-hash "${{ steps.asset.outputs.shaper_x64_sri }}"
 
           git diff pkgs/claude-failover-proxy/default.nix
 
