@@ -548,8 +548,8 @@
         # writeShellApplication lints it too, but only when gamebox builds.
         shellcheck hosts/gamebox/em-ci-pause.sh
         bash hosts/gamebox/test-em-ci-pause.sh 2>&1 | tee "$TMPDIR/p.txt"
-        grep -q '^em-ci-pause tests: 30 passed, 0 failed$' "$TMPDIR/p.txt" || {
-          echo "GATE FAILURE: em-ci-pause suite did not report 30 passed, 0 failed." >&2
+        grep -q '^em-ci-pause tests: 33 passed, 0 failed$' "$TMPDIR/p.txt" || {
+          echo "GATE FAILURE: em-ci-pause suite did not report 33 passed, 0 failed." >&2
           exit 1
         }
         touch $out

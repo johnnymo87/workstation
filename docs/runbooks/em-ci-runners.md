@@ -145,7 +145,7 @@ cancelled and needs a re-run.
 |---|---|
 | A client connects, or comes back to an app left running | stop at once (a return is seen within ~5 s) |
 | It disconnects or quits, nothing left running (an idle Steam does not count) | back after **3 min** |
-| It disconnects with a game left running | back after **15 min**, or as soon as the game exits (3 min at the earliest); the game keeps running, beside CI |
+| It disconnects with a game left running | back **3 min** after the game exits, and after **15 min** at the latest; the game keeps running, beside CI |
 | It returns within those 3 or 15 min (network drop, next game) | stay stopped, nothing flaps |
 | Sunshine crashes or restarts | as a disconnect |
 | A long stream | stay stopped as long as it lasts |
@@ -199,6 +199,8 @@ are idle, then switch:
   `gh api -X PUT repos/johnnymo87/eternal-machinery/actions/runners/<id>/labels --input -` with
   `{"labels":["em-ci","em-ci-light","em-ci-control"]}`. gamebox builds itself:
   `ssh gamebox`, then `sudo nixos-rebuild switch --flake .#gamebox` from a checkout there.
+  A switch leaves a game pause in progress on its old code; if `em-ci-pause.*`
+  changed, run `sudo systemctl try-restart em-ci-pause` after it.
 - **cloudbox:** `em-ci-cloudbox off --until "<an hour from now>"` (its
   controller would put deleted labels back within a minute), then
   `em-ci-cloudbox auto` after the switch.

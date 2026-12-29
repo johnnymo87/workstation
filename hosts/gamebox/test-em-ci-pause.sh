@@ -96,7 +96,11 @@ check "a client on the IPv6 socket counts" still_on
 scenario 40000 <<<"1000 net off"; net on; eval "$GAME"; run hold
 check "a game left running holds the pause 15 min" ended_at 1900
 scenario 40000 <<<"1000 net off"$'\n'"1400 $NOGAME"; net on; eval "$GAME"; run hold
-check "the left game exits: runners back at once" ended_at 1400
+check "the left game exits: runners back 3 min later" ended_at 1560
+scenario 40000 <<<"1000 net off"$'\n'"1400 $NOGAME"$'\n1440 net on\n2000 net off'; net on; eval "$GAME"; run hold
+check "quitting the left game to start another does not flap" ended_at 2180
+scenario 40000 <<<"1000 net off"$'\n'"1840 $NOGAME"; net on; eval "$GAME"; run hold
+check "15 min stays the limit when the game exits late" ended_at 1900
 scenario 40000 <<<$'1000 net off\n1600 net on\n3000 net off'; net on; eval "$GAME"; run hold
 check "returning to the left game restarts its 15 min" ended_at 3900
 scenario 40000 <<<"1000 net off"; net on; echo "/nix/store/x-ryubing-1.3.3/lib/ryubing/Ryujinx -f" >> "$T/procs"; run hold
@@ -133,6 +137,8 @@ check "... and leaves the flag to it" [ -e "$T/flag" ]
 scenario 9 <<<""; printf 'active\ninactive\n' > "$T/pause"; touch "$T/a-up"; run reconcile
 check "the pause ends under a reconcile pass: it resumes the runners" called resume
 check "... and leaves no flag behind" [ ! -e "$T/flag" ]
+scenario 9 <<<""; printf 'active\ndeactivating\n' > "$T/pause"; touch "$T/a-up"; run reconcile
+check "... also while the pause is still stopping" called resume
 run bogus
 check "an unknown verb fails" [ "$rc" = 2 ]
 

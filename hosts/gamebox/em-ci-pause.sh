@@ -23,8 +23,8 @@ set -euo pipefail
 : "${EM_CI_UNITS:?}"         # the container units, space-separated
 : "${EM_CI_RESUME:?}"        # what ExecStopPost runs: clear the flag, start the units
 : "${EM_CI_VIDEO_PORT:?}"    # Sunshine's video port (its base port + 9)
-: "${EM_CI_GRACE_S:?}"       # nobody connected this long: resume
-: "${EM_CI_GAME_GRACE_S:?}"  # the same while a game is still running
+: "${EM_CI_GRACE_S:?}"       # nobody connected and no game running this long: resume
+: "${EM_CI_GAME_GRACE_S:?}"  # nobody connected this long: resume, game or not
 : "${EM_CI_GAME_USER:?}"
 : "${EM_CI_GAME_PATTERN:?}"  # pgrep -f pattern of a running game
 POLL_S="${EM_CI_POLL_S:-5}"
@@ -54,29 +54,29 @@ paused() {
 
 hold() {
   # Time is counted in polls, so a clock step cannot cut a grace short.
-  local idle=0 connected=0 game=0
+  # idle: since a client was connected; quiet: since a client or a game was
+  # there, so quitting a left game to start another gets the grace too.
+  local idle=0 quiet=0 connected=0 game=0
   while :; do
     if streaming; then
       if [ "$connected" = 0 ]; then echo "client connected"; fi
-      connected=1 idle=0 game=0
+      connected=1 idle=0 quiet=0 game=0
     else
-      if [ "$connected" = 1 ]; then
-        echo "client disconnected; runners resume in ${EM_CI_GRACE_S}s unless one returns"
-      fi
+      if [ "$connected" = 1 ]; then echo "client disconnected"; fi
       connected=0
-      if [ "$idle" -ge "$EM_CI_GRACE_S" ]; then
-        if [ "$idle" -ge "$EM_CI_GAME_GRACE_S" ]; then
-          echo "nobody connected for ${idle}s; resuming the runners"
-          return 0
-        elif ! game_running; then
-          echo "nobody connected for ${idle}s and no game running; resuming the runners"
-          return 0
-        elif [ "$game" = 0 ]; then
-          game=1
-          echo "nobody connected for ${idle}s but a game is running; holding to ${EM_CI_GAME_GRACE_S}s"
+      if game_running; then
+        if [ "$game" = 0 ]; then
+          echo "a game is running with nobody connected; holding up to ${EM_CI_GAME_GRACE_S}s"
         fi
+        game=1 quiet=0
+      else
+        game=0
       fi
-      idle=$((idle + POLL_S))
+      if [ "$quiet" -ge "$EM_CI_GRACE_S" ] || [ "$idle" -ge "$EM_CI_GAME_GRACE_S" ]; then
+        echo "nobody connected for ${idle}s, no game for ${quiet}s; resuming the runners"
+        return 0
+      fi
+      idle=$((idle + POLL_S)) quiet=$((quiet + POLL_S))
     fi
     sleep "$POLL_S"
   done

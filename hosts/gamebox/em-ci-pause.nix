@@ -72,7 +72,7 @@ in {
       Type = "exec";
       ExecStartPre = "${pkgs.coreutils}/bin/touch ${flag}";
       # Runs until nobody has been connected for the grace, with no ceiling: a
-      # long stream stays paused, and nothing but a connected client can hold it.
+      # long stream stays paused, and only a connected client can hold it.
       ExecStart = "${pauseBin} hold";
       ExecStartPost = "${systemctl} --no-block stop ${lib.concatStringsSep " " units}";
       # Runs however the unit ends. '-': a start refused during shutdown must
@@ -80,6 +80,11 @@ in {
       ExecStopPost = "-${resume}";
     };
   };
+
+  # Sunshine's ports lie in the ephemeral range. Reserved, so that no other
+  # process is handed the video port and read as a client (or keeps Sunshine
+  # from binding it).
+  boot.kernel.sysctl."net.ipv4.ip_local_reserved_ports" = "47984-48010";
 
   # Sunshine's do command does not run when a client resumes a running app, so
   # this starts the pause for a client that comes back after it ended.
