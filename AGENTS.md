@@ -10,9 +10,10 @@ NixOS hosts (devbox on Hetzner, cloudbox on GCP) + nix-darwin (macOS), all shari
 |---|---|---|---|
 | `devbox` | NixOS on Hetzner | `sudo nixos-rebuild switch --flake .#devbox` | `nix run home-manager -- switch --flake .#dev` |
 | `cloudbox` | NixOS on GCP ARM | `sudo nixos-rebuild switch --flake .#cloudbox` | `nix run home-manager -- switch --flake .#cloudbox` |
+| `gamebox` | NixOS on a physical x86_64 PC | `sudo nixos-rebuild switch --flake .#gamebox` (on gamebox; the aarch64 hosts cannot build it) | `nix run home-manager -- switch --flake .#gamebox` (on gamebox) |
 | `Y0FMQX93RR-2` (or similar) | macOS (nix-darwin) | `darwin-switch` (= `sudo darwin-rebuild switch --flake .#Y0FMQX93RR-2`; needs an Admin By Request window) | `home-switch` (= standalone `home-manager switch --flake .#Y0FMQX93RR-2`; **no root**) |
 
-Note the home-manager target name is asymmetric: devbox uses `.#dev` (legacy name kept for compatibility), cloudbox uses `.#cloudbox`, the Mac uses `.#Y0FMQX93RR-2` (same name as its darwinConfiguration). See the [Rebuilding](.agents/skills/rebuilding/SKILL.md) skill for the canonical commands and their host-detection logic.
+Note the home-manager target name is asymmetric: devbox uses `.#dev` (legacy name kept for compatibility), cloudbox uses `.#cloudbox`, gamebox uses `.#gamebox`, the Mac uses `.#Y0FMQX93RR-2` (same name as its darwinConfiguration). See the [Rebuilding](.agents/skills/rebuilding/SKILL.md) skill for the canonical commands and their host-detection logic.
 
 ## Quick Start
 
