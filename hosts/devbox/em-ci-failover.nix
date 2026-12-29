@@ -55,8 +55,9 @@ in
       EM_CI_OVERFLOW_JOB_GB = toString overflowJobGb;
       EM_CI_ERROR_ALERT = "10";
       EM_CI_PRIMARY_OFFLINE_ALERT_H = "9";   # default for a prefix not in EM_CI_OFFLINE_ALERT_MIN
-      # Per-host thresholds (bead cdufi): gamebox above its 8 h streaming-pause
-      # ceiling (RuntimeMaxSec); cloudbox has no pause. A scheduled-off cloudbox
+      # Per-host thresholds (bead cdufi): gamebox above a long game stream (its
+      # runners stop while a client is connected, hosts/gamebox/em-ci-pause.sh);
+      # cloudbox has no pause. A scheduled-off cloudbox
       # (em-ci-off-until-<epoch> marker, evos1) is not an outage.
       EM_CI_OFFLINE_ALERT_MIN = "gamebox-:540 cloudbox-:30";
       EM_CI_SCHEDULE_GRACE_S = "900";   # a marker this far past its epoch = cloudbox's controller stopped

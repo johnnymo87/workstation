@@ -138,7 +138,7 @@ fi
 #
 # Thresholds (bead eternal-machinery-cdufi): EM_CI_OFFLINE_ALERT_MIN maps
 # prefix:minutes ("gamebox-:540 cloudbox-:30"); a prefix not listed uses
-# EM_CI_PRIMARY_OFFLINE_ALERT_H. gamebox's is above its 8 h streaming pause;
+# EM_CI_PRIMARY_OFFLINE_ALERT_H. gamebox's is above a long game stream;
 # cloudbox has no pause, so half an hour down is news.
 # shellcheck disable=SC2016  # jq program, not shell
 UP='def live($now; $grace): ([.labels[].name][] | select(test("^em-ci-(on|off)-until-"))

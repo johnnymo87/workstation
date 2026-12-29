@@ -539,6 +539,22 @@
         touch $out
       '';
 
+      # gamebox's em-ci pause (bead workstation-42pr): when it starts and ends.
+      # Pinned count; see hosts/gamebox/test-em-ci-pause.sh.
+      em-ci-pause-tests = devboxPkgs.runCommand "em-ci-pause-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep devboxPkgs.gnused devboxPkgs.shellcheck ];
+      } ''
+        cd ${self}
+        # writeShellApplication lints it too, but only when gamebox builds.
+        shellcheck hosts/gamebox/em-ci-pause.sh
+        bash hosts/gamebox/test-em-ci-pause.sh 2>&1 | tee "$TMPDIR/p.txt"
+        grep -q '^em-ci-pause tests: 30 passed, 0 failed$' "$TMPDIR/p.txt" || {
+          echo "GATE FAILURE: em-ci-pause suite did not report 30 passed, 0 failed." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       # em-ci cloudbox switch (pressure + toggle, beads eternal-machinery-evos1, stue2).
       # Pinned count; see pkgs/em-ci-schedule/test.sh.
       em-ci-schedule-tests = devboxPkgs.runCommand "em-ci-schedule-tests" {

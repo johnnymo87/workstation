@@ -7,7 +7,7 @@ hosted fallback, "runner dirty") is that repo's
 
 | Host | Runners | Role | Config |
 |---|---|---|---|
-| gamebox (x86_64) | `gamebox-em-ci-1..3`, 3 CPU / 5 GiB | primary, always | `hosts/gamebox/em-ci.nix` |
+| gamebox (x86_64) | `gamebox-em-ci-1..3`, 3 CPU / 5 GiB | primary, except **while a Moonlight client is connected** ([below](#is-gamebox-taking-ci-the-game-pause)) | `hosts/gamebox/em-ci.nix` |
 | cloudbox (aarch64) | `cloudbox-em-ci-1..4`, 4 CPU / 6 GiB, 8 CPUs / 24 GiB together | primary **while the rest of cloudbox leaves room** (switch below) | `hosts/cloudbox/em-ci.nix` |
 | devbox (aarch64) | `devbox-em-ci-1/2` (+ control-only `-3`) | failover when every primary is offline; overflow (light jobs) when every primary is busy and devbox has memory | `hosts/devbox/em-ci.nix`, `hosts/devbox/em-ci-failover.*` |
 
@@ -135,11 +135,51 @@ Known gap: a cloudbox container restart re-registers its runner with the work
 labels, so while cloudbox is off it can take a job for up to a minute before the
 controller turns it off again.
 
+## Is gamebox taking CI? (the game pause)
+
+gamebox's runners stop while Jonathan is connected to it with Moonlight, and
+come back by themselves once he is not. A job running when he connects is
+cancelled and needs a re-run.
+
+| What happens | Runners |
+|---|---|
+| A client connects, or comes back to an app left running | stop at once (a return is seen within ~5 s) |
+| It disconnects or quits, nothing left running (an idle Steam does not count) | back after **3 min** |
+| It disconnects with a game left running | back after **15 min**, or as soon as the game exits (3 min at the earliest); the game keeps running, beside CI |
+| It returns within those 3 or 15 min (network drop, next game) | stay stopped, nothing flaps |
+| Sunshine crashes or restarts | as a disconnect |
+| A long stream | stay stopped as long as it lasts |
+
+"Connected" is read from the kernel every 5 s: Sunshine keeps its video port
+(UDP 47998) open exactly while it has a client, and drops a silent client after
+10 s. A game started with nobody connected does not pause CI. The times are
+`EM_CI_GRACE_S` and `EM_CI_GAME_GRACE_S` in `hosts/gamebox/em-ci-pause.nix`;
+the logic is `hosts/gamebox/em-ci-pause.sh`.
+
+- `em-ci-pause.service` is the pause: active = runners stopped. Sunshine's do
+  command starts it.
+- `em-ci-stream-watch.service` starts it for a client that resumes an app, when
+  Sunshine runs no command.
+- `em-ci-reconcile.timer` (5 min) backs up both.
+
+On gamebox:
+
+```bash
+systemctl is-active em-ci-pause                                # active = paused
+journalctl -u em-ci-pause -u em-ci-stream-watch -n 20          # why it started or ended
+grep -c ':BB7E ' /proc/net/udp                                 # 1 = a client is connected
+sudo systemctl stop em-ci-pause                                # end a pause now (it restarts if a client is connected)
+```
+
+A pause that ends while the disk watchdog is failed leaves the runners stopped,
+as the watchdog wants.
+
 ## Alerts (Slack #em-alerts, from devbox's em-ci-failover)
 
 - cloudbox runners down (offline, online without labels, or schedule controller
   stopped) for **30 min**; a scheduled off does not count;
-- gamebox runners down for **9 h** (its runners stop during game streaming);
+- gamebox runners down for **9 h** (its runners stop while a Moonlight client is
+  connected, with no upper limit, so a longer stream alerts too);
 - GitHub API or label writes failing for 10 passes;
 - cloudbox CI off for **30 min** under pressure (with the signal that turned
   it off and the earliest it can come back), or turned off by toggle (within

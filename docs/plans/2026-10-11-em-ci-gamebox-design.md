@@ -120,6 +120,11 @@ covers gamebox's Ethernet-or-Wi-Fi egress. No custom rule.
 
 ### 4. Streaming pause (gamebox)
 
+> **Superseded in part (2026-12-29, workstation-42pr):** when the pause starts and
+> ends now follows whether a client is really connected (`hosts/gamebox/em-ci-pause.sh`,
+> `docs/runbooks/em-ci-runners.md`). There is no 8 h ceiling, Sunshine's `undo`
+> does nothing, and `gamer` may only `start` the unit.
+
 The Sunshine hook never touches the container units directly:
 
 - Pause is a flag file, `/run/em-ci/paused`, and the container units carry
