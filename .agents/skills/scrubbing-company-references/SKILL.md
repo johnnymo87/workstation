@@ -149,25 +149,33 @@ Before committing, run these checks:
 The real names, ids and domains to look for are themselves org-identifying, so
 they never appear in this repo. They live one per line, as extended regexes, in
 a private file on each host: `~/.config/scrub/patterns`. **If that file is
-missing, stop and ask the human for it** -- do not improvise a pattern list from
+missing or empty, stop and ask the human for it** -- do not improvise a pattern list from
 memory and do not conclude the tree is clean.
 
 ```bash
 # Org names, product/org slugs, ticket keys, ids, email domains: all in the
 # private pattern file, nothing inline.
-rg -i -f ~/.config/scrub/patterns --glob '!.git/*' --glob '!**/issues.jsonl'
+# An empty file matches nothing and looks like a clean tree, hence the test.
+# --hidden because rg skips .agents/, .github/ and .plans/ without it.
+if [ -s ~/.config/scrub/patterns ]; then
+  rg --hidden -i -f ~/.config/scrub/patterns --glob '!.git' --glob '!**/issues.jsonl'
+else
+  echo "scrub patterns missing or empty: STOP" >&2
+fi
 
 # Container registries + AKS cluster identifiers (infra hosts/names encode org).
 # Generic patterns on purpose -- do NOT paste the private namespace/deployment
 # strings here; those live only in skill INTERNAL.md companions (Confluence).
-rg -i "azurecr\.io|akscluster" --glob '!.git/*' --glob '!**/issues.jsonl'
+rg --hidden -i "azurecr\.io|akscluster" --glob '!.git' --glob '!**/issues.jsonl' --glob '!**/scrubbing-company-references/SKILL.md'
 
 # GCS bucket leaks (bucket names often encode the GCP project)
-rg "storage\.googleapis\.com/[a-z0-9-]+|gs://" --glob '!.git/*' --glob '!**/issues.jsonl'
+rg "storage\.googleapis\.com/[a-z0-9-]+|gs://" --hidden --glob '!.git' --glob '!**/issues.jsonl' --glob '!**/scrubbing-company-references/SKILL.md'
 ```
 
-All should return zero matches, except `.beads/issues.jsonl`, which preserves
-issue history that may legitimately mention these as past context. Plans under
+Read every match. The first command should return none. The other two may show
+public download URLs (for example in `overlays/`), which are fine; a private
+registry, cluster or bucket is not. `.beads/issues.jsonl` is left out because it
+preserves issue history. Plans under
 `docs/plans/` are public too and get no exemption.
 
 Two more rules, because the scan only covers files:

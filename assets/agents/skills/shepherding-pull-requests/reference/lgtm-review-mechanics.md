@@ -78,7 +78,7 @@ gh pr edit <n> --repo <owner>/<repo> --add-reviewer <login>
 
 Until 2026-09-02 the author *did* have to re-request lgtm, and this section said so. The reason was a structural gap, not a policy: once lgtm posted a review, that PR became invisible to every discovery lane it had. Tier 2 skips anything already dispatched, and tier 0 was populated entirely by `gh search prs user-review-requested:<pool login>` — and posting a review is precisely what *clears* a review request. So the "head changed, always re-review" branch was unreachable for every PR lgtm had ever looked at, and a human re-requesting by hand was the only way back in.
 
-Observed on `org/mono#1234`: lgtm reviewed one commit at 05:17Z, the author pushed at 08:47Z, and for the next nine hours every cycle logged the PR in scope and then dropped it.
+Observed on a monorepo PR: lgtm reviewed one commit at 05:17Z, the author pushed at 08:47Z, and for the next nine hours every cycle logged the PR in scope and then dropped it.
 
 **Tier 0b closes that — on some repos.** lgtm re-reviews a dispatched PR once the head has moved past the one it reviewed *and* threads are clear *and* CI is green *and* GitHub reports `reviewDecision == "REVIEW_REQUIRED"`. Reaching that state is the useful thing you can do for lgtm. **But the fourth condition is not something you can reach; it is a property of the repo.** Check it:
 
@@ -101,7 +101,7 @@ Why the field behaves that way: `reviewDecision` is only ever `REVIEW_REQUIRED` 
 | #191 | APPROVED | 0 | APPROVED |
 | #38 | none | 0 | *(null)* |
 
-`org/frontend#208` is the incident this paragraph exists for: CI green, all eight threads resolved, settled head — the exact state tier 0b is for — and an agent following the previous wording of this section waited on a lane that had never once fired on that repo (12 tier-0b firings in the surrounding week, every one on one of three work repos; zero on `org/frontend` or a deploy-config repo, which have **no** open PR reporting `REVIEW_REQUIRED`). What rescued it was tier 0, three minutes after a human re-requested by hand. That is the "stalled-but-healthy" state in `SKILL.md`, reached by following this skill.
+One frontend PR is the incident this paragraph exists for: CI green, all eight threads resolved, settled head — the exact state tier 0b is for — and an agent following the previous wording of this section waited on a lane that had never once fired on that repo (12 tier-0b firings in the surrounding week, every one on one of three work repos; zero on `org/frontend` or a deploy-config repo, which have **no** open PR reporting `REVIEW_REQUIRED`). What rescued it was tier 0, three minutes after a human re-requested by hand. That is the "stalled-but-healthy" state in `SKILL.md`, reached by following this skill.
 
 **Key on the question that actually matters: has this non-bot reviewer seen the current HEAD (or your latest replies)?** If their latest review is not `APPROVED` and predates your push or replies — and lgtm's tier-0b precondition (`REVIEW_REQUIRED` + a new push) does not hold — re-request them.
 
@@ -109,6 +109,6 @@ The lgtm-side fix (admit a null decision after positively confirming no approval
 
 #### Never use a bot's trigger comment either
 
-Do not post `/gemini review`, `@claude review`, or any equivalent. A session did exactly this on `org/mono#1234` on 2026-09-02, four minutes after being woken, because the wake payload it was reading told it to "use the bot's documented re-trigger comment" if a review request didn't take. That instruction was wrong and has been removed. The rule is the same for both mechanisms: **leave automated reviewers alone.**
+Do not post `/gemini review`, `@claude review`, or any equivalent. A session did exactly this on a monorepo PR on 2026-09-02, four minutes after being woken, because the wake payload it was reading told it to "use the bot's documented re-trigger comment" if a review request didn't take. That instruction was wrong and has been removed. The rule is the same for both mechanisms: **leave automated reviewers alone.**
 
 Note that a bot review you did *not* ask for is still real feedback. Address its threads on the merits like any other review; just don't summon it again.

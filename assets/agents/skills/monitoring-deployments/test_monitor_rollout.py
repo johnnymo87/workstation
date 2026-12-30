@@ -275,7 +275,7 @@ class PodRevisionJudgement(unittest.TestCase):
         self.assertIn("istio-proxy", p["wedge_reason"])
 
     def test_a_healthy_pod_that_restarted_earlier_is_NOT_a_wedge(self):
-        # MEASURED, org/mono#1237 (merged 2026-09-16T16:29Z): eleven
+        # MEASURED, a monorepo PR (merged 2026-09-16T16:29Z): eleven
         # JVMs rolled at once in one UAT namespace and starved each other past
         # the startup-probe budget -- `failed startup probe, will be restarted`
         # -> SIGKILL, exitCode 137, NOT OOMKilled. They then came up clean.
