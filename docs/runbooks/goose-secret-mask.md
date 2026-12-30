@@ -11,6 +11,7 @@ use the real values, and it is not a barrier against deliberate reading.
   `hosts/devbox/configuration.nix`. New secrets are covered by default. Name a
   secret in `identifiers` there if its value is an id or address that belongs in
   ordinary output.
+- **Not covered:** only sops secrets readable by `dev` are masked.
 - **When it applies:** goose reads the variable at start, so a change to the
   list or the variable needs a `nixos-rebuild switch` and then a goose-serve
   restart (the nightly one at 03:00 ET is enough). A rotated value needs neither.
