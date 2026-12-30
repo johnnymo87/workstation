@@ -87,7 +87,7 @@ fi
 # anything written in a file reports local/global/system/worktree. So the
 # allow-set is "every user.email git can see in a FILE", which needs no
 # maintenance and stays correct for repos with a local identity (mono commits as
-# jonathan@food-truck.io, pigeon as the GitHub-verified address).
+# a work address, pigeon as the GitHub-verified address).
 #
 # Deliberately NOT covered, in descending order of how much it matters:
 #   - `-c core.hooksPath=/dev/null` disables this hook and the root check above.

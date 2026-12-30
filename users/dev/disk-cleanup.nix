@@ -2134,7 +2134,7 @@ let
             # local branch (so `branch=HEAD`), the PR head SHA is rarely on
             # origin/main directly (squash merges), and `last_commit_epoch` is
             # the PR commit time which keeps moving. So they accumulated
-            # forever -- one ~14 GB pile across mono/internal-frontends/culops.
+            # forever -- one ~14 GB pile across several private repos.
             # Fix: ask GitHub for state and prune if MERGED or CLOSED.
             #
             # Names: lgtm creates `lgtm-pr-<N>` (lgtm/src/worktree.ts
@@ -2319,7 +2319,7 @@ lib.mkMerge [
       # Make the GitHub token available so `gh auth git-credential` (configured
       # as the credential helper for https://github.com in home.base.nix) can
       # authenticate `git fetch` against private repos. Without this, fetches
-      # of private HTTPS remotes (mono, internal-frontends, etc.) fail and
+      # of private HTTPS remotes (mono and others) fail and
       # the worktree-pruning step skips those repos. Login shells export this
       # via home.cloudbox.nix, but systemd user units inherit a minimal env.
       GH_TOKEN_FILE="/run/secrets/github_api_token"
@@ -3033,7 +3033,7 @@ lib.mkMerge [
   # The lgtm-mono docker container (the lgtm review service) runs Bazel with
   # `--output_user_root=/home/dev/.local/state/lgtm/mono/bazel`. That is host
   # disk, bind-mounted at the same path inside the container. It creates one
-  # output base <root>/<32-hex md5 of workspace path>/ per food-truck/mono PR
+  # output base <root>/<32-hex md5 of workspace path>/ per org/mono PR
   # worktree (/home/dev/projects/mono/.worktrees/lgtm-pr-<N>), each 3-5 GB.
   # The service frees a base only when its PR merges, and nothing else touches
   # this root: the nightly cleanup_bazel and bazel-reap's other tiers only know
@@ -3062,7 +3062,7 @@ lib.mkMerge [
   # LGTM_IDLE_MIN (30 min), the rule the pressure tier already applies to the
   # lgtm-pr-* bases of the old lgtm service, which these bases replace one for
   # one. Without it the tier bounds accumulation but gives no burst relief:
-  # measured the hour food-truck/mono moved here (2026-12-02), 21 bases of
+  # measured the hour org/mono moved here (2026-12-02), 21 bases of
   # 3.4 GB appeared in 45 minutes, one per new PR head, with the box at 82%.
   #
   # IDLE AGE AND GUARDS.

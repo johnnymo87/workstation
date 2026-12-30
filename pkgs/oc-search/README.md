@@ -4,17 +4,17 @@ Search Goose session history for a substring, and get back the sessions
 that contain it.
 
 ```
-$ oc-search FbmEmployeeCutoffRepublishService
+$ oc-search ExampleRepublishService
 id                              title                                     directory                                      last_match           matches
 ------------------------------  ----------------------------------------  ---------------------------------------------  -------------------  -------
-goose:20261101_1                Implement Task 1: republish service       /home/dev/projects/mono/.worktrees/fbm-employ  2026-11-01 10:25:14  30
-goose:20261028_3                Code review Task 1                        /home/dev/projects/mono/.worktrees/fbm-employ  2026-10-28 10:20:53  8
+goose:20261101_1                Implement Task 1: republish service       /home/dev/projects/mono/.worktrees/example-wt  2026-11-01 10:25:14  30
+goose:20261028_3                Code review Task 1                        /home/dev/projects/mono/.worktrees/example-wt  2026-10-28 10:20:53  8
 ...
 ```
 
 ## Usage
 
-    oc-search DATA-4297                     # tool parts only (default)
+    oc-search PROJ-1234                     # tool parts only (default)
     oc-search --types tool,text 'auth'      # widen the scope
     oc-search --all rules_oci               # every part type
     oc-search -- --some-dashy-string        # `--` protects a dashy query

@@ -7,9 +7,9 @@
 #   repo             dirty-at-root  unpushed-on-trunk   guarded?
 #   mono             11             0                   pre-commit hook
 #   workstation      0              1  (same day)       no
-#   meridian         0              1  (17 days)        no
+#   repo-a           0              1  (17 days)        no
 #   opencode-cached  0              1  (17 days)        no
-#   k8s-gitops       0              1  (140 DAYS)       no
+#   repo-b           0              1  (140 DAYS)       no
 #   pigeon           0              0  (post-rescue)    no
 #
 # Four roots were sitting on stranded commits at once, one for 140 days, one of
@@ -54,7 +54,7 @@
 #
 # 4. NO REPO ALLOWLIST -- filter by CLASS OF DIRT instead. mono is permanently
 #    dirty (untracked droppings plus a modified submodule pointer) and
-#    salmon-of-knowledge showed 46 dirty files, so an unfiltered dirty count
+#    one repo showed 46 dirty files, so an unfiltered dirty count
 #    trains the reader to ignore the channel. But an allowlist that silences
 #    mono silences the repo this whole epic is about. So: dirt counts only if it
 #    is TRACKED (staged or modified), with submodule pointers ignored. mono's
@@ -301,7 +301,7 @@ for path in "$PROJECTS_DIR"/*; do
   # PAGE vs NOTE. Measured on the real fleet before shipping: 65 primary roots,
   # of which 15 held commits that exist on no remote -- but 11 of those were
   # ordinary work-in-progress on a NAMED feature branch at the root (e.g. 11
-  # commits on cops-6369-fbm-recipe-card-upload). Paging all 15 on the first run
+  # commits on a PROJ-1234 feature branch). Paging all 15 on the first run
   # would have made this channel wallpaper within a day, which is the failure
   # this bead was explicit about avoiding. So detection stays broad (everything
   # lands in the journal, status.json and history, which is what v03j.11's churn
@@ -319,7 +319,7 @@ for path in "$PROJECTS_DIR"/*; do
   # Is this HEAD one that nobody is tracking? Three cases, and they must be kept
   # together -- adversarial review found the script paging stranded commits on a
   # detached HEAD while calling tracked EDITS on that same detached HEAD "OK",
-  # and salmon-of-knowledge was in exactly that state on the fleet at the time.
+  # and one real repo was in exactly that state on the fleet at the time.
   #
   #   trunk         -- the pigeon incident and every row of the 2026-08-11 survey
   #   main/master   -- trunk by any other name. `origin/HEAD` can be unset or

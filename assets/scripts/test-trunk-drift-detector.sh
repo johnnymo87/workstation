@@ -255,7 +255,7 @@ check "7: dirty leg is trunk-only by design" "0" "$(count_matching "$RUN_OUT" 'D
 # --- 7b. tracked dirt on a DETACHED HEAD ------------------------------------
 # Found by adversarial review, live on the fleet: the dirty leg keyed on
 # `branch = trunk`, so a root parked on a detached HEAD with tracked edits was
-# printed as "OK". salmon-of-knowledge was in exactly that state (5 tracked
+# printed as "OK". one real repo was in exactly that state (5 tracked
 # files). "Writable work in a shared root" is the failure mode this detector is
 # the ONLY layer covering, so a silent hole in it is the whole bug.
 

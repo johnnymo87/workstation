@@ -119,7 +119,7 @@ WEDGED_WAITING_REASONS = {
 # so without the readiness gate that history is reported as a live wedge
 # forever.
 #
-# MEASURED, monorepo#4613 (2026-09-16): eleven JVM services rolled at once
+# MEASURED, org/mono#1234 (2026-09-16): eleven JVM services rolled at once
 # in one UAT namespace, starved each other past the startup-probe budget
 # (`failed startup probe, will be restarted` -> SIGKILL, exitCode 137, not
 # OOMKilled), then came up clean. PROD ran the identical tag with restarts=0.

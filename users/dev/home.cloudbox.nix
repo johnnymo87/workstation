@@ -871,7 +871,7 @@ lib.mkIf isCloudbox {
   #
   # SCOPE, WHICH IS NARROWER THAN IT LOOKS. This property is read by the JAVA
   # client only, so it governs mono's Kotlin/Java suites. The NODE client
-  # (testcontainers 11.11.0, used by salmon-of-knowledge) reads this file for
+  # (testcontainers 11.11.0, used by a Node service repo) reads this file for
   # docker.host/tls settings ONLY and honours nothing but the
   # TESTCONTAINERS_RYUK_DISABLED environment variable, which is set nowhere on
   # this host. So this line never explained the twelve node containers that
@@ -1236,8 +1236,8 @@ lib.mkIf isCloudbox {
   # can see. Bead workstation-v03j.9.
   #
   # On 2026-08-11 four primary clones under ~/projects were sitting on commits
-  # that existed nowhere but this disk -- workstation (that same day), meridian
-  # (17d), opencode-cached (17d) and k8s-gitops (140 DAYS) -- and nobody knew
+  # that existed nowhere but this disk -- workstation (that same day), another
+  # repo (17d), opencode-cached (17d) and a third (140 DAYS) -- and nobody knew
   # about any of them. The pigeon one was found only because a third session
   # needed to pull for a deploy. This is the layer that looks.
   #
@@ -1315,7 +1315,7 @@ lib.mkIf isCloudbox {
   # top-level opencode sessions and non-opencode clients (goose), and reporting
   # whether `request_prefix_hash` stayed constant (Vertex-side) or changed
   # between steps (client-side prefix churn). Exits 0 cleanly until the
-  # fingerprint columns from mono#5865 (workstation-ke9f.2) are migrated.
+  # fingerprint columns from a monorepo change (workstation-ke9f.2) are migrated.
   systemd.user.services.aigateway-cache-miss-watch = {
     Unit = {
       Description = "Alert on Gemini sessions stuck at zero prompt-cache reads in aigateway's ledger";

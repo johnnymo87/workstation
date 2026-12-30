@@ -120,7 +120,7 @@ let
   # Repos whose primary root is protected by the worktree-guard pre-commit hook.
   #
   # Enrolment is EXPLICIT, not global. core.hooksPath is winner-take-all: a
-  # global setting would silently disable culinary-operations-server's 11
+  # global setting would silently disable another repo's 11
   # overcommit hooks and lgtm's post-merge hook, and fight opencode's husky.
   # See docs/plans/2026-08-11-worktree-guard-generalization-design.md section 3.1.
   #
@@ -440,11 +440,11 @@ in
       "# Do not build non-test targets that a wildcard `test` merely swept up."
       "#"
       "# `bazel test //some/dir/...` expands `...` to EVERY target in the tree and"
-      "# builds all of them, tests or not. Under wonder/blueapron/fulfillment that"
+      "# builds all of them, tests or not. Under a typical service tree that"
       "# pulls in 12 kt_image packages; measured in two live output bases, their"
       "# tarball.tar files alone are 3.88 GB, and counting the server.jar and"
       "# pkg_tar that exist only to feed them the tree total is 7.4 GB. Exactly TWO"
-      "# of the 12 images are consumed by anything -- service and repeater, each"
+      "# of the 12 images are consumed by anything, each"
       "# via an ImageTest `data = [\":image-docker\"]` dep -- and those survive this"
       "# flag, because it keeps tests AND their dependencies. The other 10 stop"
       "# being built: 5.4 GB measured directly in one base (which had 9 of the 10"
@@ -508,7 +508,7 @@ in
       "#"
       "# 1. It BREAKS mono. mono/.bazelrc sets its own"
       "#    `common --remote_cache=grpcs://remote.buildbuddy.io` plus a"
-      "#    `--remote_header` API key, and since food-truck/mono#4583 also"
+      "#    `--remote_header` API key, and since a later monorepo change also"
       "#    `common --experimental_remote_downloader=grpcs://remote.buildbuddy.io`."
       "#    Bazel refuses that downloader unless the EFFECTIVE cache is gRPC:"
       "#      ERROR: The remote downloader can only be used in combination with gRPC caching"
@@ -716,7 +716,7 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
               echo "WARNING: installWorktreeGuardHooks: ${repo} core.hooksPath is set to '$current_hooks_path', which differs from '$managed_hooks_dir'. Skipping installation to avoid clobbering."
             fi
             # Enrolling a repo that already had real hooks is the
-            # culinary-operations-server footgun: core.hooksPath is
+            # overcommit-repo footgun: core.hooksPath is
             # winner-take-all, so those hooks silently stop running. Today
             # nothing would tell you, hence this warning.
             # Resolve via rev-parse rather than assuming "$repo_dir/.git/hooks":

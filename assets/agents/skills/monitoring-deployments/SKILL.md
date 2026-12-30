@@ -215,7 +215,7 @@ yours:
   forward or roll back; surface the choice to the user.
   (A pod that is Ready **now** is never reported as a restart spike, however
   high its restart count: `restartCount` is cumulative, so a noisy roll that
-  recovered is history rather than a wedge. Measured on monorepo#4613, where
+  recovered is history rather than a wedge. Measured on org/mono#1234, where
   eleven JVMs rolling at once in one UAT namespace starved each other past the
   startup-probe budget, restarted, and came up clean — and the check called
   that a wedge on pods it had just called healthy.)
