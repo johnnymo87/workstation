@@ -1200,10 +1200,10 @@
             && cfg.systemd.timers.${n}.timerConfig.OnCalendar == timerMap.${n}
           ) (builtins.attrNames timerMap);
 
-        allTimersDisabled = cfg: names:
+        allTimersEnabled = cfg: names:
           builtins.all (n:
             cfg.systemd.timers ? ${n}
-            && cfg.systemd.timers.${n}.wantedBy == [ ]
+            && builtins.elem "timers.target" cfg.systemd.timers.${n}.wantedBy
           ) names;
 
         checks = {
@@ -1217,12 +1217,12 @@
             allTimersMatch cb cbTimers;
           "devbox: all weekly timers Persistent=false and exact UTC schedules" =
             allTimersMatch db dbTimers;
-          "cloudbox: timersEnable=false leaves weekly timers disabled" =
-            !cb.services.weeklyReboot.timersEnable
-            && allTimersDisabled cb (builtins.attrNames cbTimers);
-          "devbox: timersEnable=false leaves weekly timers disabled" =
-            !db.services.weeklyReboot.timersEnable
-            && allTimersDisabled db (builtins.attrNames dbTimers);
+          "cloudbox: timersEnable=true enables weekly timers" =
+            cb.services.weeklyReboot.timersEnable
+            && allTimersEnabled cb (builtins.attrNames cbTimers);
+          "devbox: timersEnable=true enables weekly timers" =
+            db.services.weeklyReboot.timersEnable
+            && allTimersEnabled db (builtins.attrNames dbTimers);
           "cloudbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
             builtins.elem "multi-user.target" cb.systemd.services.weekly-reboot-verify.wantedBy
             && cb.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending-cloudbox.json";

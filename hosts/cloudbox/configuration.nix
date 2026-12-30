@@ -4453,7 +4453,7 @@ EOF
 
   services.weeklyReboot = {
     enable = true;
-    timersEnable = false;
+    timersEnable = true;
     role = "cloudbox";
   };
 
