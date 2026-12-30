@@ -2022,7 +2022,7 @@ class TestLgtmGooseLedger(unittest.TestCase):
         self.write(
             _ledger_row(),
             _ledger_row(key="review:lgr-org_mono-7-aaaaaa:t2-2222", turnId="t2-2222", costUsd=0.75),
-            _ledger_row(kind="gather", key="gather:food_truck_mono-7-1-abc", session=None, turnId=None,
+            _ledger_row(kind="gather", key="gather:org_mono-7-1-abc", session=None, turnId=None,
                         cacheReadTokens=10, cacheWriteTokens=5, costUsd=0.5),
         )
         agg = self.agg()

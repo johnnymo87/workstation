@@ -60,7 +60,7 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   a while ago. Run one `gh pr view` (plus the threads query in `threads.md` when
   answering threads) before acting.
 - **Trusting a command's output instead of the resulting state.**
-  `git push -q ... | tail -3` once swallowed a failed push (#4179, 2026-08-09:
+  `git push -q ... | tail -3` once swallowed a failed push (2026-08-09:
   the branch was checked out in another worktree, the commit landed on a
   detached HEAD, and `git push origin <branch>` had nothing to push). The reply
   round that followed would have cited a commit that was never on the remote.
