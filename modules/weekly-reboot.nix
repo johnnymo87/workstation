@@ -127,7 +127,10 @@ in
     })
 
     (lib.mkIf (cfg.role == "gamebox") {
-      environment.systemPackages = [ turnCutNotice ];
+      environment.systemPackages = [
+        turnCutNotice
+        pkgs.sqlite
+      ];
     })
 
     (lib.mkIf (cfg.role == "devbox") {

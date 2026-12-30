@@ -1292,7 +1292,66 @@ class WeeklyReboot:
         return True
 
     def _sync_gamebox_goose_link(self, week: str) -> bool:
-        """Point gamebox /var/lib/goose/current at /etc/goose/pinned (no-op if unchanged)."""
+        """Point gamebox /var/lib/goose/current at /etc/goose/pinned when safe.
+
+        No-ops if already synced, respects a human rollback (previous == pinned),
+        and takes an online sqlite3 backup of sessions.db before flipping.
+        """
+        st_res = self._ssh_cmd(
+            ["sudo", "/run/current-system/sw/bin/goose-link", "status"],
+            timeout=30.0,
+        )
+        if st_res.rc != 0:
+            self.alerts.send(
+                f"{week}-gamebox-goose_link_failed",
+                f"gamebox goose-link status failed (rc={st_res.rc}): "
+                f"{first_reason_line(st_res.stdout, st_res.stderr)}",
+                severity="warning",
+            )
+            return False
+        status: dict[str, str] = {}
+        for line in st_res.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                status[k.strip()] = v.strip()
+        cur = status.get("current", "")
+        prev = status.get("previous", "")
+        pinned = status.get("pinned", "")
+        if status.get("pinned_is_current") == "yes" or (cur and cur == pinned):
+            return True
+        if prev and pinned and prev == pinned:
+            self.alerts.send(
+                f"{week}-gamebox-goose_link_skipped_rollback",
+                f"gamebox goose-link skipped: pinned ({pinned}) matches previous (human rollback in effect)",
+                severity="warning",
+            )
+            return False
+
+        sessions_db = "/home/dev/.local/share/goose/sessions/sessions.db"
+        has_db = self._ssh_cmd(["test", "-f", sessions_db], timeout=15.0)
+        if has_db.rc == 0:
+            backup_path = os.path.join(
+                self.cfg.state_dir,
+                "snapshots",
+                f"sessions.db.pre-goose-{week}.bak",
+            )
+            bak_res = self._ssh_cmd(
+                [
+                    "/run/current-system/sw/bin/sqlite3",
+                    sessions_db,
+                    f".backup {backup_path}",
+                ],
+                timeout=120.0,
+            )
+            if bak_res.rc != 0:
+                self.alerts.send(
+                    f"{week}-gamebox-goose_db_backup_failed",
+                    f"gamebox sessions.db backup failed before goose-link flip (rc={bak_res.rc}): "
+                    f"{first_reason_line(bak_res.stdout, bak_res.stderr)}; skipping flip",
+                    severity="warning",
+                )
+                return False
+
         res = self._ssh_cmd(["sudo", "/run/current-system/sw/bin/goose-link", "pinned"], timeout=30.0)
         if res.rc != 0:
             self.alerts.send(
@@ -1806,9 +1865,25 @@ class WeeklyReboot:
             if not target_gen:
                 raise RebootError("gamebox target symlink empty after build")
 
+            # Write system meta immediately so an HM timeout or overlap never
+            # loses the built system generation; home_path is filled in below
+            # if the optional home-manager pre-build succeeds.
+            self.runner.write_file_atomic(
+                meta_path,
+                json.dumps(
+                    {"week": week, "rev": rev, "path": target_gen, "home_path": ""},
+                    indent=2,
+                )
+                + "\n",
+            )
+
             # Also pre-build gamebox's standalone home-manager activationPackage
             # (gamebox has no pull-workstation timer, so weekly-reboot activates it).
+            # Failures here are non-fatal warnings so a private-tree or HM issue
+            # never cancels gamebox's system reboot or gates the fleet.
             home_link_path = self.cfg.target_home_link_for("gamebox")
+            home_gen = ""
+            hm_err = ""
             eval_hm = self.runner.run(
                 [
                     "nix",
@@ -1822,50 +1897,61 @@ class WeeklyReboot:
                 timeout=600.0,
             )
             if eval_hm.rc != 0:
-                raise RebootError(f"nix eval gamebox home drv failed: {eval_hm.stderr.strip()}")
-            hm_drv = eval_hm.stdout.strip()
-            copy_hm = self.runner.run(
-                [
-                    "runuser",
-                    "-u",
-                    "dev",
-                    "--",
-                    "nix",
-                    "copy",
-                    "--derivation",
-                    "--to",
-                    f"ssh://{self.cfg.gamebox_ssh_host}",
-                    hm_drv,
-                ],
-                timeout=300.0,
-            )
-            if copy_hm.rc != 0:
-                raise RebootError(f"nix copy gamebox home drv failed: {copy_hm.stderr.strip()}")
-            build_hm = self._ssh_cmd(
-                [
-                    "sudo",
-                    "nix-store",
-                    "-r",
-                    "--add-root",
-                    home_link_path,
-                    hm_drv,
-                ],
-                timeout=1800.0,
-            )
-            if build_hm.rc != 0:
-                raise RebootError(f"gamebox home remote build failed: {build_hm.stderr.strip()}")
-            home_gen = self._read_link_target("gamebox", home_link_path)
-            if not home_gen:
-                raise RebootError("gamebox home target symlink empty after build")
-
-            self.runner.write_file_atomic(
-                meta_path,
-                json.dumps(
-                    {"week": week, "rev": rev, "path": target_gen, "home_path": home_gen},
-                    indent=2,
+                hm_err = f"nix eval gamebox home drv failed: {eval_hm.stderr.strip()}"
+            else:
+                hm_drv = eval_hm.stdout.strip()
+                copy_hm = self.runner.run(
+                    [
+                        "runuser",
+                        "-u",
+                        "dev",
+                        "--",
+                        "nix",
+                        "copy",
+                        "--derivation",
+                        "--to",
+                        f"ssh://{self.cfg.gamebox_ssh_host}",
+                        hm_drv,
+                    ],
+                    timeout=300.0,
                 )
-                + "\n",
-            )
+                if copy_hm.rc != 0:
+                    hm_err = f"nix copy gamebox home drv failed: {copy_hm.stderr.strip()}"
+                else:
+                    build_hm = self._ssh_cmd(
+                        [
+                            "sudo",
+                            "nix-store",
+                            "-r",
+                            "--add-root",
+                            home_link_path,
+                            hm_drv,
+                        ],
+                        timeout=1800.0,
+                    )
+                    if build_hm.rc != 0:
+                        hm_err = f"gamebox home remote build failed: {build_hm.stderr.strip()}"
+                    else:
+                        home_gen = self._read_link_target("gamebox", home_link_path)
+                        if not home_gen:
+                            hm_err = "gamebox home target symlink empty after build"
+
+            if hm_err:
+                self._ssh_cmd(["sudo", "rm", "-f", home_link_path], timeout=15.0)
+                self.alerts.send(
+                    f"{week}-gamebox-home_build_failed",
+                    f"gamebox home-manager pre-build failed (continuing system reboot): {hm_err}",
+                    severity="warning",
+                )
+            else:
+                self.runner.write_file_atomic(
+                    meta_path,
+                    json.dumps(
+                        {"week": week, "rev": rev, "path": target_gen, "home_path": home_gen},
+                        indent=2,
+                    )
+                    + "\n",
+                )
             return target_gen
 
         # cloudbox / devbox
@@ -2068,35 +2154,6 @@ class WeeklyReboot:
                             issues.append(f"disk free {free_gib:.1f} GiB < {min_gib} GiB")
             else:
                 issues.append("failed to check gamebox disk space")
-            hm_res = self._ssh_cmd(["cat", self.cfg.hm_deploy_rev_file], timeout=15.0)
-            if hm_res.rc == 0:
-                hm_rev = hm_res.stdout.strip()
-                if "-dirty" in hm_rev:
-                    issues.append(f"gamebox hm-deploy-rev is dirty ({hm_rev})")
-                elif hm_rev and target_rev and self.runner.exists(self.cfg.workstation_root):
-                    anc = self.runner.run(
-                        [
-                            "runuser",
-                            "-u",
-                            "dev",
-                            "--",
-                            "git",
-                            "-C",
-                            self.cfg.workstation_root,
-                            "merge-base",
-                            "--is-ancestor",
-                            hm_rev,
-                            "origin/main",
-                        ],
-                        timeout=15.0,
-                    )
-                    if anc.rc == 0:
-                        pass
-                    elif anc.rc == 1:
-                        issues.append(f"gamebox hm-deploy-rev {hm_rev[:12]} is not an ancestor of origin/main")
-                    else:
-                        err = first_reason_line(anc.stdout, anc.stderr, f"rc={anc.rc}")
-                        issues.append(f"git merge-base failed (rc={anc.rc}): {err}")
             return issues
 
         free_gib = self.runner.disk_free_bytes("/") / (1024 ** 3)
@@ -2146,7 +2203,22 @@ class WeeklyReboot:
 
     # -- Health checks -------------------------------------------------------
 
-    def _check_switch_health(self, host: str) -> list[str]:
+    def _read_gamebox_active_agent_units(self) -> set[str]:
+        """Record which gamebox agent units are active before system switch."""
+        active: set[str] = set()
+        for u in ("cfp-shaper.service", "goose-serve.service", "pigeon-daemon.service"):
+            if self._unit_active("gamebox", u):
+                active.add(u)
+        for u in ("honkd.service", "teamclaude.service"):
+            if self._user_unit_active("gamebox", "dev", u):
+                active.add(f"dev:{u}")
+        return active
+
+    def _check_switch_health(
+        self,
+        host: str,
+        active_before: Optional[set[str]] = None,
+    ) -> list[str]:
         issues: list[str] = []
         if host == "cloudbox":
             if not self._http_ok("http://127.0.0.1:8789/stats"):
@@ -2169,17 +2241,18 @@ class WeeklyReboot:
                 if not self._docker_info_ok():
                     issues.append("docker info failed")
         elif host == "gamebox":
-            for u in (
-                "sshd.service",
-                "tailscaled.service",
-                "cfp-shaper.service",
-                "goose-serve.service",
-                "pigeon-daemon.service",
-            ):
+            for u in ("sshd.service", "tailscaled.service"):
                 if not self._unit_active("gamebox", u):
                     issues.append(f"{u} inactive")
+            # For agent units, fail switch health only on an active->inactive
+            # regression so an already-down unit never triggers a rollback that
+            # cancels the reboot. Post-boot health enforces the full strict list.
+            for u in ("cfp-shaper.service", "goose-serve.service", "pigeon-daemon.service"):
+                if (active_before is None or u in active_before) and not self._unit_active("gamebox", u):
+                    issues.append(f"{u} inactive")
             for u in ("honkd.service", "teamclaude.service"):
-                if not self._user_unit_active("gamebox", "dev", u):
+                key = f"dev:{u}"
+                if (active_before is None or key in active_before) and not self._user_unit_active("gamebox", "dev", u):
                     issues.append(f"dev {u} inactive")
             lc_res = self._ssh_cmd(["cat", self.cfg.loader_conf_path], timeout=15.0)
             if lc_res.rc != 0:
@@ -2201,12 +2274,17 @@ class WeeklyReboot:
                     issues.append("missing [last-booted] loader entry")
         return issues
 
-    def _wait_switch_health(self, host: str, soft_deadline: Optional[float] = None) -> list[str]:
+    def _wait_switch_health(
+        self,
+        host: str,
+        soft_deadline: Optional[float] = None,
+        active_before: Optional[set[str]] = None,
+    ) -> list[str]:
         deadline = self.clock.now() + HEALTH_SWITCH_WAIT_S
         if soft_deadline is not None:
             deadline = min(deadline, soft_deadline)
         while True:
-            issues = self._check_switch_health(host)
+            issues = self._check_switch_health(host, active_before=active_before)
             if not issues:
                 return []
             if self.clock.now() >= deadline:
@@ -2805,6 +2883,7 @@ class WeeklyReboot:
                 return 1
 
             # 10. Switch + 90s critical health check + auto-rollback
+            gamebox_active_before = self._read_gamebox_active_agent_units() if host == "gamebox" else None
             profile_switched = True
             if host == "gamebox":
                 set_res = self._ssh_cmd(
@@ -2827,9 +2906,17 @@ class WeeklyReboot:
                     else set_res
                 )
 
-            health_issues = self._wait_switch_health(host, soft_deadline=soft_deadline) if sw_res.rc == 0 else [
-                f"switch-to-configuration rc={sw_res.rc}: {first_reason_line(sw_res.stdout, sw_res.stderr)}"
-            ]
+            health_issues = (
+                self._wait_switch_health(
+                    host,
+                    soft_deadline=soft_deadline,
+                    active_before=gamebox_active_before,
+                )
+                if sw_res.rc == 0
+                else [
+                    f"switch-to-configuration rc={sw_res.rc}: {first_reason_line(sw_res.stdout, sw_res.stderr)}"
+                ]
+            )
 
             if sw_res.rc != 0 or health_issues:
                 # Auto-rollback to PREV_GEN
@@ -2870,14 +2957,13 @@ class WeeklyReboot:
                 return 1
 
             profile_switched = False
-            # 10b. gamebox has no pull-workstation or goose-cutover: bring its
-            # home-manager config and /var/lib/goose/current up to date now
-            # (after system switch passed health; honkd/teamclaude/goose-agent
-            # use keep-old, and goose-link takes effect after the reboot).
-            if host == "gamebox":
-                if target_home_gen:
-                    self._activate_gamebox_home(week, target_home_gen)
-                self._sync_gamebox_goose_link(week)
+            # 10b. gamebox has no pull-workstation: activate its pre-built
+            # home-manager config now (after system switch passed health;
+            # honkd/teamclaude/goose-agent use keep-old so live turns survive
+            # until the reboot). goose-link is flipped right before reboot so
+            # an abort writing `rebooting` never leaves the binary split.
+            if host == "gamebox" and target_home_gen:
+                self._activate_gamebox_home(week, target_home_gen)
 
             # 11. Final pre-reboot inventory & goose snapshot (immediately before reboot)
             inventory = self._capture_inventory(host)
@@ -2887,7 +2973,8 @@ class WeeklyReboot:
             snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
             goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
             if host == "gamebox":
-                self._ssh_cmd(
+                self._ssh_cmd(["rm", "-f", goose_snap_path], timeout=15.0)
+                snap_res = self._ssh_cmd(
                     [
                         "/run/current-system/sw/bin/turn-cut-notice",
                         "snapshot-goose",
@@ -2900,10 +2987,23 @@ class WeeklyReboot:
                 )
             else:
                 self.runner.makedirs(snapshots_dir)
-                self.runner.run(
+                self.runner.remove(goose_snap_path)
+                snap_res = self.runner.run(
                     ["runuser", "-u", "dev", "--", "turn-cut-notice", "snapshot-goose", "--out", goose_snap_path],
                     timeout=60.0,
                 )
+            if snap_res.rc != 0:
+                if host == "gamebox":
+                    self._ssh_cmd(["rm", "-f", goose_snap_path], timeout=15.0)
+                else:
+                    self.runner.remove(goose_snap_path)
+                self.alerts.send(
+                    f"{week}-{host}-goose_snapshot_failed",
+                    f"weekly-reboot {host} turn-cut-notice snapshot-goose failed (rc={snap_res.rc}): "
+                    f"{first_reason_line(snap_res.stdout, snap_res.stderr)}",
+                    severity="warning",
+                )
+                goose_snap_path = ""
 
             reboot_ts = int(self.clock.now())
             boot_id = self._read_boot_id(host)
@@ -2948,6 +3048,10 @@ class WeeklyReboot:
                 return 1
 
             if host == "gamebox":
+                # Flip /var/lib/goose/current to /etc/goose/pinned immediately
+                # before reboot (after `rebooting` is committed) so an earlier
+                # abort cannot leave CLI and running goose-serve split.
+                self._sync_gamebox_goose_link(week)
                 reboot_launched = True
                 self._ssh_cmd(["sudo", "systemctl", "reboot"], timeout=20.0)
             else:
@@ -3128,8 +3232,10 @@ class WeeklyReboot:
                 ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", booted_gen],
                 timeout=60.0,
             )
-            # Re-align /var/lib/goose/current with the booted generation's /etc/goose/pinned.
-            self._sync_gamebox_goose_link(week)
+            # Do NOT flip /var/lib/goose/current back here: goose-serve already
+            # started on the flipped binary (which is GC-rooted by its link), so
+            # pointing current at the old /etc/goose/pinned without restarting
+            # goose-serve would split CLI and serve over the shared sessions.db.
             record_bad_generation(self.runner, self.cfg.bad_gens_file, target_gen)
             self._reconcile_ci_runs(inventory)
             self._merge_goose_snapshot("gamebox", week, goose_snap_path, reboot_ts)
