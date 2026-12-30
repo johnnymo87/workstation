@@ -2119,8 +2119,8 @@
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 55 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 55 weekly-reboot tests." >&2
+        grep -q '^Ran 57 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 57 weekly-reboot tests." >&2
           exit 1
         }
         grep -q '^OK' "$TMPDIR/out.txt" || {

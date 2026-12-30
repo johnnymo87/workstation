@@ -212,6 +212,7 @@ class Config:
     system_profile_path: str = "/nix/var/nix/profiles/system"
     loader_conf_path: str = "/boot/loader/loader.conf"
     loader_entries_dir: str = "/boot/loader/entries"
+    alert_prefix: str = ""
 
     def target_link_for(self, host: str) -> str:
         return self.target_link or os.path.join(self.state_dir, f"target-{host}")
@@ -255,6 +256,7 @@ class Config:
                 "WEEKLY_REBOOT_LOCAL_HOST",
                 socket.gethostname().split(".")[0] or "unknown",
             ),
+            alert_prefix=os.environ.get("WEEKLY_REBOOT_ALERT_PREFIX", ""),
         )
 
 
@@ -617,7 +619,7 @@ class AlertManager:
 
     def _deliver(self, text: str, severity: str) -> bool:
         sev = normalize_severity(severity)
-        formatted = f"[{self.cfg.local_host}] {text}"
+        formatted = f"{self.cfg.alert_prefix}[{self.cfg.local_host}] {text}"
 
         # 1. Primary: Pigeon /alert with Bearer token (must return HTTP 2xx)
         token = ""
@@ -668,11 +670,18 @@ class AlertManager:
         return False
 
     def send(self, key: str, text: str, severity: str = "warning") -> bool:
+        sev = normalize_severity(severity)
+        # Prefixed (test) alerts exercise the real delivery path without
+        # touching production dedup markers or the undelivered retry queue.
+        if self.cfg.alert_prefix:
+            ok = self._deliver(text, sev)
+            print(f"[alert-prefix] key={key} delivered={ok}")
+            return ok
+
         marker = self._marker_path(key)
         if self.runner.exists(marker):
             return True
 
-        sev = normalize_severity(severity)
         if self._deliver(text, sev):
             self.runner.write_file_atomic(
                 marker,
@@ -697,6 +706,8 @@ class AlertManager:
         return False
 
     def retry_undelivered(self) -> tuple[int, int]:
+        if self.cfg.alert_prefix:
+            return 0, 0
         delivered = 0
         remaining = 0
         for name in self.runner.listdir(self.cfg.undelivered_dir):
@@ -2248,6 +2259,14 @@ class WeeklyReboot:
         pf_issues = self._preflight_issues(host, rev)
         if dry_run:
             inv = self._capture_inventory(host)
+            em_bin_exec = self.runner.is_executable(self.cfg.em_host_reboot_bin)
+            devbox_unwired = host == "devbox" and (not em_hook_enabled or not em_bin_exec)
+            if not (allowed and not pf_issues and target_gen):
+                dry_action = "blocked"
+            elif devbox_unwired:
+                dry_action = "skipped_unwired"
+            else:
+                dry_action = "switch_and_reboot"
             summary = {
                 "host": host,
                 "week": week,
@@ -2260,8 +2279,9 @@ class WeeklyReboot:
                 "peer_gate_reason": gate_reason,
                 "preflight_issues": pf_issues,
                 "em_hook_enabled": em_hook_enabled,
+                "em_host_reboot_executable": em_bin_exec,
                 "inventory": inv,
-                "action": "switch_and_reboot" if (allowed and not pf_issues and target_gen) else "blocked",
+                "action": dry_action,
             }
             print(json.dumps(summary, indent=2))
             return 0
@@ -3193,6 +3213,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         wp = sub.add_parser("watch-peer")
         wp.add_argument("--peer", required=True, choices=("cloudbox", "devbox"))
+        wp.add_argument("--alert-prefix", default="", help="Optional prefix for alert text (e.g. '[TEST] ')")
 
         args = ap.parse_args(raw_argv)
         if args.cmd == "pre-pin":
@@ -3204,6 +3225,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.cmd == "verify":
             return orch.cmd_verify(args.host)
         if args.cmd == "watch-peer":
+            if args.alert_prefix:
+                cfg.alert_prefix = args.alert_prefix
             return orch.cmd_watch_peer(args.peer)
         return 2
     finally:

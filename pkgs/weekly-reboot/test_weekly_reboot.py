@@ -1693,6 +1693,67 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         self.assertEqual(len(alert_posts(http)), 1)
         self.assertIn("peer may page", alert_posts(http)[0]["json_body"]["text"])
 
+    def test_devbox_dry_run_reports_skipped_unwired_when_em_hook_disabled_or_missing(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = orch.cmd_run("devbox", dry_run=True, em_hook_enabled=False)
+        self.assertEqual(rc, 0)
+        summary = json.loads(buf.getvalue())
+        self.assertTrue(summary["peer_gate_allowed"])
+        self.assertEqual(summary["preflight_issues"], [])
+        self.assertEqual(summary["action"], "skipped_unwired")
+
+        # Even with em_hook_enabled=True, missing bin/host-reboot still reports skipped_unwired
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = orch.cmd_run("devbox", dry_run=True, em_hook_enabled=True)
+        self.assertEqual(rc2, 0)
+        summary2 = json.loads(buf2.getvalue())
+        self.assertFalse(summary2["em_host_reboot_executable"])
+        self.assertEqual(summary2["action"], "skipped_unwired")
+
+        # Once bin/host-reboot is executable AND em_hook_enabled=True, dry-run reports switch_and_reboot
+        runner.executables.add(cfg.em_host_reboot_bin)
+        buf3 = io.StringIO()
+        with redirect_stdout(buf3):
+            rc3 = orch.cmd_run("devbox", dry_run=True, em_hook_enabled=True)
+        self.assertEqual(rc3, 0)
+        summary3 = json.loads(buf3.getvalue())
+        self.assertTrue(summary3["em_host_reboot_executable"])
+        self.assertEqual(summary3["action"], "switch_and_reboot")
+
+    def test_watch_peer_alert_prefix_marks_test_alert(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        cfg.alert_prefix = "[TEST — ignore] "
+        week = wr.iso_week(clock.now())
+        # Plant a real queued undelivered alert and confirm the prefixed test run
+        # does NOT drain it, does NOT write a dedup marker, and does NOT queue on failure.
+        real_queue_path = os.path.join(cfg.undelivered_dir, "real-alert.json")
+        runner.set_text(
+            real_queue_path,
+            json.dumps({"key": "real-alert", "text": "REAL failure", "severity": "error", "ts": int(clock.now())}),
+        )
+        runner.gh_vars[wr.HOST_VARS["cloudbox"]] = json.dumps({
+            "week": week,
+            "host": "cloudbox",
+            "status": "rebooting",
+            "ts": int(clock.now()) - 2000,
+            "first_seen_ts": int(clock.now()) - 2000,
+            "last_ok_ts": int(clock.now()) - 2000,
+        })
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = orch.cmd_watch_peer("cloudbox")
+        self.assertEqual(rc, 1)
+        posts = alert_posts(http)
+        self.assertEqual(len(posts), 1)
+        self.assertTrue(posts[0]["json_body"]["text"].startswith("[TEST — ignore] [devbox] cloudbox did not return"))
+        self.assertIn("delivered=True", buf.getvalue())
+        self.assertTrue(runner.exists(real_queue_path))
+        self.assertEqual(runner.listdir(cfg.alerts_dir), [])
+
 
 if __name__ == "__main__":
     unittest.main()
