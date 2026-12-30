@@ -110,7 +110,7 @@ XML
   reply_to="msg_def"
   priority="normal"
   ack="requested">
-Please run the frontend regression suite in the COPS-6107 worktree and report only failures that reproduce twice.
+Please run the frontend regression suite in the PROJ-1234 worktree and report only failures that reproduce twice.
 </swarm_message>
 
 Why this shape works better:
@@ -324,4 +324,4 @@ Add swarm.read
 
 Ship the small route-rebind patch after that
 
-That gets you something that works for COPS-6107 now, matches your hard requirements, and does not paint you into a corner if upstream eventually lands native teams.
+That gets you something that works for PROJ-1234 now, matches your hard requirements, and does not paint you into a corner if upstream eventually lands native teams.

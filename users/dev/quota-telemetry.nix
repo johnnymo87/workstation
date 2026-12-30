@@ -1,7 +1,7 @@
 # Hourly export of teamclaude's per-response usage ledger to the shared
 # johnnymo87/quota-telemetry repo, so cloudbox can fit weekly-quota % against
 # every host's tokens (the Max accounts are shared). Bead workstation-ynoq.2;
-# plan docs/plans/2026-11-23-claude-max-quota-followups.md.
+# plan 2026-11-23-claude-max-quota-followups.md (private workstation-notes repo).
 # devbox: systemd user timer. Mac: launchd agent (rows under mac/).
 # Cloudbox exports its own rows from cfp events.
 { config, pkgs, lib, localPkgs, isDevbox, isDarwin, ... }:

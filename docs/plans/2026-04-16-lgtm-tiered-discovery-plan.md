@@ -491,7 +491,7 @@ describe("deriveOrgs", () => {
 
 describe("filterByScope", () => {
   const scope: ScopeEntry[] = [
-    { repo: "org/mono", pathPrefixes: ["wonder/app", "wonder/lib"] },
+    { repo: "org/mono", pathPrefixes: ["team/app", "team/lib"] },
     { repo: "org/api", pathPrefixes: null },
   ];
 
@@ -503,7 +503,7 @@ describe("filterByScope", () => {
 
   it("keeps PRs from path-scoped repos when files match", () => {
     const pr: PrInfo = { repo: "org/mono", number: 2, title: "Y", author: "b" };
-    const filesMap = new Map([["org/mono#2", ["wonder/app/index.ts", "README.md"]]]);
+    const filesMap = new Map([["org/mono#2", ["team/app/index.ts", "README.md"]]]);
     const result = filterByScope([pr], scope, filesMap);
     expect(result.included).toEqual([pr]);
   });
@@ -1009,12 +1009,12 @@ In `AGENTS.md`, update the "Running" section and environment variables table.
 
 Replace the Running section:
 ```bash
-export LGTM_SCOPE="acme/mono:wonder/app;globex/server"
+export LGTM_SCOPE="acme/mono:team/app;globex/server"
 npx tsx src/index.ts
 ```
 with:
 ```bash
-export LGTM_SCOPE="acme/mono:wonder/app;globex/server"
+export LGTM_SCOPE="acme/mono:team/app;globex/server"
 npx tsx src/index.ts
 ```
 

@@ -197,7 +197,7 @@ so the canary restarts it within the minute.
   move to **1h cache TTL would silently no-op on the Vertex leg**: a
   `cache_control: { ttl: "1h" }` rides along while the enabling beta is stripped
   here, so Anthropic-on-Vertex downgrades it to 5m (or 400s). If 1h TTL is ever
-  reintroduced (see `docs/plans/2026-04-21-cache-write-mitigation-design.md`),
+  reintroduced (see `2026-04-21-cache-write-mitigation-design.md` in the private `workstation-notes` repo),
   revisit this filter: either stop stripping the beta for Vertex (only if Vertex
   has since added support — verify with a `rawPredict` probe) or scope the 1h
   marker to the first-party/Max (TeamClaude) leg only. Bead

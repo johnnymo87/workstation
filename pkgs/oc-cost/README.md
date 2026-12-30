@@ -149,6 +149,6 @@ upstream source (the opus case).
 ## Design
 
 See:
-- `docs/plans/2026-06-01-oc-cost-tier-reconciliation-design.md` (current:
+- `2026-06-01-oc-cost-tier-reconciliation-design.md` in the private `workstation-notes` repo (current:
   tier-aware estimation + reconciliation)
 - `docs/plans/2026-04-20-oc-cost-design.md` (original)

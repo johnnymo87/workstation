@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """session-tags: tag sessions and report list-price consumption per tag.
 
-Reported dollars represent list price consumed, not money billed: two $100/day ceilings in
-claude-failover-proxy cap real spend near $210/day and everything past them
+Reported dollars represent list price consumed, not money billed: two daily ceilings in
+claude-failover-proxy cap real spend, and everything past them
 runs on a flat-rate Max subscription. See
-docs/plans/2026-09-08-oc-tags-design.md.
+2026-09-08-oc-tags-design.md (private workstation-notes repo).
 """
 
 from __future__ import annotations
@@ -550,7 +550,7 @@ def compute_goose_cost(
 # recorded $0 (opencode-config.nix zeroed the codex-lb catalog). Pricing those
 # models made the missing filter reachable, not newly wrong -- the design has
 # said "Σ stored cost for Claude providers" since
-# docs/plans/2026-09-08-oc-tags-design.md:96; only the code disagreed.
+# 2026-09-08-oc-tags-design.md:96 (workstation-notes); only the code disagreed.
 #
 # `anthropic` is listed as well as the Vertex flavour so that a host which ever
 # puts cfp in front of first-party Claude counts it. No host does today: cfp
@@ -561,7 +561,7 @@ def compute_goose_cost(
 CLAUDE_PROVIDERS = frozenset({"anthropic", "google-vertex-anthropic"})
 
 # list-price $ (opus-5-5 rates) per Claude Max 20x account-week, calibrated
-# 2026-11-23 in docs/research/2026-11-23-claude-max-quota-budget.md; refit by
+# 2026-11-23 in 2026-11-23-claude-max-quota-budget.md (workstation-notes); refit by
 # workstation-ynoq.2. Divisor for `report --account-weeks`.
 ACCOUNT_WEEK_USD = 1520.0
 

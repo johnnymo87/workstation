@@ -177,7 +177,7 @@ roadmap session itself — and `ses_04501f627ffeDB3OoNmTnAZdc8`), at 192/192/191
 requests each.
 
 **The door log for this window is archived** at
-`docs/investigations/2026-08-02-serve-memory-bursts/episode-4099-door-log.jsonl.gz`
+`episode-4099-door-log.jsonl.gz` (now in the private `workstation-notes` repo)
 (5 630 request lines, 19:45–20:12 UTC). Archived deliberately: journald here is
 size-rotated with no explicit retention, and that log is the evidence under most
 of the table above. Once it rotates, the table becomes unfalsifiable folklore.
@@ -371,7 +371,7 @@ The timeline fits that and only that:
 
 | UTC | event |
 |---|---|
-| 19:50:26.378 | first-ever appearance on :4099 of `/home/dev/projects/culinary-operations-server/.worktrees/pr-4602` — sid-less `global-ro` TUI-startup traffic (`/experimental/capabilities`, `/api/integration` 463 ms, `/api/command` 462 ms) |
+| 19:50:26.378 | first-ever appearance on :4099 of `/home/dev/projects/legacy-server/.worktrees/pr-4602` — sid-less `global-ro` TUI-startup traffic (`/experimental/capabilities`, `/api/integration` 463 ms, `/api/command` 462 ms) |
 | 19:50:36 | main-pid `inotify_watches` +258, threads 68→72 — instance bootstrap |
 | 19:51:40 | ignition, +2.11 G resident anon outside main |
 
@@ -475,7 +475,7 @@ gap for the original 22 G stands unchanged.
 
 It also makes `workstation-rdsq.1` concrete rather than theoretical: those 16
 TypeScript LSP processes serve only **two** project roots (`pigeon` ×9,
-`internal-frontends` ×3). Nine language servers for one repository is the
+`frontend-app` ×3). Nine language servers for one repository is the
 never-reaped fleet, measured.
 
 #### Follow-on filed

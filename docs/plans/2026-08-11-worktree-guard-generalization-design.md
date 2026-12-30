@@ -211,9 +211,9 @@ Live survey of every primary clone under `~/projects` (2026-08-11):
 |---|---|---|---|---|
 | `mono` | main | **11** | 0 | hook installed |
 | `workstation` | main | 0 | **1** (`af6307c`, today 12:05) | no |
-| `meridian` | main | 0 | **1** (2026-07-25, 17d) | no |
+| `repo-a` | main | 0 | **1** (2026-07-25, 17d) | no |
 | `opencode-cached` | main | 0 | **1** (2026-07-25, 17d) | no |
-| `k8s-gitops` | main | 0 | **1** (2026-03-24, **140d**) | no |
+| `repo-b` | main | 0 | **1** (2026-03-24, **140d**) | no |
 | `pigeon` | main | 0 | 0 (after today's rescue) | no |
 
 Two findings, both damning:
@@ -300,7 +300,7 @@ estimated at 80–90% *with* the plugin layer that has since been deleted.
 
 ```
 === repos with REAL (non-sample) hooks in .git/hooks ===
-culinary-operations-server: commit-msg overcommit-hook post-checkout post-commit
+legacy-server: commit-msg overcommit-hook post-checkout post-commit
                             post-merge post-rewrite pre-commit pre-commit.legacy
                             prepare-commit-msg pre-push pre-rebase
 lgtm: post-merge
@@ -310,7 +310,7 @@ opencode: .husky/_
 ```
 
 A global `core.hooksPath` **silently disables** all eleven of
-`culinary-operations-server`'s overcommit hooks and `lgtm`'s `post-merge`, and
+`legacy-server`'s overcommit hooks and `lgtm`'s `post-merge`, and
 fights `opencode`'s husky. `core.hooksPath` is winner-take-all — there is no
 merge. This is the single strongest argument for the enrollment list that
 `workstation-v03j.7` already calls for, and against the tempting one-liner.
@@ -343,12 +343,12 @@ Primary-worktree identity is the invariant that actually matters. No change.
 
 Replace `installMonoWorktreeGuardHook` with `installWorktreeGuardHooks`, driven
 by a list. Keep the existing non-clobbering check verbatim — it is what protects
-`culinary-operations-server` and `opencode` if they are ever added by mistake.
+`legacy-server` and `opencode` if they are ever added by mistake.
 
 ```nix
   # Repos whose primary root is protected by the worktree-guard pre-commit hook.
   # Enrollment is explicit, NOT global: core.hooksPath is winner-take-all, so a
-  # global setting would silently disable culinary-operations-server's 11
+  # global setting would silently disable legacy-server's 11
   # overcommit hooks and opencode's husky. See
   # docs/plans/2026-08-11-worktree-guard-generalization-design.md §3.1.
   worktreeGuardRepos = [
@@ -382,7 +382,7 @@ by a list. Keep the existing non-clobbering check verbatim — it is what protec
 ```
 
 The second warning is new and matters: enrolling a repo that *already* had real
-hooks is exactly the `culinary-operations-server` footgun, and today nothing
+hooks is exactly the `legacy-server` footgun, and today nothing
 would tell you.
 
 **Preconditions verified for all three repos:** `origin/HEAD` is set
@@ -404,7 +404,7 @@ matter. **Rank: 1.**
 
 This is the highest-value *new* item, because §2.1 shows the real problem is not
 that these states occur — it is that **nothing looks**. A commit sat unpushed on
-`k8s-gitops` main for 140 days.
+`repo-b` main for 140 days.
 
 **File:** new `assets/scripts/trunk-drift-detector` + a cloudbox user timer, modelled
 directly on `users/dev/em-drift-detector.nix` (which already does this shape for
@@ -496,7 +496,7 @@ who already has uncommitted work at the root — the exact state of incident #1.
 | **`opencode-launch` defaults to `--worktree` for writable sessions** | **Do it, eventually — but it is not the cheap win it looks like.** | Strongest control by far: it is prevention by construction, not enforcement, and it is the only thing that stops *edits*. But "writable" is not a property `opencode-launch` currently knows — there is no writable/read-only flag, and the skills explicitly launch coordinators read-only at the root *on purpose*. Inverting the default requires a `--no-worktree` (or `--read-only`) flag plus auditing every caller (`reset-workspace`, `oc-auto-attach`, the swarm skills, lgtm). **Rank 4**, medium cost, highest ceiling. This is `workstation-v03j`'s original item 4, still unshipped. |
 | **opencode permission deny-rules for git in a primary worktree** | **No.** | Permission globs match on *command text*, not on cwd. `"git commit*": deny` cannot be conditioned on "am I at a primary root", so the only implementable version is a blanket deny for the primary agent — which breaks all legitimate committing. The location-aware version needs a plugin, and **that plugin was already built, never loaded, and deleted** (`opencode-config.nix:517`). Do not rebuild it without first fixing whatever made plugins not load. |
 | **Shell/CLI wrapper around `git`** | **No.** | Interposing on `git` would have to be a PATH shim, and `assets/opencode/AGENTS.md` documents that the `agent-scope` plugin *deliberately* leaves `git` commands unscoped so the deny globs keep matching. Adding a second interposition layer on the same binary is asking for the class of bug that took weeks to find last time. The hook is the supported interposition point; use it. |
-| **Periodic dirty-or-ahead detector** | **Yes — R2.** | See above. Cheap, no blast radius, covers the repos that will never be enrolled, and is the only thing that would have caught `k8s-gitops` at day 1 instead of day 140. |
+| **Periodic dirty-or-ahead detector** | **Yes — R2.** | See above. Cheap, no blast radius, covers the repos that will never be enrolled, and is the only thing that would have caught `repo-b` at day 1 instead of day 140. |
 | **`pre-merge-commit` hook to close the merge bypass** | **No.** | Would break `git pull` at the root, which is the documented pigeon deploy step. The bypass is load-bearing. |
 | **Filesystem read-only perms / bare-repo relayout** | **No.** | Already rejected in the 2026-07-08 design (`:58-59`): high blast radius, breaks builds. Nothing has changed. |
 
@@ -505,7 +505,7 @@ who already has uncommitted work at the root — the exact state of incident #1.
 ## 5. What I would NOT do, and why
 
 - **A global `core.hooksPath`.** Silently disables 11 real hooks in
-  `culinary-operations-server`, one in `lgtm`, and fights husky in `opencode`.
+  `legacy-server`, one in `lgtm`, and fights husky in `opencode`.
   Measured, not hypothetical. (§3.1)
 - **Rebuild the edit-blocking opencode plugin.** It is the layer whose absence
   hurts most, and I still would not rebuild it yet: the last one *never loaded on

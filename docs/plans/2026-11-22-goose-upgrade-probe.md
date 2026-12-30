@@ -89,7 +89,7 @@ A7 is its first real run.
 5. **rendered-surface.** For maven-renovate, dependabot-lane-merge and
    dependabot-human-merge: run `capture-rendered-surface.py` with the
    candidate first on PATH, `GOOSE_GLOBAL_SKILLS=false`, and cwd the live lane
-   home. Then run `check-rendered-surface.py --param repo=food-truck/mono`,
+   home. Then run `check-rendered-surface.py --param repo=org/mono`,
    whose `--param` makes `--bless` impossible. Exit 0 is PASS. A mismatch is a
    FAIL that includes the checker's report.
    - It never blesses anything.

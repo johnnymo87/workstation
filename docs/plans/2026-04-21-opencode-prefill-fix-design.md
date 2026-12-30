@@ -22,13 +22,13 @@
 - Coordinator: `ses_24e8ff295ffeyV8o35YuK63g2u` at
   `/home/dev/projects/mono`
 - Worker mono backend: `ses_24e4c9b3effeoQgQNFIYDYm130` at
-  `/home/dev/projects/mono/.worktrees/COPS-6107`
+  `/home/dev/projects/mono/.worktrees/PROJ-1234`
 - Worker protos: `ses_24e4c9873ffexUz2X45WnfIPob` at
-  `/home/dev/projects/protos/.worktrees/COPS-6107`
+  `/home/dev/projects/protos/.worktrees/PROJ-1234`
 - Worker FE: `ses_24e4c9593ffe3amAM6XAaHGvp2` at
-  `/home/dev/projects/internal-frontends/.worktrees/COPS-6107`
+  `/home/dev/projects/frontend-app/.worktrees/PROJ-1234`
 - Worker dbt: `ses_24e4c9321ffeyC4cOmdwqqCU0H` at
-  `/home/dev/projects/data_recipe/.worktrees/COPS-6107`
+  `/home/dev/projects/data-repo/.worktrees/PROJ-1234`
 
 **Outstanding work for the post-compaction session:**
 
@@ -89,7 +89,7 @@
 
 - `docs/plans/2026-04-21-opencode-prefill-fix-design.md` (this file
   below the header) — the patch design.
-- `docs/plans/research/2026-04-21-opencode-multi-instance-prefill-question.md`
+- `2026-04-21-opencode-multi-instance-prefill-question.md` (private `workstation-notes` repo)
   — the ChatGPT briefing that started this investigation.
 - `docs/plans/research/2026-04-21-opencode-multi-instance-prefill-answer.md`
   — ChatGPT's first reply (root-cause confirmation + fix ranking +

@@ -125,7 +125,7 @@ Check the file (`wc -l`) or the behind-count.
 ### `faj7`: the collision class, found on day one
 
 The first real run refused because an **untracked** file at the root
-(`wonder/blueapron/fulfillment/docs/plans/2026-08-04-fbm-stranded-cohort-drain.md`)
+(`a plan in the monorepo`)
 is now also a **tracked** file on `origin/main` (mono PR #4079). Git will not
 fast-forward over it, and will not until the untracked copy moves.
 

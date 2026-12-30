@@ -66,13 +66,7 @@ hits=$(grep -n -F -f "$priv/needles.txt" "$priv/added.txt" | cut -d: -f1 | tr '\
 if [ -n "$hits" ]; then echo "STOP: private string in staged added-lines #: $hits"; else echo "privacy gate: clean"; fi
 rm -rf "$priv"
 
-# 3. Repo-wide org scrub (scrubbing-company-references skill checklist).
-rg -i "wonder|freshrealm|food-truck|blueapron" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
-rg "cops-[0-9]" -i --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
-rg -i "azurecr\.io|akscluster" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
-rg "70497edc|712020:|3963715585|3963191313" --glob '!.git/*' --glob '!**/issues.jsonl'
-rg "@(wonder|freshrealm|company-name)\." --glob '!.git/*' --glob '!**/issues.jsonl'
-rg "storage\.googleapis\.com/[a-z0-9-]+|gs://" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
+# 3. Repo-wide org scrub: run the scrubbing-company-references skill's checklist.
 ```
 
 Expected: step 2 prints `0` then `privacy gate: clean`. A `STOP` can be a false positive — session directories and some fingerprints are generic strings that already occur in this repo (measured: several existing files match the directory needles) — so read the numbered added lines yourself and decide; never "fix" a STOP by weakening the needles; step 3 prints nothing new from your diff (compare against `main` if anything pre-existing shows). The default command path `~/projects/eng-agent-platform/stallwatch/items.sh` is allowed: that repo name already appears in `users/dev/home.base.nix`.

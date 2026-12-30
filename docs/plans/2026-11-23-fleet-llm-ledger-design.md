@@ -3,7 +3,7 @@
 Status: adversarial-reviewer-opus approved after two rounds (2026-11-23).
 Bead epic: `eng-agent-platform-ul4.26` (under the stall-watcher epic `eng-agent-platform-ul4`).
 Builds on `workstation-4si2` (ledger, quota-watch, Grafana; design
-`2026-11-23-llm-spend-metrics-design.md`) and `eng-agent-platform-ul4.24`
+`2026-11-23-llm-spend-metrics-design.md` (private `workstation-notes` repo)) and `eng-agent-platform-ul4.24`
 (quota-aware coordinators). Absorbs `workstation-4si2.6`.
 
 ## Ask (Jonathan, 2026-11-23, stall-watcher channel)

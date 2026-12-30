@@ -12,7 +12,7 @@
 Enable durable, replayable, broadcast-capable message routing between
 peer OpenCode sessions ("swarm members") on the same machine, while
 preserving today's `opencode-send` UX and avoiding the multi-Instance
-`prompt_async` race we hit in COPS-6107.
+`prompt_async` race we hit in PROJ-1234.
 
 ## Background
 
@@ -171,7 +171,7 @@ sender opencode session                 receiver opencode session
   msg_id="msg_01h..."
   reply_to="msg_01g..."
   priority="normal">
-Please run the frontend regression suite in the COPS-6107 worktree
+Please run the frontend regression suite in the PROJ-1234 worktree
 and report only failures that reproduce twice.
 </swarm_message>
 ```
@@ -351,5 +351,5 @@ Two ack levels: `accepted` (persisted in SQLite, returned in the
 `POST /swarm/send` response) and `handed_off` (arbiter delivered to
 `prompt_async` with 2xx).
 
-After MVP ships and works for COPS-6107: ship the route-rebind patch
+After MVP ships and works for PROJ-1234: ship the route-rebind patch
 in `opencode-patched` as defense-in-depth.

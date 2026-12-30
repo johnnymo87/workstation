@@ -1483,7 +1483,7 @@ git commit -m "test(swarm): e2e proves architectural race fix
 Fires 4 concurrent POST /swarm/send calls targeting the same session
 and asserts that the arbiter dispatches them strictly sequentially —
 no two prompt_async calls in flight to the same target at the same
-time. This is the prompt_async race we fought in COPS-6107, fixed
+time. This is the prompt_async race we fought in PROJ-1234, fixed
 architecturally by the daemon-as-single-writer property."
 ```
 
@@ -1635,7 +1635,7 @@ error-handling patterns, same use of `pkgs.curl` / `pkgs.jq`.
         PIGEON_DAEMON_URL    Override daemon URL
 
       Examples:
-        pigeon-send ses_abc "frontend tests are failing on COPS-6107"
+        pigeon-send ses_abc "frontend tests are failing on PROJ-1234"
         echo "long status update" | pigeon-send --kind status.update ses_abc -
         pigeon-send --priority urgent --kind task.assign \
                     --reply-to msg_def ses_abc "please run the diff"

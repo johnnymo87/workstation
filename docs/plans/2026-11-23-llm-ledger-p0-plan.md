@@ -1,6 +1,6 @@
 # llm-ledger (phase 0) implementation plan
 
-Bead: `workstation-4si2.1`. Design: `docs/plans/2026-11-23-llm-spend-metrics-design.md`
+Bead: `workstation-4si2.1`. Design: `docs/plans/2026-11-23-llm-spend-metrics-design.md` (private `workstation-notes` repo)
 (its "Facts" and "Implementation constraints" sections are binding; where its
 architecture sketch says "WAL", the constraints section wins: **DELETE**).
 
