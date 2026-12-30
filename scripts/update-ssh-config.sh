@@ -454,6 +454,19 @@ Host gamebox
     IdentityFile ~/.ssh/id_ed25519
 $GAMEBOX_HOSTKEY_PIN
     ServerAliveInterval 30
+
+# Held open by the gamebox-dev-tunnel LaunchAgent (users/dev/home.darwin.nix).
+# gclpr only (copy, paste, open URL): no 9222 (Chrome) or 3033 (chatgpt-relay) from this host.
+Host gamebox-tunnel
+    HostName gamebox
+    User dev
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+    IdentityFile ~/.ssh/id_ed25519
+$GAMEBOX_HOSTKEY_PIN
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    # gclpr clipboard (remote copy/paste to macOS)
+    RemoteForward 2850 127.0.0.1:2850
 $GAMEBOX_MARKER_END
 EOB
 )

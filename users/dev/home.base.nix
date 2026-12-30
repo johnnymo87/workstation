@@ -914,13 +914,14 @@ home.activation.installWorktreeGuardHooks = lib.mkIf isCloudbox (
     keyserver hkps://keys.openpgp.org
   '';
 
-  # gclpr clipboard bridge public key. devbox has its own keypair; every other
-  # NixOS host uses key.pub. It must match the private half in that host's
-  # secrets/<host>.yaml, and be listed in the Mac's ~/.gclpr/trusted
+  # gclpr clipboard bridge public key. Each NixOS host has its own keypair
+  # (cloudbox's is key.pub). It must match the private half in that host's
+  # sops file, and be listed in the Mac's ~/.gclpr/trusted
   # (home.darwin.nix).
   home.file.".gclpr/key.pub" = lib.mkIf (!isDarwin) {
     source = if isDevbox
       then "${assetsPath}/gclpr/devbox.pub"
+      else if isGamebox then "${assetsPath}/gclpr/gamebox.pub"
       else "${assetsPath}/gclpr/key.pub";
   };
 

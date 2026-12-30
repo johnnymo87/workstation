@@ -76,6 +76,8 @@ in
     # Expires 2027-12-30. git itself uses ~/.ssh/id_rsa_github, generated on
     # this host (as is the signing key) and in no sops file.
     github_api_token = devSecret;
+    # gamebox's own gclpr clipboard key (base64); public half assets/gclpr/gamebox.pub.
+    gclpr_private_key = devSecret;
   };
 
   # The tools agents and their skills expect, and node for pigeon's `npm ci` (the

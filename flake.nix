@@ -3114,6 +3114,7 @@
             builtins.elem "CCR_MACHINE_ID=gamebox" pd.serviceConfig.Environment;
           "the secrets goose-serve, honkd and pigeon-daemon read are declared" =
             builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" "pigeon_slack_alarm_webhook" "github_api_token" ];
+          "the clipboard key deployGclprKey reads is declared" = has "gclpr_private_key";
           "pigeon-daemon knows the Slack owner" =
             builtins.all (e: builtins.elem e pd.serviceConfig.Environment)
               [ "PIGEON_PULL_ALLOWED_USER_IDS=U0D18RC751P" "PIGEON_SLACK_OWNER_USER_ID=U0D18RC751P" ];

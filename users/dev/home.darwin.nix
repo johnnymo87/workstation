@@ -227,6 +227,8 @@ let
     482806af5b5b4fefe00021b17761cfb1be4a4b8ccc240ce8ad3d2f981cc61f92
     # devbox (assets/gclpr/devbox.pub)
     131beaeed315f7d7c6a6e34f609af119be894c6c01274be525eccd9f5841c0e3
+    # gamebox (assets/gclpr/gamebox.pub)
+    943a283ff29697f49b62d72d7d074418d56247b048e4d20a5effa311174bc25e
   '';
 in
 lib.mkIf isDarwin {
@@ -1145,6 +1147,25 @@ lib.mkIf isDarwin {
       };
     };
 
+    # gclpr only (2850: copy, paste, open URL). Reaches gamebox over Tailscale, so it is
+    # down whenever this Mac is off the tailnet, and reconnects by itself.
+    gamebox-dev-tunnel = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "/bin/sh"
+          "-c"
+          (sshTunnelCommand { host = "gamebox-tunnel"; })
+        ];
+        RunAtLoad = true;
+        KeepAlive = true;
+        StartInterval = 30;  # Safety net if activation leaves the agent loaded but idle
+        ThrottleInterval = 120;  # Outlast server-side ClientAliveInterval cleanup (~90s)
+        StandardOutPath = "${config.home.homeDirectory}/Library/Logs/gamebox-dev-tunnel.out.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/gamebox-dev-tunnel.err.log";
+      };
+    };
+
     cloudbox-dev-tunnel = {
       enable = true;
       config = {
@@ -1870,7 +1891,7 @@ lib.mkIf isDarwin {
   # blocked activation for ~2 minutes once (likely ThrottleInterval); plain
   # kickstart should not block, but the bound costs nothing.
   home.activation.startDevTunnels = lib.hm.dag.entryAfter [ "setupLaunchAgents" ] ''
-    for agent in devbox-dev-tunnel cloudbox-dev-tunnel; do
+    for agent in devbox-dev-tunnel gamebox-dev-tunnel cloudbox-dev-tunnel; do
       ${pkgs.coreutils}/bin/timeout 10 /bin/launchctl kickstart "gui/$UID/org.nix-community.home.$agent" 2>/dev/null || true
     done
   '';
