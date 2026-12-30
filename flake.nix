@@ -1143,6 +1143,120 @@
           echo "self-reboot-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
         '';
 
+      # Weekly unattended switch & reboot module (modules/weekly-reboot.nix,
+      # bead workstation-aty9.10): timers default disabled for initial deploy,
+      # all services survive switches (restartIfChanged/stopIfChanged = false),
+      # all weekly timers set Persistent = false with UTC Tuesday schedules,
+      # verify service runs on boot when pending.json exists, devbox does not
+      # pass --em-hook-enabled while emHookEnabled = false, and gamebox gets
+      # /var/lib/weekly-reboot tmpfiles rules.
+      weekly-reboot-wiring = let
+        lib = devboxPkgs.lib;
+        cb = self.nixosConfigurations.cloudbox.config;
+        db = self.nixosConfigurations.devbox.config;
+        gb = self.nixosConfigurations.gamebox.config;
+
+        cbServiceNames = [
+          "weekly-reboot-prebuild"
+          "weekly-reboot"
+          "weekly-reboot-verify"
+        ];
+        dbServiceNames = [
+          "weekly-reboot-prepin"
+          "weekly-reboot-prebuild-gamebox"
+          "weekly-reboot-prebuild-devbox"
+          "weekly-reboot-gamebox"
+          "weekly-reboot"
+          "weekly-reboot-verify"
+          "weekly-reboot-watch-cloudbox"
+        ];
+        cbTimers = {
+          weekly-reboot-prebuild = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot = "Tue *-*-* 09:05:00 UTC";
+        };
+        dbTimers = {
+          weekly-reboot-prepin = "Tue *-*-* 07:30:00 UTC";
+          weekly-reboot-prebuild-gamebox = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot-prebuild-devbox = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot-gamebox = "Tue *-*-* 08:10:00 UTC";
+          weekly-reboot = "Tue *-*-* 08:30:00 UTC";
+          weekly-reboot-watch-cloudbox = "Tue *-*-* 09:35:00 UTC";
+        };
+
+        hasPkg = cfg: pkgName:
+          builtins.any (p: (lib.getName p) == pkgName) cfg.environment.systemPackages;
+
+        allServicesNoRestart = cfg: names:
+          builtins.all (n:
+            cfg.systemd.services ? ${n}
+            && cfg.systemd.services.${n}.restartIfChanged == false
+            && cfg.systemd.services.${n}.stopIfChanged == false
+          ) names;
+
+        allTimersMatch = cfg: timerMap:
+          builtins.all (n:
+            cfg.systemd.timers ? ${n}
+            && cfg.systemd.timers.${n}.timerConfig.Persistent == false
+            && cfg.systemd.timers.${n}.timerConfig.OnCalendar == timerMap.${n}
+          ) (builtins.attrNames timerMap);
+
+        allTimersDisabled = cfg: names:
+          builtins.all (n:
+            cfg.systemd.timers ? ${n}
+            && cfg.systemd.timers.${n}.wantedBy == [ ]
+          ) names;
+
+        checks = {
+          "cloudbox: weekly-reboot package installed" = hasPkg cb "weekly-reboot";
+          "devbox: weekly-reboot package installed" = hasPkg db "weekly-reboot";
+          "cloudbox: all services restartIfChanged=false stopIfChanged=false" =
+            allServicesNoRestart cb cbServiceNames;
+          "devbox: all services restartIfChanged=false stopIfChanged=false" =
+            allServicesNoRestart db dbServiceNames;
+          "cloudbox: all weekly timers Persistent=false and exact UTC schedules" =
+            allTimersMatch cb cbTimers;
+          "devbox: all weekly timers Persistent=false and exact UTC schedules" =
+            allTimersMatch db dbTimers;
+          "cloudbox: timersEnable=false leaves weekly timers disabled" =
+            !cb.services.weeklyReboot.timersEnable
+            && allTimersDisabled cb (builtins.attrNames cbTimers);
+          "devbox: timersEnable=false leaves weekly timers disabled" =
+            !db.services.weeklyReboot.timersEnable
+            && allTimersDisabled db (builtins.attrNames dbTimers);
+          "cloudbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
+            builtins.elem "multi-user.target" cb.systemd.services.weekly-reboot-verify.wantedBy
+            && cb.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending.json";
+          "devbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
+            builtins.elem "multi-user.target" db.systemd.services.weekly-reboot-verify.wantedBy
+            && db.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending.json";
+          "devbox: weekly-reboot does NOT pass --em-hook-enabled while emHookEnabled=false" =
+            !db.services.weeklyReboot.emHookEnabled
+            && !(lib.hasInfix "--em-hook-enabled" db.systemd.services.weekly-reboot.serviceConfig.ExecStart);
+          "cloudbox: pre-build and run services cap MemoryMax=8G" =
+            cb.systemd.services.weekly-reboot-prebuild.serviceConfig.MemoryMax == "8G"
+            && cb.systemd.services.weekly-reboot.serviceConfig.MemoryMax == "8G";
+          "devbox: pre-build and run services cap MemoryMax=8G" =
+            db.systemd.services.weekly-reboot-prebuild-gamebox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot-prebuild-devbox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot-gamebox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot.serviceConfig.MemoryMax == "8G";
+          "cloudbox: tmpfiles creates /var/lib/weekly-reboot and snapshots dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" cb.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" cb.systemd.tmpfiles.rules;
+          "devbox: tmpfiles creates /var/lib/weekly-reboot and snapshots dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" db.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" db.systemd.tmpfiles.rules;
+          "gamebox: tmpfiles creates /var/lib/weekly-reboot and cfp-prefetch dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" gb.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/cfp-prefetch 0755 root root - -" gb.systemd.tmpfiles.rules;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "weekly-reboot-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "weekly-reboot-wiring" { } ''
+          echo "weekly-reboot-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
       # pigeon-daemon survives a Node change from a system switch (pigeon-odrg).
       # cloudbox's 26.05 switch moved the daemon to a new Node ABI and it
       # crash-looped 54 times on ERR_DLOPEN_FAILED until better-sqlite3 was
@@ -3881,6 +3995,7 @@
         ./modules/goose-cutover.nix
         ./modules/cfp-prefetch.nix
         ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
         ./hosts/devbox/em-ci.nix
@@ -3909,6 +4024,7 @@
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
         ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
         ./hosts/cloudbox/lgtm-mono-network.nix
@@ -3942,6 +4058,7 @@
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
         ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
         ./hosts/gamebox/streaming.nix

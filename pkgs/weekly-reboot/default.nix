@@ -10,19 +10,25 @@
 , util-linux
 , openssh
 , procps
+, turn-cut-notice ? null
+, cfp-prefetch ? null
 }:
 
 let
-  runtimePath = lib.makeBinPath [
-    gh
-    git
-    coreutils
-    curl
-    systemd
-    util-linux
-    openssh
-    procps
-  ];
+  runtimePath = lib.makeBinPath (
+    [
+      gh
+      git
+      coreutils
+      curl
+      systemd
+      util-linux
+      openssh
+      procps
+    ]
+    ++ lib.optional (turn-cut-notice != null) turn-cut-notice
+    ++ lib.optional (cfp-prefetch != null) cfp-prefetch
+  );
 in
 stdenvNoCC.mkDerivation {
   pname = "weekly-reboot";
@@ -52,12 +58,14 @@ stdenvNoCC.mkDerivation {
 
     makeWrapper "${python3.interpreter}" "$out/bin/weekly-reboot" \
       --add-flags "$out/libexec/weekly-reboot/weekly_reboot.py" \
-      --prefix PATH : "${runtimePath}"
+      --prefix PATH : "${runtimePath}" \
+      --suffix PATH : "/run/current-system/sw/bin:/home/dev/.nix-profile/bin"
 
     makeWrapper "${python3.interpreter}" "$out/bin/weekly-reboot-ctl" \
       --add-flags "$out/libexec/weekly-reboot/weekly_reboot.py" \
       --add-flags "ctl" \
-      --prefix PATH : "${runtimePath}"
+      --prefix PATH : "${runtimePath}" \
+      --suffix PATH : "/run/current-system/sw/bin:/home/dev/.nix-profile/bin"
     runHook postInstall
   '';
 

@@ -538,7 +538,7 @@ class TestPrePinAndPreBuild(unittest.TestCase):
         ssh_cmds: list[dict[str, Any]] = []
 
         def h(argv, env, inp):
-            if argv[0] == "ssh":
+            if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"]:
                 ssh_cmds.append({"argv": argv, "env": env})
                 joined = " ".join(argv)
                 if "nix path-info" in joined:
@@ -552,7 +552,7 @@ class TestPrePinAndPreBuild(unittest.TestCase):
                 return wr.RunResult(0, json.dumps(src_list), "")
             if argv[:3] == ["nix", "eval", "--raw"]:
                 return wr.RunResult(0, "/nix/store/aaa.drv\n", "")
-            if argv[:2] == ["nix", "copy"]:
+            if argv[:6] == ["runuser", "-u", "dev", "--", "nix", "copy"]:
                 return wr.RunResult(0, "", "")
             if argv[:2] == ["gh", "api"] and "releases/assets/1" in argv[2]:
                 return wr.RunResult(0, "", "", stdout_bytes=payload)
@@ -573,7 +573,7 @@ class TestPrePinAndPreBuild(unittest.TestCase):
         copied = []
 
         def h(argv, env, inp):
-            if argv[0] == "ssh":
+            if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"]:
                 if "nix path-info" in argv[-1]:
                     return wr.RunResult(1, "", "not found")
                 copied.append(argv)
@@ -618,6 +618,11 @@ class TestCloudboxLgtmMono(unittest.TestCase):
         self.assertEqual(host_state(runner, "cloudbox")["status"], "rebooting")
         self.assertFalse(runner.exists(cfg.target_link))
         self.assertTrue(runner.exists(cfg.pending_file))
+        pending = json.loads(runner.read_file(cfg.pending_file))
+        self.assertEqual(
+            pending["goose_snap_path"],
+            os.path.join(cfg.state_dir, "snapshots", "goose-snap-2026-W53.json"),
+        )
 
     def test_lgtm_drain_timeout_restarts_and_aborts(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
@@ -876,7 +881,7 @@ class TestVerifyAndRollback(unittest.TestCase):
     def test_verify_happy_path_reconciles_persistent_docker_ci_and_goose_quietly(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
         inv_path = os.path.join(cfg.state_dir, "inventory-2026-W53.json")
-        snap_path = os.path.join(cfg.state_dir, "goose-snap-2026-W53.json")
+        snap_path = os.path.join(cfg.state_dir, "snapshots", "goose-snap-2026-W53.json")
         runner.set_text(
             inv_path,
             json.dumps(
@@ -1082,7 +1087,7 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         boot_calls = {"n": 0}
 
         def h(argv, env, inp):
-            if argv[0] != "ssh":
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
             if f"readlink -f {cfg.target_link}" in cmd:

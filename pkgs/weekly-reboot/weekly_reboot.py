@@ -969,9 +969,15 @@ class WeeklyReboot:
 
     def _ssh_cmd(self, remote_argv: list[str], input_bytes: Optional[bytes] = None, timeout: float = 120.0) -> RunResult:
         # Deliberately pass minimal env without GH_TOKEN/GITHUB_TOKEN!
+        # Run as dev so root-owned weekly-reboot uses dev's ~/.ssh config,
+        # known_hosts, and id_mldsa44_ed25519_gamebox key.
         # Use shlex.join so remote SSH preserves argument boundaries verbatim.
         return self.runner.run(
             [
+                "runuser",
+                "-u",
+                "dev",
+                "--",
                 "ssh",
                 "-o",
                 "BatchMode=yes",
@@ -1338,7 +1344,18 @@ class WeeklyReboot:
                 raise RebootError(f"nix eval gamebox drv failed: {eval_drv.stderr.strip()}")
             drv_path = eval_drv.stdout.strip()
             copy_res = self.runner.run(
-                ["nix", "copy", "--derivation", "--to", f"ssh://{self.cfg.gamebox_ssh_host}", drv_path],
+                [
+                    "runuser",
+                    "-u",
+                    "dev",
+                    "--",
+                    "nix",
+                    "copy",
+                    "--derivation",
+                    "--to",
+                    f"ssh://{self.cfg.gamebox_ssh_host}",
+                    drv_path,
+                ],
                 timeout=300.0,
             )
             if copy_res.rc != 0:
@@ -2220,7 +2237,9 @@ class WeeklyReboot:
 
         goose_snap_path = ""
         if host in ("cloudbox", "devbox"):
-            goose_snap_path = os.path.join(self.cfg.state_dir, f"goose-snap-{week}.json")
+            snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
+            self.runner.makedirs(snapshots_dir)
+            goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
             self.runner.run(
                 ["runuser", "-u", "dev", "--", "turn-cut-notice", "snapshot-goose", "--out", goose_snap_path],
                 timeout=60.0,

@@ -1973,6 +1973,13 @@ Check:
     enableLockupPanic = false;
   };
 
+  services.weeklyReboot = {
+    enable = true;
+    timersEnable = false;
+    role = "devbox";
+    emHookEnabled = false;
+  };
+
   # NOTE: Home-manager runs standalone, not as NixOS module
   # Run: home-manager switch --flake .#dev
 

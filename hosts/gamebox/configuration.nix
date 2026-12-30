@@ -174,5 +174,10 @@ in
     extraRequiredServices = [ "tailscaled.service" ];
   };
 
+  services.weeklyReboot = {
+    enable = true;
+    role = "gamebox";
+  };
+
   system.stateVersion = "25.11";
 }

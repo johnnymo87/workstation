@@ -4451,6 +4451,12 @@ EOF
     enableLockupPanic = false;
   };
 
+  services.weeklyReboot = {
+    enable = true;
+    timersEnable = false;
+    role = "cloudbox";
+  };
+
   # NOTE: Home-manager runs standalone, not as NixOS module
   # Run: home-manager switch --flake .#cloudbox
 
