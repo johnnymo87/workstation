@@ -3085,6 +3085,45 @@
         echo "ok ${host}: GOOSE_SHELL --slice=$slice matches a capped $slice.slice"
       '') pairs + "touch $out\n");
 
+      # gamebox's half of the two guards above and below, by evaluation only: its
+      # x86_64 units cannot be built here. Also what is particular to that host:
+      # it shares RAM with the CI runners and a login user (gamer) in dev's
+      # primary group, so its secrets must not be group-readable.
+      gamebox-agent-host-wiring = let
+        L = devboxPkgs.lib;
+        c = self.nixosConfigurations.gamebox.config;
+        hm = self.homeConfigurations.gamebox.config;
+        ga = import ./lib/goose-agent.nix;
+        gs = c.systemd.services.goose-serve;
+        pd = c.systemd.services.pigeon-daemon;
+        slice = hm.systemd.user.slices.${ga.sliceName}.Slice;
+        devSecrets = L.filterAttrs (_: s: s.owner == "dev") c.sops.secrets;
+        has = n: builtins.hasAttr n devSecrets;
+        checks = {
+          "goose-serve is memory-capped, no MemoryHigh, keeps going after an OOM kill" =
+            gs.serviceConfig ? MemoryMax && !(gs.serviceConfig ? MemoryHigh)
+            && gs.serviceConfig.OOMPolicy == "continue";
+          "a switch does not restart goose-serve" = gs.restartIfChanged == false;
+          "goose-serve sets GOOSE_SHELL and GOOSE_SECRET_MASK_LIST" =
+            builtins.all (p: builtins.any (L.hasPrefix p) gs.serviceConfig.Environment)
+              [ "GOOSE_SHELL=" "GOOSE_SECRET_MASK_LIST=" ];
+          "goose-agent.slice ships capped at the gamebox size" =
+            slice.MemoryMax == ga.hosts.gamebox.sliceMemoryMax && !(slice ? MemoryHigh);
+          "honkd is memory-capped" = hm.systemd.user.services.honkd.Service ? MemoryMax;
+          "pigeon-daemon runs as machine gamebox" =
+            builtins.elem "CCR_MACHINE_ID=gamebox" pd.serviceConfig.Environment;
+          "the secrets goose-serve, honkd and pigeon-daemon read are declared" =
+            builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" ];
+          "dev's secrets are owner-only" = builtins.all (s: s.mode == "0400") (builtins.attrValues devSecrets);
+          "no shared pigeon key" = !(c.sops.secrets ? ccr_api_key);
+        };
+        failed = builtins.attrNames (L.filterAttrs (_: ok: !ok) checks);
+      in
+        assert L.assertMsg (failed == [ ]) "gamebox-agent-host-wiring failed: ${L.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "gamebox-agent-host-wiring" { } ''
+          echo "${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
       # goose hides the values on this list in tool output. A secret exported to
       # tool shells but missing from it would be printed in full, and an
       # identifier on it would be hidden from ordinary output.
@@ -4142,6 +4181,7 @@
         disko.nixosModules.disko
         sops-nix.nixosModules.sops
         ./hosts/gamebox/configuration.nix
+        ./hosts/gamebox/agent-host.nix
         # The approved goose binary at /var/lib/goose/current, which the
         # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
         ./modules/goose-current.nix

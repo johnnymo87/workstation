@@ -138,8 +138,8 @@ let
     # thinking on for the CLI and honk's haiku test sandbox. Bead
     # workstation-6w7i.18.
   } // lib.optionalAttrs isGamebox {
-    # gamebox has no goose-serve yet, so nothing sets a provider by env: the
-    # CLI reads these. The same default model as goose-serve on devbox and
+    # For the CLI, which has no env to set a provider (goose-serve does,
+    # hosts/gamebox/agent-host.nix). The same default model as goose-serve on devbox and
     # cloudbox. CLI goose routes Anthropic requests through cfp-shaper
     # (127.0.0.1:3457) -> TeamClaude (127.0.0.1:3456). Bead workstation-qay9.1.
     GOOSE_PROVIDER = "anthropic";
@@ -196,9 +196,9 @@ lib.mkIf isGooseHost {
   # gamebox is a fresh host: goose has never written config.yaml there, and
   # goose-config-enforce leaves a missing file missing, so the policy above
   # would never apply. Seed an empty mapping whenever the file is missing;
-  # goose and the enforcer fill it in. Only here: on the hosts with a
-  # goose-serve, a missing file is an error its preflight is meant to report,
-  # so revisit this when gamebox gets one (workstation-qay9.2).
+  # goose and the enforcer fill it in. Only here: devbox and cloudbox have long
+  # had the file, so there a missing one is an error for goose-serve's preflight
+  # to report.
   home.activation.seedGooseConfig = lib.mkIf isGamebox
     (lib.hm.dag.entryBetween [ "enforceGooseExtensions" ] [ "writeBoundary" ] ''
       if [ ! -e "$HOME/.config/goose/config.yaml" ]; then

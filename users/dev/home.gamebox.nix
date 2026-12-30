@@ -9,9 +9,9 @@
 #
 # NOT here, on purpose: devbox's and cloudbox's jobs (all em-*, tec-codex,
 # gift-scout, reading-archive, quota telemetry, codex-lb, ...), which stay
-# gated on isDevbox/isCloudbox, and goose-serve, honkd and pigeon, which come
-# with the system config and the pigeon machine key (workstation-qay9.2,
-# .4).
+# gated on isDevbox/isCloudbox. goose-serve and pigeon-daemon are system units
+# (hosts/gamebox/agent-host.nix); honkd is below, and the canary, turn-resume
+# and goose-agent.slice come from goose-agent.nix.
 #
 # Model access: TeamClaude runs as a user service on 127.0.0.1:3456 (seeded via
 # `teamclaude login` + `teamclaude probe 90`, then
@@ -21,7 +21,7 @@
 # `claude` (Claude Code) remains signed in with one account's own login
 # (`ANTHROPIC_API_KEY` is not exported in shells, and `claude` drops it).
 # Claude Code reads AGENTS.md and the skills through ~/.claude (breakglass.nix).
-{ config, pkgs, lib, localPkgs, isGamebox, ... }:
+{ config, pkgs, lib, localPkgs, honkPkg, isGamebox, ... }:
 
 lib.mkIf isGamebox {
   home.username = "dev";
@@ -55,7 +55,49 @@ lib.mkIf isGamebox {
     #   teamclaude accounts     # verify
     #   teamclaude probe 90     # enable the proactive usage probe
     localPkgs.teamclaude
+    honkPkg
   ];
+
+  home.sessionVariables.HONK_PIGEON_URL = "http://127.0.0.1:4731";
+  home.sessionVariables.HONK_PIGEON_TOKEN_FILE = "/run/secrets/pigeon_daemon_auth_token";
+
+  # As on devbox (home.devbox.nix explains the flags), without the whatsapp MCP
+  # server, which runs only there.
+  systemd.user.services.honkd = {
+    Unit = {
+      Description = "honkd - durable ACP proxy for goose";
+      After = [ "network.target" ];
+      X-SwitchMethod = "keep-old";
+      StartLimitIntervalSec = 0;
+    };
+    Service = {
+      Type = "simple";
+      ExecStart = "${honkPkg}/bin/honkd --listen 127.0.0.1:4280 --models-file ${import ./honk-models.nix { inherit pkgs; }} --upstream http://127.0.0.1:4080/acp --allow-production-upstream --upstream-secret-file /run/secrets/pigeon_goose_acp_token --turn-hook-url http://127.0.0.1:4731/goose/turn-event --turn-hook-token-file /run/secrets/pigeon_daemon_auth_token --mcp-catalog ${config.home.homeDirectory}/.config/honk/mcp-catalog.json ${import ./honk-mcp-allow-tools.nix { inherit lib; datadog = false; }} --mcp-remote-bin ${config.home.homeDirectory}/.nix-profile/bin/mcp-remote --mcp-self-grant --swarm-default --project-mcp --session-tags-bin ${config.home.homeDirectory}/.nix-profile/bin/session-tags --swarm-mcp-bin ${config.home.homeDirectory}/.nix-profile/bin/honk --swarm-pigeon-url http://127.0.0.1:4731 --swarm-pigeon-token-file /run/secrets/pigeon_daemon_auth_token";
+      Restart = "always";
+      RestartSec = 5;
+      RestartSteps = 10;
+      RestartMaxDelaySec = 300;
+      # A runaway guard; half of devbox's, on half the RAM.
+      MemoryMax = "1G";
+      MemorySwapMax = "0";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # honkd's downstream secret is pigeon's goose token. Must exist before honkd's
+  # first start, or honkd mints a random one that pigeon does not have.
+  systemd.user.tmpfiles.rules = [
+    "d %h/.local/state/honk 0700 - - -"
+    "L+ %h/.local/state/honk/secret - - - - /run/secrets/pigeon_goose_acp_token"
+  ];
+
+  # An OOM kill inside a tmux pane kills that process, not the pane
+  # (home.devbox.nix, workstation-aj1m).
+  xdg.configFile."systemd/user/tmux-spawn-.scope.d/oom-policy.conf".text = ''
+    # Managed by home-manager. See users/dev/home.gamebox.nix.
+    [Scope]
+    OOMPolicy=continue
+  '';
 
   # TeamClaude: multi-account Claude Max rotator on 127.0.0.1:3456. Matches
   # users/dev/home.devbox.nix (runtime config in ~/.config/teamclaude.json,
