@@ -158,6 +158,13 @@
 #      initialize _meta.goose. Self-contained in session/paged_export.rs and
 #      acp/server/paged_export.rs (johnnymo87/goose#74, patched-1.64.0.5+,
 #      workstation-6w7i.27.30, honk-9qf.67).
+#  36. secret masking: agents/secret_mask.rs replaces values of files listed in
+#      GOOSE_SECRET_MASK_LIST (`NAME PATH` lines; off unless set; devbox only
+#      for now) with `[hidden secret: NAME]` in every tool result (at
+#      with_telemetry in ops_toolcalling.rs before process_tool_response, and
+#      in ops_session_history_search.rs) before the model and session store see
+#      them; write and edit refuse text holding a loaded secret's placeholder
+#      (johnnymo87/goose#76, patched-1.64.0.6+, workstation-6w7i.27.31).
 #
 # DROPPED FROM STACK:
 #   1. GOOSE_HEADLESS_CACHE_TTL: dropped, no live consumer found.
