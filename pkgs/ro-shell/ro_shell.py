@@ -9,7 +9,11 @@ Broad matching of paths ending in `/git` (including arguments like `cd /srv/git`
 is a deliberate fail-closed policy: the refusal tells the agent to use plain git.
 
 An accident guard with parity to opencode's denylist, not a sandbox: `sed -i`
-and `echo >` still write. Env (set by the Nix wrapper): RO_SHELL_SHIM_DIR,
+and `echo >` still write.
+
+The first refused git call ends the whole command (see stop_command in ro_git.py):
+with a step missing, the steps after it may run in the wrong directory or report a
+wrong answer. Env (set by the Nix wrapper): RO_SHELL_SHIM_DIR,
 RO_SHELL_REAL_GIT, RO_SHELL_BASH.
 """
 import ctypes
@@ -106,7 +110,8 @@ SHELL_DOCSTRING = (
     "repos; git is unrestricted only inside it. git is limited to read-only "
     "subcommands (status, diff, log, show, blame, grep, rev-parse, ls-files, "
     "list forms of branch/tag/worktree/stash; throwaway repos under $TMPDIR are "
-    "unrestricted, except pushing to non-local remotes); anything else is refused. "
+    "unrestricted, except pushing to non-local remotes); anything else is refused, and "
+    "a refusal stops the whole command: no later step runs, even after `;` or `||`. "
     "Use rg/cat/sed -n for reading files."
 )
 
@@ -119,6 +124,7 @@ except Exception:
     _LIBC = None
 
 _ACTIVE_PGIDS = set()
+_ACTIVE_STOP_DIRS = set()
 _PGIDS_LOCK = threading.RLock()
 
 
@@ -143,6 +149,8 @@ def cleanup_active_process_groups():
 
 def cleanup_server():
     cleanup_active_process_groups()
+    for stop_dir in list(_ACTIVE_STOP_DIRS):
+        shutil.rmtree(stop_dir, ignore_errors=True)
     if _SCRATCH_DIR and os.path.exists(_SCRATCH_DIR):
         shutil.rmtree(_SCRATCH_DIR, ignore_errors=True)
 
@@ -241,6 +249,25 @@ def check_command(command: str):
     return None
 
 
+def _refusal_text(why: str) -> str:
+    return (
+        f"ro-shell: refused: {why}\n"
+        "ro-shell stopped the whole command at that step (exit code 3). Steps before it ran; "
+        "steps after it did not, nor did exit traps, and anything running alongside it was killed "
+        "(except a job the command had already detached). "
+        "Check for half-finished work before you retry.\n"
+        "This is a read-only role: git is limited to read-only subcommands (status, diff, log, show, "
+        "blame, grep, rev-parse, ls-files, archive, merge-tree, ls-remote, fetch --dry-run, ... and list "
+        "forms of branch/tag/worktree/stash; throwaway repos under $TMPDIR are unrestricted, except "
+        "pushing to non-local remotes). To work with commits this checkout does not have, clone into "
+        "$TMPDIR. Report what you need instead.\n"
+    )
+
+
+# Tells the git shim which process is the root of the command, then becomes that command.
+_LAUNCH = 'export RO_SHELL_ROOT_PID=$$; exec "$0" -c "$1"'
+
+
 def run_command(command: str, cwd: str, timeout: int):
     refusal = check_command(command)
     if refusal:
@@ -248,6 +275,15 @@ def run_command(command: str, cwd: str, timeout: int):
     env = dict(os.environ)
     env.pop("RO_SHELL_REAL_GIT", None)
     env.pop("RO_SHELL_TMP_ROOTS", None)
+    env.pop("RO_SHELL_STOP_DIR", None)
+    # Exists only while the command runs: the shim records a refusal here, and a process that
+    # outlives the command finds it gone and so has nothing to stop.
+    try:
+        stop_dir = tempfile.mkdtemp(prefix="ro-stop-", dir=SCRATCH_BASE)
+    except OSError as exc:
+        return 3, f"ro-shell: could not create a control directory, so nothing was run: {exc}\n"
+    _ACTIVE_STOP_DIRS.add(stop_dir)
+    env["RO_SHELL_STOP_DIR"] = stop_dir
     if _SCRATCH_DIR:
         env["TMPDIR"] = _SCRATCH_DIR
     env["PATH"] = os.environ["RO_SHELL_SHIM_DIR"] + os.pathsep + env.get("PATH", "")
@@ -261,7 +297,23 @@ def run_command(command: str, cwd: str, timeout: int):
         __HM_SESS_VARS_SOURCED="1",
     )
     bash = os.environ.get("RO_SHELL_BASH", "bash")
-    proc = subprocess.Popen([bash, "-c", command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    try:
+        return _run_bash(bash, command, cwd, env, timeout, stop_dir)
+    finally:
+        shutil.rmtree(stop_dir, ignore_errors=True)
+        _ACTIVE_STOP_DIRS.discard(stop_dir)
+
+
+def _read_refusal(stop_dir):
+    try:
+        with open(os.path.join(stop_dir, "refused"), encoding="utf-8", errors="replace") as fh:
+            return fh.read() or "a git call (the reason could not be recorded)"
+    except OSError:
+        return None
+
+
+def _run_bash(bash, command, cwd, env, timeout, stop_dir):
+    proc = subprocess.Popen([bash, "-c", _LAUNCH, bash, command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True, preexec_fn=_preexec_child)
     with _PGIDS_LOCK:
@@ -289,6 +341,10 @@ def run_command(command: str, cwd: str, timeout: int):
     finally:
         with _PGIDS_LOCK:
             _ACTIVE_PGIDS.discard(proc.pid)
+    refusal = _read_refusal(stop_dir)
+    if refusal is not None:
+        code = 3
+        text = (text.rstrip("\n") + "\n" if text else "") + _refusal_text(refusal)
     text = _truncate_and_spill(text)
     return code, text
 

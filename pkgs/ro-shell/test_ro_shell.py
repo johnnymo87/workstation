@@ -11,6 +11,9 @@ import json, os, shutil, subprocess, sys, tempfile, time, unittest
 SHIM_DIR = os.environ["RO_SHELL_SHIM_DIR"]
 REAL_GIT = os.environ["RO_SHELL_REAL_GIT"]
 REFUSED = 3
+# When the suite itself runs inside ro-shell, a refusal must not stop the suite.
+os.environ.pop("RO_SHELL_STOP_DIR", None)
+os.environ.pop("RO_SHELL_ROOT_PID", None)
 
 
 def _find_shared_base():
@@ -98,6 +101,15 @@ ALLOWED = [
     ["config", "--list"], ["remote", "-v"], ["--no-pager", "log", "-1"], ["-C", ".", "status"],
     ["st"], ["lg"], ["--version"], ["merge-base", "HEAD", "HEAD"], ["cat-file", "-p", "HEAD"],
     ["submodule", "--quiet", "status"], ["notes"],
+    ["archive", "HEAD"], ["archive", "--format=tar", "--prefix=x/", "HEAD", "f.txt"], ["archive", "-l"],
+    ["merge-tree", "--write-tree", "HEAD", "HEAD"], ["merge-tree", "HEAD", "HEAD", "HEAD"],
+    ["symbolic-ref", "HEAD"], ["symbolic-ref", "--short", "-q", "HEAD"],
+    ["config", "user.name"], ["config", "--local", "--bool", "core.bare"],
+    ["ls-remote", "."], ["ls-remote", "--heads", ".", "main"], ["ls-remote", "--symref", ".", "HEAD"],
+    ["fetch", "--dry-run", "."], ["fetch", "-q", "--dry-run", ".", "main"],
+    ["--git-dir=.git", "rev-parse", "HEAD"], ["--git-dir", ".git", "config", "remote.origin.url"],
+    ["-c", "core.quotePath=false", "ls-files"], ["-c", "user.name=x", "-c", "user.email=x@y", "log", "-1"],
+    ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status"],
 ]
 
 REFUSED_CASES = [
@@ -118,6 +130,24 @@ REFUSED_CASES = [
     ["--exec-path=/tmp", "status"], ["bang"], ["stash", "pop"], ["notes", "add", "-m", "x"],
     ["grep", "-Ols", "one"], ["grep", "--open-files-in-pager=sh", "one"],
     ["help", "-w"], ["help", "--web"],
+    # archive writes files with -o in every spelling, and runs programs with --remote/--exec
+    ["archive", "-o", "out.tar", "HEAD"], ["archive", "-oout.tar", "HEAD"], ["archive", "--output=out.tar", "HEAD"],
+    ["archive", "--output", "out.tar", "HEAD"], ["archive", "--outp=out.tar", "HEAD"], ["archive", "-vo", "out.tar", "HEAD"],
+    ["archive", "--prefix", "-oout.tar", "x/", "HEAD"], ["archive", "--prefix", "--output=out.tar", "x/", "HEAD"],
+    ["archive", "--format", "--exec=touch pwned;", "tar", "--prefix", "--remote=.", "x/", "HEAD"],
+    ["archive", "--remote=.", "HEAD"], ["archive", "--rem=.", "HEAD"], ["archive", "--remote=.", "--exec=touch pwned", "HEAD"],
+    ["ls-remote", "--upload-pack=touch pwned;", "."], ["ls-remote", "--exec=touch pwned;", "."],
+    ["ls-remote", "--upl=touch pwned;", "."], ["ls-remote", "-o", "x", "."], ["ls-remote", "ext::touch pwned"],
+    ["fetch", "."], ["fetch", "--dry-run", "--no-dry-run", "."], ["fetch", "--dry-run", "--upload-pack=touch pwned;", "."],
+    ["fetch", "--dry-run", "ext::touch pwned"], ["fetch", "--dry-run", "--unshallow"], ["fetch", "--dry-run", "--set-upstream", ".", "main"],
+    ["symbolic-ref", "HEAD", "refs/heads/x"], ["symbolic-ref", "-d", "HEAD"], ["symbolic-ref", "-m", "x", "HEAD"],
+    ["config", "core.bare", "true"], ["config", "--global", "user.email", "x@y"], ["config", "-f", "x", "a.b"],
+    ["-c", "core.fsmonitor=touch pwned", "status"], ["-c", "core.hooksPath=.", "status"], ["-c", "core.sshCommand=x", "ls-remote", "."],
+    ["-c", "diff.external=touch pwned", "diff"], ["-c", "user.name", "log"], ["-c"], ["-c", "user.name=x", "commit", "-am", "x"],
+    ["-c", "commit.gpgsign=true", "log"], ["-c", "include.path=/tmp/x", "log"], ["-cuser.name=x", "log"],
+    ["--git-dir=.git", "checkout", "."], ["--git-dir=.git", "init", "/tmp/ro-shell-gitdir-init"],
+    ["--git-dir=.git", "clone", ".", "/tmp/ro-shell-gitdir-clone"], ["--git-dir=.git", "fetch", "--dry-run", "."],
+    ["--git-dir"], ["--work-tree=/tmp", "status"],
 ]
 
 
@@ -145,6 +175,51 @@ class ShimTest(unittest.TestCase):
                 self.assertIn("ro-shell: refused", r.stderr)
         self.assertEqual(snapshot(self.repo), before)
         self.assertFalse(os.path.exists("/tmp/ro-shell-test-out"))
+        self.assertEqual(sorted(os.listdir(self.repo)), [".git", "f.txt"])
+
+    def test_archive_to_a_file_only_under_scratch(self):
+        out = os.path.join(THROWAWAY_ROOT, "a.tar")
+        for args in (["-o", out], ["-o" + out], ["--output=" + out], ["--output", out]):
+            with self.subTest(args=args):
+                r = shim(self.repo, ["archive", *args, "HEAD"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(os.path.getsize(out))
+                os.unlink(out)
+
+    def test_git_dir_never_counts_as_throwaway(self):
+        # Run from scratch, --git-dir must not unlock the shared repo; nor may a scratch
+        # git dir unlock writes in a shared working directory.
+        t_repo = make_repo(parent=THROWAWAY_ROOT)
+        self.addCleanup(shutil.rmtree, t_repo, ignore_errors=True)
+        before = snapshot(self.repo)
+        for cwd, git_dir in ((t_repo, self.repo + "/.git"), (self.repo, t_repo + "/.git")):
+            for args in (["checkout", "."], ["reset", "--hard"], ["update-ref", "-d", "refs/heads/main"]):
+                with self.subTest(cwd=cwd, args=args):
+                    self.assertEqual(shim(cwd, ["--git-dir=" + git_dir, *args]).returncode, REFUSED)
+        self.assertEqual(snapshot(self.repo), before)
+
+    def test_safe_overrides_allow_commit_in_throwaway_only(self):
+        t_repo = make_repo(parent=THROWAWAY_ROOT)
+        self.addCleanup(shutil.rmtree, t_repo, ignore_errors=True)
+        args = ["-c", "user.name=n", "-c", "user.email=e@x", "commit", "-qam", "x"]
+        self.assertEqual(shim(t_repo, args).returncode, 0)
+        self.assertEqual(real(t_repo, "log", "-1", "--format=%an").strip(), "n")
+        self.assertEqual(shim(self.repo, args).returncode, REFUSED)
+
+    def test_fetch_dry_run_moves_no_ref(self):
+        origin = make_repo()
+        self.addCleanup(shutil.rmtree, origin, ignore_errors=True)
+        real(self.repo, "remote", "add", "origin", origin)
+        real(self.repo, "fetch", "-q", "origin")
+        real(origin, "commit", "-qam", "new")
+        fetch_head = os.path.join(self.repo, ".git", "FETCH_HEAD")
+        with open(fetch_head) as fh:
+            before = (snapshot(self.repo), fh.read())
+        r = shim(self.repo, ["fetch", "--dry-run"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("main", r.stderr)
+        with open(fetch_head) as fh:
+            self.assertEqual((snapshot(self.repo), fh.read()), before)
 
     def test_misconfigured_shim_refuses(self):
         env = dict(os.environ)
@@ -439,6 +514,192 @@ class RunCommandTest(unittest.TestCase):
         self.assertIn("Use $TMPDIR for throwaway repos; git is unrestricted only inside it.", ro_shell.SHELL_DOCSTRING)
 
 
+class StopOnRefusalTest(unittest.TestCase):
+    """The first refused git call ends the whole command."""
+
+    def setUp(self):
+        self.repo = make_repo()
+        self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+        os.environ["RO_SHELL_SHIM_DIR"] = SHIM_DIR
+        self.after = os.path.join(THROWAWAY_ROOT, "after")
+        self.addCleanup(lambda: os.path.exists(self.after) and os.unlink(self.after))
+
+    def run_(self, cmd, timeout=20):
+        import ro_shell
+        return ro_shell.run_command(cmd, self.repo, timeout)
+
+    def test_no_later_step_runs(self):
+        later = f"touch {self.after}"
+        script = os.path.join(THROWAWAY_ROOT, "s.sh")
+        with open(script, "w") as fh:
+            fh.write(f"git stash\n{later}\n")
+        self.addCleanup(os.unlink, script)
+        py = "import subprocess,time; subprocess.run(['git','stash'], start_new_session=True); time.sleep(1)"
+        before = snapshot(self.repo)
+        for cmd in [
+            f"git stash; {later}",
+            f"git stash || true; {later}",
+            f"git stash || {later}",
+            f"if git stash; then :; else {later}; fi",
+            f"! git stash && {later}",
+            f"git stash | cat; {later}",
+            f"echo x | git stash 2>&1 | tail -1; {later}",
+            f"git archive HEAD | git stash; {later}",
+            f"x=$(git stash 2>&1); {later}",
+            f"echo \"$(git stash)\"; {later}",
+            f"(cd . && git stash); {later}",
+            f"cat <(git stash); sleep 1; {later}",
+            f"git stash & sleep 2; {later}",
+            f"git stash >/dev/null 2>&1; {later}",
+            f"timeout 5 git stash; {later}",
+            f"setsid -w git stash; {later}",
+            f"set -m; git stash; {later}",
+            f"sh -c 'git stash; true'; {later}",
+            f"bash {script}; {later}",
+            f"echo stash | xargs git; {later}",
+            f"find . -maxdepth 0 -exec git stash \\;; {later}",
+            f"python3 -c \"{py}\"; {later}",
+            f"f() {{ git stash; }}; f; {later}",
+            f"for i in 1 2 3; do git stash; done; {later}",
+            f"trap '{later}' EXIT; git stash; true",
+            f"trap '' TERM INT HUP; git stash; {later}",
+        ]:
+            if os.path.exists(self.after):
+                os.unlink(self.after)
+            with self.subTest(cmd=cmd):
+                start = time.monotonic()
+                code, out = self.run_(cmd)
+                self.assertEqual(code, 3, out)
+                self.assertIn("ro-shell: refused: `git stash`", out)
+                self.assertIn("stopped the whole command", out)
+                self.assertLess(time.monotonic() - start, 8)
+                self.assertFalse(os.path.exists(self.after), "a later step ran")
+        self.assertEqual(snapshot(self.repo), before)
+
+    def test_chained_copy_does_not_write_in_the_checkout(self):
+        cmd = ('mkdir "$TMPDIR/s"; git checkout main -- f.txt && cd "$TMPDIR/s"; '
+               'echo overwritten > f.txt; echo done')
+        before = snapshot(self.repo)
+        code, out = self.run_(cmd)
+        self.assertEqual(code, 3)
+        self.assertNotIn("done", out.splitlines())
+        self.assertEqual(snapshot(self.repo), before)
+
+    def test_earlier_output_is_kept_and_message_printed_once(self):
+        code, out = self.run_("echo first; git stash; echo second")
+        self.assertTrue(out.startswith("first\n"), out)
+        self.assertNotIn("second", out)
+        self.assertEqual(out.count("ro-shell: refused"), 1)
+
+    def test_simultaneous_refusals_do_not_deadlock(self):
+        for _ in range(5):
+            start = time.monotonic()
+            code, out = self.run_("for i in 1 2 3 4 5 6 7 8; do git stash & done; wait; echo after")
+            self.assertEqual(code, 3, out)
+            self.assertNotIn("after", out.splitlines())
+            self.assertLess(time.monotonic() - start, 8)
+
+    def test_stop_is_not_interrupted(self):
+        # An enclosing timeout expiring during the stop, and the SIGHUP the kernel sends to a
+        # process group orphaned with frozen members, used to leave bash frozen until the timeout.
+        for cmd, times in (("timeout 0.12 sh -c 'sleep 0.05; git stash; true'; sleep 0.3; git stash; echo after", 15),
+                           ("timeout 5 bash -c 'for i in $(seq 20); do sleep 50 & done; git stash; true'; echo after", 15),
+                           ("set -m; (git stash | cat; true); echo after", 15)):
+            for _ in range(times):
+                start = time.monotonic()
+                code, out = self.run_(cmd)
+                self.assertEqual(code, 3, (cmd, out))
+                self.assertNotIn("after", out.splitlines())
+                self.assertLess(time.monotonic() - start, 8, cmd)
+
+    def test_without_proc_uses_ps(self):
+        # The macOS path. `ps` lists itself, which must not keep the shim looping.
+        os.environ["RO_SHELL_TEST_PS"] = shutil.which("ps")
+        self.addCleanup(os.environ.pop, "RO_SHELL_TEST_PS")
+        for cmd in ("git stash; echo after", "git stash", "x=$(git stash); echo after",
+                    "timeout 5 git stash | cat; echo after"):
+            with self.subTest(cmd=cmd):
+                start = time.monotonic()
+                code, out = self.run_(cmd)
+                self.assertEqual(code, 3, out)
+                self.assertNotIn("after", out.splitlines())
+                self.assertLess(time.monotonic() - start, 8)
+
+    def test_background_job_does_not_reach_its_next_step(self):
+        # bash execs its last step, so the refused git call can be the parent of the job.
+        for ps in (None, shutil.which("ps")):
+            if ps:
+                os.environ["RO_SHELL_TEST_PS"] = ps
+                self.addCleanup(os.environ.pop, "RO_SHELL_TEST_PS")
+            for last in ("git stash", "exec git stash", "git status -s; git stash", "git stash; true"):
+                with self.subTest(ps=ps, last=last):
+                    code, out = self.run_(f"(sleep 1; touch {self.after}) & sleep 0.1; {last}")
+                    self.assertEqual(code, 3, out)
+                    time.sleep(1.2)
+                    self.assertFalse(os.path.exists(self.after))
+
+    def test_undecodable_argument_still_stops(self):
+        code, out = self.run_(f"git stash $'caf\\xe9'; touch {self.after}")
+        self.assertEqual(code, 3, out)
+        self.assertIn("ro-shell: refused: `git stash", out)
+        self.assertFalse(os.path.exists(self.after))
+
+    def test_shutdown_removes_control_directory(self):
+        import ro_shell
+        stop_dir = tempfile.mkdtemp(dir=THROWAWAY_ROOT)
+        ro_shell._ACTIVE_STOP_DIRS.add(stop_dir)
+        self.addCleanup(ro_shell._ACTIVE_STOP_DIRS.discard, stop_dir)
+        scratch, ro_shell._SCRATCH_DIR = ro_shell._SCRATCH_DIR, None
+        try:
+            ro_shell.cleanup_server()
+        finally:
+            ro_shell._SCRATCH_DIR = scratch
+        self.assertFalse(os.path.exists(stop_dir))
+
+    def test_nothing_outside_the_command_is_killed(self):
+        import threading
+        import ro_shell
+        sibling = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (sibling.kill(), sibling.wait()))
+        other = {}
+        thread = threading.Thread(target=lambda: other.update(
+            r=ro_shell.run_command("sleep 2; echo survived", self.repo, 20)))
+        thread.start()
+        code, _ = self.run_("git stash; true")
+        thread.join()
+        self.assertEqual(code, 3)
+        self.assertIsNone(sibling.poll())
+        self.assertEqual(other["r"], (0, "survived\n"))
+
+    def test_git_outliving_its_command_stops_nothing(self):
+        # A detached git call refused after its command returned must be refused without
+        # touching whatever now has the old process id.
+        log = os.path.join(THROWAWAY_ROOT, "late.log")
+        self.addCleanup(lambda: os.path.exists(log) and os.unlink(log))
+        code, out = self.run_(f"setsid sh -c 'sleep 1; git stash; echo code $? >> {log}' >/dev/null 2>{log} & true")
+        self.assertEqual(code, 0, out)
+        text = ""
+        for _ in range(50):
+            time.sleep(0.1)
+            if os.path.exists(log):
+                with open(log) as fh:
+                    text = fh.read()
+                if "code" in text:
+                    break
+        self.assertIn("ro-shell: refused", text)
+        self.assertIn("code 3", text)
+
+    def test_control_directory_is_removed(self):
+        code, out = self.run_('echo "$RO_SHELL_STOP_DIR"')
+        self.assertEqual(code, 0)
+        self.assertTrue(out.strip())
+        self.assertFalse(os.path.exists(out.strip()))
+
+    def test_command_sees_bash_as_before(self):
+        code, out = self.run_('basename "$0"; echo "$#"; exit 7')
+        self.assertEqual((code, out), (7, "bash\n0\n"))
+
+
 @unittest.skipUnless(os.environ.get("RO_SHELL_BIN"), "packaged binary only")
 class McpStdioTest(unittest.TestCase):
     """End-to-end over stdio JSON-RPC against the PACKAGED binary."""
@@ -466,11 +727,13 @@ class McpStdioTest(unittest.TestCase):
             tools = self.rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
             self.assertEqual([t["name"] for t in tools], ["shell"])
             r = self.rpc(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-                "name": "shell", "arguments": {"command": "pwd; git stash"},
+                "name": "shell", "arguments": {"command": "pwd; git stash; echo later-step"},
                 "_meta": {"agent-working-dir": repo}}})["result"]
             text = "".join(c.get("text", "") for c in r["content"])
             self.assertIn(os.path.realpath(repo), text)       # goose's per-call working dir honoured
             self.assertIn("ro-shell: refused", text)
+            self.assertNotIn("later-step", text)
+            self.assertIn("[exit code: 3]", text)
             r = self.rpc(proc, {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
                 "name": "shell", "arguments": {"command": "/nix/store/x-git/bin/git stash"}}})["result"]
             self.assertTrue(r.get("isError"), r)
