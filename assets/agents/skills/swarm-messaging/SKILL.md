@@ -295,7 +295,7 @@ Don't know the recipient's id? Call **`swarm_list`** to see local sessions (id, 
 
 ## Sessions on other machines
 
-The machines (cloudbox, devbox, the Mac) cannot reach each other directly, so
+The machines (cloudbox, devbox, gamebox, the Mac) cannot reach each other directly, so
 pigeon relays a cross-machine `swarm_send` through its worker. A pair of
 machines can relay only when **both** halves are switched on: sending on your
 machine, and accepting from your machine on the target's. Each half is off unless
@@ -418,7 +418,7 @@ host, and it reports back to the launching `gse_` id. **Write the prompt in goos
   rather than working around it.
 - **`directory` is on the target machine** and must already exist: an absolute
   path, `~/…`, or a bare project name, which expands to the target's project
-  root (`~/projects/<name>` on cloudbox and devbox, `~/Code/<name>` on the Mac).
+  root (`~/projects/<name>` on cloudbox, devbox and gamebox, `~/Code/<name>` on the Mac).
 - **Write the prompt for a reader with no context.** The launched session knows
   nothing about your conversation. Say what to do, what not to touch, and to
   report back to you with `swarm_send` (pigeon also prepends a
@@ -439,8 +439,8 @@ host, and it reports back to the launching `gse_` id. **Write the prompt in goos
   message the session it names, or check `swarm_list remote: true` first.
 - **Switching or restarting services on the target can cut the launched
   session's turn.** On macOS, `home-switch` restarts `goose-serve` whenever its
-  plist changes and drops in-flight turns with no automatic resume. On cloudbox
-  and devbox, `goose-serve` has `restartIfChanged = false` and
+  plist changes and drops in-flight turns with no automatic resume. On cloudbox,
+  devbox and gamebox, `goose-serve` has `restartIfChanged = false` and
   `goose-turn-resume` recovers cut turns, while a home switch that adds,
   removes, or renames the `goose-agent` slice kills running tool commands. Check
   `predicting-switch-restarts` before switching, and run any disruptive restart

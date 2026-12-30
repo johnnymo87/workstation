@@ -21,7 +21,7 @@
 # `claude` (Claude Code) remains signed in with one account's own login
 # (`ANTHROPIC_API_KEY` is not exported in shells, and `claude` drops it).
 # Claude Code reads AGENTS.md and the skills through ~/.claude (breakglass.nix).
-{ config, pkgs, lib, localPkgs, honkPkg, isGamebox, ... }:
+{ config, pkgs, lib, localPkgs, honkPkg, projects, isGamebox, ... }:
 
 lib.mkIf isGamebox {
   home.username = "dev";
@@ -57,6 +57,60 @@ lib.mkIf isGamebox {
     localPkgs.teamclaude
     honkPkg
   ];
+
+  # gh in dev's shells. goose's tool shells get it from goose-serve's environment.
+  programs.bash.initExtra = lib.mkAfter ''
+    if [ -r /run/secrets/github_api_token ]; then
+      export GH_TOKEN="$(cat /run/secrets/github_api_token)"
+    fi
+  '';
+
+  # Clone the projects declared for gamebox (projects.nix), as on devbox.
+  home.file.".local/bin/ensure-projects" = {
+    executable = true;
+    text = ''
+      #!${pkgs.bash}/bin/bash
+      set -euo pipefail
+
+      if [ ! -f "$HOME/.ssh/id_rsa_github" ]; then
+        echo "ERROR: no ~/.ssh/id_rsa_github; generate one here and add it to GitHub" >&2
+        exit 1
+      fi
+
+      ensure_repo() {
+        local dir="$HOME/projects/$1"
+        if [ -d "$dir/.git" ]; then
+          echo "OK: $1 exists"
+          return 0
+        fi
+        echo "Cloning $1 ..."
+        ${pkgs.git}/bin/git clone --recursive "$2" "$dir"
+      }
+
+      ${lib.concatStringsSep "\n" (lib.mapAttrsToList
+        (name: p: "ensure_repo ${lib.escapeShellArg name} ${lib.escapeShellArg p.url}")
+        projects)}
+
+      echo "All projects ready."
+    '';
+  };
+
+  systemd.user.services.ensure-projects = {
+    Unit = {
+      Description = "Ensure declared dev projects are present in ~/projects";
+      After = [ "network-online.target" ];
+      Wants = [ "network-online.target" ];
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "%h/.local/bin/ensure-projects";
+      Environment = [
+        "GIT_SSH_COMMAND=${pkgs.openssh}/bin/ssh"
+        "HOME=%h"
+      ];
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
 
   home.sessionVariables.HONK_PIGEON_URL = "http://127.0.0.1:4731";
   home.sessionVariables.HONK_PIGEON_TOKEN_FILE = "/run/secrets/pigeon_daemon_auth_token";

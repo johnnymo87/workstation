@@ -69,6 +69,13 @@ in
     # means restarting goose-serve, honkd (user unit) and pigeon-daemon by hand;
     # no restartUnits, so that a switch never does half of that.
     pigeon_goose_acp_token = devSecret;
+    # Incoming webhook for #alerts in gamebox's own Slack workspace.
+    pigeon_slack_alarm_webhook = devSecret;
+    # gamebox's own fine-grained GitHub token: johnnymo87's repos, write to
+    # contents, issues, pull requests, actions and workflows, no administration.
+    # Expires 2027-12-30. git itself uses ~/.ssh/id_rsa_github, generated on
+    # this host (as is the signing key) and in no sops file.
+    github_api_token = devSecret;
   };
 
   # The tools agents and their skills expect, and node for pigeon's `npm ci` (the
@@ -251,6 +258,10 @@ in
         "PIGEON_SWARM_RELAY_SEND=1"
         "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,devbox,macbook"
         "PIGEON_REMOTE_LAUNCH_SEND=1"
+        # Jonathan's user id in the pigeon gamebox workspace (not a secret): the
+        # only sender goose sessions here take prompts from.
+        "PIGEON_PULL_ALLOWED_USER_IDS=U0D18RC751P"
+        "PIGEON_SLACK_OWNER_USER_ID=U0D18RC751P"
       ];
       ExecStart = "${pkgs.writeShellScript "pigeon-daemon-start" ''
         set -euo pipefail
@@ -269,7 +280,9 @@ in
         CCR_API_KEY="$(need pigeon_worker_key)"
         PIGEON_GOOSE_ACP_TOKEN="$(need pigeon_goose_acp_token)"
         PIGEON_DAEMON_AUTH_TOKEN="$(need pigeon_daemon_auth_token)"
-        export CCR_WORKER_URL CCR_API_KEY PIGEON_GOOSE_ACP_TOKEN PIGEON_DAEMON_AUTH_TOKEN
+        # Also what lets this daemon accept launches from other machines.
+        PIGEON_SLACK_ALARM_WEBHOOK_URL="$(need pigeon_slack_alarm_webhook)"
+        export CCR_WORKER_URL CCR_API_KEY PIGEON_GOOSE_ACP_TOKEN PIGEON_DAEMON_AUTH_TOKEN PIGEON_SLACK_ALARM_WEBHOOK_URL
         ${pigeonNativeCheck}
         exec ${pkgs.nodejs}/bin/node /home/dev/projects/pigeon/node_modules/tsx/dist/cli.mjs /home/dev/projects/pigeon/packages/daemon/src/index.ts
       ''}";

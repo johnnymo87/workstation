@@ -1097,12 +1097,12 @@
             && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
           homeSwitchSrc = lib.splitString "\n" (builtins.readFile ./pkgs/home-switch/default.nix);
         in {
-          "gamebox: cfp-prefetch is seeded remotely (a missing tree warns, not fails)" =
+          "gamebox: cfp-prefetch is seeded remotely (an unfetchable tree warns, not fails)" =
             gameboxCfg.services.cfp-prefetch.seededRemotely && lib.hasInfix flag (runScript gameboxCfg);
           "cloudbox+devbox: cfp-prefetch still fails loudly (no seededRemotely)" =
             !cfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript cfg))
             && !devboxCfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript devboxCfg));
-          "gamebox: privateTrees is teamclaude only (no ask-question, no credential there)" =
+          "gamebox: privateTrees is teamclaude only (no ask-question there)" =
             builtins.length gbTrees == 1 && lib.hasPrefix "teamclaude-src-" (builtins.head gbTrees);
           "pull-workstation (devbox, cloudbox): seeds from the checkout before the switch, failure non-fatal" =
             pullSeedsFirst "dev" && pullSeedsFirst "cloudbox";
@@ -2174,8 +2174,8 @@
         CFP_PREFETCH_BIN = "${devboxPkgs.callPackage ./pkgs/cfp-prefetch { }}/bin/cfp-prefetch";
       } ''
         bash ${self}/pkgs/cfp-prefetch/test.sh 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^ALL PASS (cfp-prefetch: 4 cases)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: cfp-prefetch suite did not reach 'ALL PASS (cfp-prefetch: 4 cases)'." >&2
+        grep -q '^ALL PASS (cfp-prefetch: 6 cases)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cfp-prefetch suite did not reach 'ALL PASS (cfp-prefetch: 6 cases)'." >&2
           exit 1
         }
         touch $out
@@ -3113,7 +3113,26 @@
           "pigeon-daemon runs as machine gamebox" =
             builtins.elem "CCR_MACHINE_ID=gamebox" pd.serviceConfig.Environment;
           "the secrets goose-serve, honkd and pigeon-daemon read are declared" =
-            builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" ];
+            builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" "pigeon_slack_alarm_webhook" "github_api_token" ];
+          "pigeon-daemon knows the Slack owner" =
+            builtins.all (e: builtins.elem e pd.serviceConfig.Environment)
+              [ "PIGEON_PULL_ALLOWED_USER_IDS=U0D18RC751P" "PIGEON_SLACK_OWNER_USER_ID=U0D18RC751P" ];
+          "every machine accepts messages and launches from every other" =
+            let
+              env = {
+                gamebox = pd.serviceConfig.Environment;
+                devbox = self.nixosConfigurations.devbox.config.systemd.services.pigeon-daemon.serviceConfig.Environment;
+                cloudbox = self.nixosConfigurations.cloudbox.config.systemd.services.pigeon-daemon.serviceConfig.Environment;
+                macbook = L.mapAttrsToList (k: v: "${k}=${v}")
+                  self.homeConfigurations.${mac.hostname}.config.launchd.agents.pigeon-daemon.config.EnvironmentVariables;
+              };
+              machines = builtins.attrNames env;
+              lists = m: var:
+                L.sort L.lessThan (L.splitString "," (L.removePrefix "${var}=" (L.findFirst (L.hasPrefix "${var}=") "" env.${m})))
+                == L.remove m machines;
+            in builtins.all (m: lists m "PIGEON_SWARM_RELAY_ACCEPT_FROM" && lists m "PIGEON_REMOTE_LAUNCH_FROM"
+              && builtins.elem "PIGEON_SWARM_RELAY_SEND=1" env.${m}
+              && builtins.elem "PIGEON_REMOTE_LAUNCH_SEND=1" env.${m}) machines;
           "dev's secrets are owner-only" = builtins.all (s: s.mode == "0400") (builtins.attrValues devSecrets);
           "no shared pigeon key" = !(c.sops.secrets ? ccr_api_key);
         };

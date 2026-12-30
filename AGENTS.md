@@ -98,6 +98,7 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 |----------|-------------|---------|
 | Devbox | `~/projects/` | Login (systemd service) or `~/.local/bin/ensure-projects` |
 | Cloudbox | `~/projects/` | Login (systemd service) or `~/.local/bin/ensure-projects` |
+| Gamebox | `~/projects/` | Login (systemd service) or `~/.local/bin/ensure-projects` |
 | macOS | `~/Code/` | `home-switch` (activation script) |
 
 **Add a project:**

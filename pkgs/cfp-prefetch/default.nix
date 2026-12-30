@@ -43,11 +43,12 @@
 # by dev on cloudbox and devbox), `gh auth token`. It is passed to `gh` in its
 # environment only, never written to disk or to the store.
 #
-# == Hosts without a credential (--trees-seeded-remotely) ==
-# gamebox holds no GitHub token; weekly-reboot seeds its trees from devbox
+# == Hosts seeded from another host (--trees-seeded-remotely) ==
+# gamebox must not depend on its GitHub token; weekly-reboot seeds its trees from devbox
 # (the bytes cross ssh). Its cfp-prefetch.service therefore passes
 # --trees-seeded-remotely (modules/cfp-prefetch.nix, option seededRemotely): an
-# unseeded TREE with no token is then a warning in the log, not a failed unit.
+# unseeded TREE that this host cannot fetch (no token, or an expired or
+# under-scoped one) is then a warning in the log, not a failed unit.
 # Release assets and every host without the flag keep failing loudly.
 #
 # == When it runs ==
@@ -102,9 +103,9 @@ writeShellApplication {
         -h|--help)
           echo "usage: cfp-prefetch [--flake DIR] [--trees-seeded-remotely]"
           echo
-          echo "--trees-seeded-remotely: this host holds no GitHub credential and its"
+          echo "--trees-seeded-remotely: this host does not depend on a GitHub credential; its"
           echo "source trees are seeded from another host (weekly-reboot does gamebox's)."
-          echo "An unseeded tree with no token then only logs a warning. Release assets"
+          echo "An unseeded tree it cannot fetch then only logs a warning. Release assets"
           echo "and every host without the flag still fail when they cannot be seeded."
           echo
           echo "Seeds the private claude-failover-proxy / cfp-shaper release assets"
@@ -238,6 +239,11 @@ writeShellApplication {
         mkdir -p "$tmp/$name"
         if ! GH_TOKEN="$token" gh api "repos/$owner/$repo/tarball/$rev" > "$tmp/$name.tar.gz"; then
           echo "cfp-prefetch: download of $name failed (token scope? it needs contents:read on $owner/$repo)" >&2
+          if [ "$remote_seeded" = 1 ]; then
+            echo "cfp-prefetch: WARNING: source tree $name is not seeded; it is seeded remotely (weekly-reboot pre-build), so this is not a failure." >&2
+            rm -rf "$tmp/$name.tar.gz" "''${tmp:?}/$name"
+            continue
+          fi
           exit 1
         fi
         tar xzf "$tmp/$name.tar.gz" -C "$tmp/$name" --strip-components=1 --no-same-owner
