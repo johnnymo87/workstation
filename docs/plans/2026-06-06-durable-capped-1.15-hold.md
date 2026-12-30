@@ -331,7 +331,7 @@ gh pr list -R <workstation-owner>/workstation --head auto/update-opencode-patche
 ### Task 14: Documentation + commits
 
 **Files:**
-- Modify: `HANDOFF.md of that investigation (now in `workstation-notes`)`
+- Modify: that investigation's `HANDOFF.md` (now in `workstation-notes`)
 - (design + plan already written this session)
 
 **Step 1:** Append a HANDOFF.md update superseding "INCIDENT CLOSED on 1.16.2.1": held on capped `v1.15.13-patched.3`; 1.16 deferred pending upstream DB-corruption fix (research `ses_15fe27082ffe8lANCIdYmfi7TT`); record the lift-hold steps (set `opencodePatchedHold=""`, refresh main onto fixed 1.16.x, cut capped release, bump, switch).
@@ -339,8 +339,7 @@ gh pr list -R <workstation-owner>/workstation --head auto/update-opencode-patche
 ```bash
 cd ~/projects/workstation
 git add users/dev/home.base.nix .github/workflows/update-opencode-patched.yml \
-  docs/plans/2026-06-06-durable-capped-1.15-hold*.md \
-  docs/investigations/2026-06-05-vertex-gemini-surge/HANDOFF.md
+  docs/plans/2026-06-06-durable-capped-1.15-hold*.md
 git commit -m "deploy(opencode): hold on capped v1.15.13-patched.3; cron hold-aware; defer 1.16"
 ```
 **Step 3:** Push (only if/when the user asks).
