@@ -1500,7 +1500,7 @@ class WeeklyReboot:
                     f"{iso_week(self.clock.now())}-gamebox-tree-{name}",
                     f"weekly-reboot could not seed source tree {name} on gamebox ({exc}); "
                     "continuing the reboot. gamebox's next home-manager switch cannot build "
-                    "what uses this tree until it is seeded (re-run weekly-reboot pre-build gamebox).",
+                    "what uses this tree until it is seeded: run cfp-prefetch there with a token in the environment, or let the next weekly pre-build retry.",
                     severity="warning",
                 )
 

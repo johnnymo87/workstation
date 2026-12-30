@@ -1116,9 +1116,10 @@ lib.mkIf isCloudbox {
       # the seeder itself needs no private source. A failure is loud in the log
       # but does not stop the switch: when every private path is already valid
       # (or none is needed) the switch has no use for the seed, and when one is
-      # missing the build fails by itself, naming it.
+      # missing the build fails by itself, naming it. Bounded, because this holds
+      # the lock the weekly reboot also takes: a hung download must not keep it.
       echo "Seeding private sources..."
-      if ! ${pkgs.nix}/bin/nix run "$repo#cfp-prefetch" -- --flake "$repo"; then
+      if ! ${pkgs.coreutils}/bin/timeout 10m ${pkgs.nix}/bin/nix run "$repo#cfp-prefetch" -- --flake "$repo"; then
         echo "WARNING: cfp-prefetch failed (see above); switching anyway. If a private path is missing the build below fails with a 404." >&2
       fi
 

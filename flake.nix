@@ -1091,7 +1091,7 @@
           pullSeedsFirst = n: let
             ls = homeSeedLines n;
             seedIdx = lib.lists.findFirstIndex
-              (l: builtins.match " *if ! [^ ]*/bin/nix run \"\\$repo#cfp-prefetch\" -- --flake \"\\$repo\"; then" l != null) null ls;
+              (l: builtins.match " *if ! [^ ]*/bin/timeout 10m [^ ]*/bin/nix run \"\\$repo#cfp-prefetch\" -- --flake \"\\$repo\"; then" l != null) null ls;
             switchIdx = lib.lists.findFirstIndex (l: lib.hasInfix "#home-manager\" -- switch" l) null ls;
           in seedIdx != null && switchIdx != null && seedIdx < switchIdx
             && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
