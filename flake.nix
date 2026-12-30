@@ -283,11 +283,13 @@
     #     fine on this leg -- see bazelrc-disk-cache-tests.)
     #
     #   (nixos-cloudbox and nixos-devbox pull in `claude-failover-proxy` / `cfp-shaper`
-    #     from a private repo; they are built in CI by save-before-private ordering:
-    #     public checks are built and the Actions store cache is saved BEFORE any
-    #     private asset enters the store. Checks with private closures are isolated
-    #     via PRIVATE_CHECKS so private binaries are never saved into the public
-    #     repository's Actions cache.)
+    #     from a private repo, and home-dev / home-cloudbox (and a few wiring
+    #     checks) build ask-question / teamclaude from private source trees; they
+    #     are built in CI by save-before-private ordering: public checks are
+    #     built and the Actions store cache is saved BEFORE any private asset or
+    #     source tree enters the store. Checks with private closures are isolated
+    #     via PRIVATE_CHECKS so private binaries and sources are never saved into
+    #     the public repository's Actions cache.)
     checks.${devboxSystem} = {
       home-dev = self.homeConfigurations.dev.activationPackage;
       home-cloudbox = self.homeConfigurations.cloudbox.activationPackage;
@@ -2119,8 +2121,8 @@
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 57 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 57 weekly-reboot tests." >&2
+        grep -q '^Ran 61 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 61 weekly-reboot tests." >&2
           exit 1
         }
         grep -q '^OK' "$TMPDIR/out.txt" || {

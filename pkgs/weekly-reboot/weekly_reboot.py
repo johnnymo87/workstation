@@ -1344,7 +1344,9 @@ class WeeklyReboot:
     def _seed_gamebox_cfp_assets(self, rev: str) -> None:
         """Download x86_64 cfp-shaper assets locally on devbox and stream bytes to gamebox.
 
-        Never forwards GH_TOKEN over SSH.
+        Then the same for every private source tree (passthru.privateTrees:
+        the unpacked repos behind ask-question and teamclaude). Never forwards
+        GH_TOKEN over SSH.
         """
         eval_res = self.runner.run(
             [
@@ -1422,6 +1424,8 @@ class WeeklyReboot:
                 timeout=60.0,
             )
 
+        self._seed_gamebox_private_trees(rev, gh_env)
+
         # Sync gamebox.yaml from workstation-secrets if present and changed
         local_gb_secret = os.path.join(self.cfg.secrets_repo, "gamebox.yaml")
         if self.runner.exists(local_gb_secret):
@@ -1443,6 +1447,85 @@ class WeeklyReboot:
                     input_bytes=data,
                     timeout=30.0,
                 )
+
+    def _pin_gamebox_root(self, name: str, store_path: str) -> None:
+        self._ssh_cmd(
+            [
+                "sudo",
+                "sh",
+                "-c",
+                "mkdir -p /var/lib/weekly-reboot/cfp-prefetch && "
+                f"nix-store --add-root {shlex.quote('/var/lib/weekly-reboot/cfp-prefetch/' + name)} --realise {shlex.quote(store_path)} >/dev/null",
+            ],
+            timeout=60.0,
+        )
+
+    def _seed_gamebox_private_trees(self, rev: str, gh_env: dict[str, str]) -> None:
+        """Seed the unpacked source trees of private repos into gamebox's store.
+
+        The tarball is downloaded on devbox with devbox's token and only the
+        bytes cross ssh; gamebox unpacks it and `nix store add --mode nar
+        --name source` lands on the path fetchFromGitHub's output hash names.
+        A flake at `rev` that predates `privateTrees` has nothing to seed; any
+        other eval failure is an error.
+        """
+        eval_res = self.runner.run(
+            [
+                "nix",
+                "eval",
+                "--json",
+                f"github:{self.cfg.repo}/{rev}#packages.x86_64-linux.cfp-shaper.passthru",
+                "--apply",
+                "p: if p ? privateTrees then p.privateTrees else null",
+            ],
+            timeout=180.0,
+        )
+        if eval_res.rc != 0:
+            raise RebootError(f"Failed to eval gamebox privateTrees: {eval_res.stderr.strip()}")
+        trees = json.loads(eval_res.stdout)
+        if trees is None:
+            return
+        for tree in trees:
+            name = tree["name"]
+            want_path = tree["storePath"]
+            tarball = f"repos/{tree['owner']}/{tree['repo']}/tarball/{tree['rev']}"
+            check_res = self._ssh_cmd(["nix", "path-info", want_path], timeout=30.0)
+            if check_res.rc == 0:
+                self._pin_gamebox_root(name, want_path)
+                continue
+            dl = self.runner.run(
+                ["gh", "api", tarball],
+                env=gh_env,
+                timeout=300.0,
+                binary_stdout=True,
+            )
+            if dl.rc != 0:
+                raise RebootError(f"Failed to download source tree {name} on devbox: {dl.stderr.strip()}")
+            remote_tmp = f"/tmp/cfp-tree-{name}.tar.gz"
+            put_res = self._ssh_cmd(
+                ["sh", "-c", f"cat > {shlex.quote(remote_tmp)}"],
+                input_bytes=dl.stdout_bytes,
+                timeout=300.0,
+            )
+            if put_res.rc != 0:
+                raise RebootError(f"Failed to copy source tree {name} to gamebox: {put_res.stderr.strip()}")
+            add_res = self._ssh_cmd(
+                [
+                    "sudo",
+                    "sh",
+                    "-c",
+                    f"set -e; d=$(mktemp -d); trap 'rm -rf \"$d\" {shlex.quote(remote_tmp)}' EXIT; "
+                    f"tar xzf {shlex.quote(remote_tmp)} -C \"$d\" --strip-components=1 --no-same-owner; "
+                    'nix store add --mode nar --name source "$d"',
+                ],
+                timeout=300.0,
+            )
+            if add_res.rc != 0:
+                raise RebootError(f"Failed to add source tree {name} to gamebox store: {add_res.stderr.strip()}")
+            got_path = add_res.stdout.strip().splitlines()[-1] if add_res.stdout.strip() else ""
+            if got_path != want_path:
+                raise RebootError(f"gamebox store path mismatch for source tree {name}: want {want_path}, got {got_path}")
+            self._pin_gamebox_root(name, want_path)
 
     # -- Subcommand: pre-pin -------------------------------------------------
 

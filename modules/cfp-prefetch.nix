@@ -1,5 +1,6 @@
 # cfp-prefetch on the NixOS hosts (cloudbox, devbox, gamebox): keep the private
-# claude-failover-proxy / cfp-shaper release assets seeded in the store so no
+# claude-failover-proxy / cfp-shaper release assets, and the source trees of the
+# private repos behind ask-question and teamclaude, seeded in the store so no
 # nix-daemon needs a GitHub credential. See pkgs/cfp-prefetch/default.nix for
 # why the token left the daemon and why seeding is sound.
 #
@@ -33,7 +34,7 @@ let
     if [ "$rc" -ne 0 ]; then
       ${driftAlert} /var/lib/cfp-prefetch/alert.state \
         "cfp-prefetch-failed:$(date +%F)" \
-        "cfp-prefetch on $(hostname) failed: the private claude-failover-proxy / cfp-shaper release asset is not seeded, so system builds will 404 on api.github.com. journalctl -u cfp-prefetch -n 50" \
+        "cfp-prefetch on $(hostname) failed: a private release asset or source tree (claude-failover-proxy, cfp-shaper, ask-question, teamclaude) is not seeded, so system builds will 404 on api.github.com. journalctl -u cfp-prefetch -n 50" \
         0 || true
     fi
     exit "$rc"
@@ -43,7 +44,7 @@ in
   environment.systemPackages = [ cfpPrefetch ];
 
   systemd.services.cfp-prefetch = {
-    description = "Seed the private claude-failover-proxy release assets into the Nix store";
+    description = "Seed the private claude-failover-proxy release assets and private source trees into the Nix store";
     after = [ "network-online.target" "nix-daemon.socket" ];
     wants = [ "network-online.target" ];
     # nix (the client), git (flake eval of a git checkout), hostname.

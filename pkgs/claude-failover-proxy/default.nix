@@ -27,7 +27,8 @@
 # host the asset is now PRE-SEEDED, as below: pkgs/cfp-prefetch (NixOS, hourly
 # timer + by hand before building a bump), pkgs/cfp-prefetch-darwin (Mac), and
 # ci.yml's "Pre-seed private release assets" step (CI). An unseeded build fails
-# with a 404 from api.github.com.
+# with a 404 from api.github.com. The same helpers also seed the unpacked trees
+# of private SOURCE repos (`privateTrees`, below).
 #
 # == How pre-seeding came about: macOS never had a token ==
 # On the Mac nothing supplies one: the nix-daemon's LaunchDaemon plist carries no
@@ -65,6 +66,7 @@
   stdenv,
   fetchurl,
   glibc,
+  callPackage,
 }:
 
 let
@@ -155,6 +157,23 @@ let
     } else null)
   ];
 
+  # Private SOURCE TREES (fetchFromGitHub of private repos), as opposed to the
+  # flat release assets in `privateSources` above. Kept in a separate list on
+  # purpose: the seeders already deployed (older cfp-prefetch,
+  # weekly-reboot's gamebox seeding) read `privateSources`, handle flat files
+  # only, and would break on a tree entry. Each package derives its own entry
+  # from its `src` (passthru.privateTree: name, owner, repo, rev, outputHash,
+  # storePath), so this list cannot drift from the pins. A tree is unpacked
+  # from the GitHub tarball and added with
+  #   nix store add --mode nar --name source <dir>
+  # which lands on exactly the path fetchFromGitHub's output hash names; the
+  # store name is always `source`, so `name` here is only a unique label for GC
+  # roots and temp dirs. The list is the same on every system.
+  privateTrees = map (pkg: pkg.passthru.privateTree) [
+    (callPackage ../ask-question { })
+    (callPackage ../teamclaude { })
+  ];
+
   shaper = stdenv.mkDerivation {
     pname = "cfp-shaper";
     inherit version;
@@ -207,7 +226,7 @@ let
     };
 
     passthru = {
-      inherit privateSources;
+      inherit privateSources privateTrees;
     };
   };
 
@@ -279,7 +298,7 @@ stdenv.mkDerivation {
   doCheck = false;
 
   passthru = {
-    inherit shaper sources shaperSources privateSources;
+    inherit shaper sources shaperSources privateSources privateTrees;
   };
 
   meta = with lib; {

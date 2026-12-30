@@ -53,11 +53,19 @@ Plain terminal, or accept the restart.
 The one-time move from the old combined (module) setup, and its rollback, is
 `docs/plans/2026-10-30-mac-standalone-home-manager.md`.
 
-### macOS: the cfp asset must be seeded before a home build
+### macOS: the cfp asset and private source trees must be seeded before a home build
 
 `home-switch` runs `cfp-prefetch-darwin` for you and stops if it fails;
 `darwin-switch` runs it best-effort (cfp is no longer in the system closure).
 The rest of this section is why the seed exists.
+
+It seeds two kinds of thing: the cfp release asset, and the unpacked **source
+trees** of the private repos behind `ask-question` (`chatgpt-relay`) and
+`teamclaude` (`teamclaude-private`), which are `fetchFromGitHub` sources. A
+missing tree fails the build with a 404 on
+`https://github.com/johnnymo87/<repo>/archive/<rev>.tar.gz`. The Keychain
+`github-api-token` therefore needs `contents:read` on `claude-failover-proxy`,
+`chatgpt-relay` and `teamclaude-private`.
 
 `claude-failover-proxy` is fetched from a **private** GitHub repo. cloudbox's
 nix-daemon carries a `GITHUB_TOKEN` (sops `EnvironmentFile`) so its fetch is
@@ -77,7 +85,13 @@ error: cannot download claude-failover-proxy-<ver>-darwin-arm64 from any mirror
 
 `cfp-prefetch-darwin` downloads the asset with the Keychain `github-api-token`
 and places it in the store under the exact name+hash the flake expects, which is
-all a fixed-output derivation needs to consider itself already built.
+all a fixed-output derivation needs to consider itself already built. A source
+tree is seeded the same way: it downloads the GitHub tarball of the pinned rev,
+unpacks it with the top directory stripped, and
+`nix store add --mode nar --name source <dir>` lands on the path the
+`fetchFromGitHub` output hash names (compared, and a mismatch fails loudly).
+The list comes from `claude-failover-proxy.passthru.privateTrees`, separate from
+`privateSources` so seeders that only handle flat files keep working.
 
 **This re-arms on every cfp release.** The daily auto-bump PR merges a new
 version, and the next home build after that needs a fresh seed. It also re-arms
@@ -174,7 +188,7 @@ git -C /var/lib/workstation-secrets pull --ff-only
 
 cd ~/projects/workstation
 hostname=$(cat /etc/hostname)
-nix run .#cfp-prefetch -- --flake .   # seed the private cfp assets (no-op when seeded)
+nix run .#cfp-prefetch -- --flake .   # seed the private cfp assets and source trees (no-op when seeded)
 sudo nixos-rebuild switch --flake ".#$hostname"
 ```
 
@@ -197,7 +211,9 @@ stack is down. If nobody answers, stop it by hand from
 
 **Why `cfp-prefetch` (NixOS hosts).** The system closures contain
 claude-failover-proxy (cloudbox) and cfp-shaper (devbox), whose binaries are
-release assets of a PRIVATE repo. The nix-daemon carries **no** GitHub token
+release assets of a PRIVATE repo, and `ask-question` and `teamclaude`, whose
+sources are `fetchFromGitHub` trees of PRIVATE repos (`chatgpt-relay`,
+`teamclaude-private`; listed in `passthru.privateTrees`). The nix-daemon carries **no** GitHub token
 (a runner container can reach it; `flake.nix` `ci-runners-wiring` fails if one
 comes back), so it cannot fetch them. `cfp-prefetch` fetches them as you, with
 `/run/secrets/github_api_token`, and adds the bytes to the store under the
@@ -206,8 +222,11 @@ exact fixed-output path the build expects. `cfp-prefetch.timer` does this every
 hand when building a tree that carries a cfp version bump neither has (an
 unmerged branch), or in the minutes after a bump merges. Skipping it there fails
 the build (HTTP 404 from api.github.com fetching
-`claude-failover-proxy-<ver>-linux-arm64` or `cfp-shaper-<ver>-linux-arm64`)
-before anything activates; run `nix run .#cfp-prefetch -- --flake .` and retry. Same for
+`claude-failover-proxy-<ver>-linux-arm64` or `cfp-shaper-<ver>-linux-arm64`, or a
+404 on `.../archive/<rev>.tar.gz` of `chatgpt-relay` or `teamclaude-private`)
+before anything activates; run `nix run .#cfp-prefetch -- --flake .` and retry.
+The token (`/run/secrets/github_api_token`) needs `contents:read` on
+`claude-failover-proxy`, `chatgpt-relay` and `teamclaude-private`. Same for
 `switch-impact.sh`, `nix build .#nixosConfigurations...` and
 `nix flake check`, which build the same closure as you.
 

@@ -76,11 +76,21 @@
 # false; matters the day anyone turns adaptive on. Bead
 # claude-failover-proxy-ldc.
 #
+# The fork's source repo is private, so `src` is NOT fetched with credentials:
+# the unpacked tree is pre-seeded into the store out of band, exactly as the cfp
+# release assets are (pkgs/cfp-prefetch, pkgs/cfp-prefetch-darwin, ci.yml,
+# pkgs/weekly-reboot). `passthru.privateTree` is the entry those seeders read,
+# derived from `src` so it cannot drift from the pin. An unseeded build fails
+# with a 404 from api.github.com.
+#
 # To bump: pick a newer tag from https://github.com/KarpelesLab/teamclaude/tags,
 # rebase branch feat/balanced-on-v1121 (or its successor) on it in the fork,
-# push, set `rev` to the new head, and refresh `src.hash` via
-#   nix store prefetch-file --json --unpack \
-#     https://github.com/johnnymo87/teamclaude/archive/<rev>.tar.gz | jq -r .hash
+# push, set `rev` to the new head, and refresh `src.hash` from the tree the
+# seeders add (the public archive URL 404s; needs a token with contents:read on
+# the repo):
+#   d=$(mktemp -d)
+#   gh api repos/johnnymo87/teamclaude-private/tarball/<rev> | tar xz -C "$d" --strip-components=1
+#   nix hash path --type sha256 --sri "$d"     # = the new src.hash
 {
   lib,
   stdenvNoCC,
@@ -242,12 +252,20 @@ stdenvNoCC.mkDerivation rec {
     # "1.1.13-balanced" -- and put routingStrategy/weeklyBalanceMargin back in
     # ~/.config/teamclaude.json, which this bump removes.
     owner = "johnnymo87";
-    repo = "teamclaude";
+    repo = "teamclaude-private";
     rev = "fb7bd9c4a44f81224a95d9435b75808692e88417"; # feat/balanced-on-v1121 (+ #7 served-account header, #8 cache-ttl name rule, #9 adaptive cache-ttl, #10 cache-ttl status, #11 egress fallback proxy, #12 model-404 failover & sticky session affinity)
     hash = "sha256-1N7r7++JCAV+rByBNhkZZf6id4yKM73DvOqj05e1bvk=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
+
+  # One entry per private source tree, in the shape the seeders consume (see
+  # pkgs/claude-failover-proxy `privateTrees`). Derived from `src`.
+  passthru.privateTree = {
+    name = "teamclaude-src-${src.rev}";
+    inherit (src) owner repo rev outputHash;
+    storePath = "${src}";
+  };
 
   # fetchFromGitHub unpacks to the repo root (not ./package as the npm tarball
   # did), so src/ and package.json ("type":"module", needed for ESM resolution)

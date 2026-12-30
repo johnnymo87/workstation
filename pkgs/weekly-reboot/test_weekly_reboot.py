@@ -596,6 +596,8 @@ class TestPrePinAndPreBuild(unittest.TestCase):
                     return wr.RunResult(0, NEW_GEN + "\n", "")
                 return wr.RunResult(0, "", "")
             if argv[:3] == ["nix", "eval", "--json"]:
+                if "--apply" in argv:
+                    return wr.RunResult(0, "null", "")  # flake without privateTrees
                 return wr.RunResult(0, json.dumps(src_list), "")
             if argv[:3] == ["nix", "eval", "--raw"]:
                 return wr.RunResult(0, "/nix/store/aaa.drv\n", "")
@@ -628,6 +630,8 @@ class TestPrePinAndPreBuild(unittest.TestCase):
                 copied.append(argv)
                 return wr.RunResult(0, "", "")
             if argv[:3] == ["nix", "eval", "--json"]:
+                if "--apply" in argv:
+                    return wr.RunResult(0, "null", "")  # flake without privateTrees
                 return wr.RunResult(0, json.dumps(src_list), "")
             if argv[:2] == ["gh", "api"] and "releases/assets/1" in argv[2]:
                 return wr.RunResult(0, "", "", stdout_bytes=b"tampered")
@@ -637,6 +641,103 @@ class TestPrePinAndPreBuild(unittest.TestCase):
         self.assertEqual(orch.cmd_pre_build("gamebox"), 1)
         self.assertFalse(copied)
         self.assertEqual(len(alert_posts(http)), 1)
+
+
+TREE_PATH = "/nix/store/44444444444444444444444444444444-source"
+TREE = {
+    "name": "teamclaude-src-" + "b" * 40,
+    "owner": "johnnymo87",
+    "repo": "teamclaude-private",
+    "rev": "b" * 40,
+    "outputHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "storePath": TREE_PATH,
+}
+
+
+class TestGameboxPrivateTrees(unittest.TestCase):
+    """`_seed_gamebox_cfp_assets` also seeds passthru.privateTrees on gamebox."""
+
+    TARBALL = b"\x1f\x8bfake-tarball-bytes"
+
+    def _run(self, trees_json: str, valid_on_gamebox: bool = False, add_path: str = TREE_PATH):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        ssh: list[dict[str, Any]] = []
+        downloads: list[list[str]] = []
+        evals: list[list[str]] = []
+
+        def h(argv, env, inp):
+            if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"]:
+                ssh.append({"argv": argv, "env": env, "input": inp})
+                last = argv[-1]
+                if "nix path-info" in last:
+                    return wr.RunResult(0 if valid_on_gamebox else 1, "", "")
+                if "nix store add --mode nar" in last:
+                    return wr.RunResult(0, add_path + "\n", "")
+                if "readlink -f" in last:
+                    return wr.RunResult(0, NEW_GEN + "\n", "")
+                return wr.RunResult(0, "", "")
+            if argv[:3] == ["nix", "eval", "--json"]:
+                evals.append(argv)
+                if "--apply" in argv:
+                    return wr.RunResult(0, trees_json, "")
+                return wr.RunResult(0, "[]", "")  # no flat assets
+            if argv[:3] == ["nix", "eval", "--raw"]:
+                return wr.RunResult(0, "/nix/store/aaa.drv\n", "")
+            if argv[:6] == ["runuser", "-u", "dev", "--", "nix", "copy"]:
+                return wr.RunResult(0, "", "")
+            if argv[:2] == ["gh", "api"] and "tarball" in argv[2]:
+                downloads.append(argv)
+                return wr.RunResult(0, "", "", stdout_bytes=self.TARBALL)
+            return None
+
+        runner.handler = h
+        rc = orch.cmd_pre_build("gamebox")
+        return rc, ssh, downloads, evals, http
+
+    def _no_token_over_ssh(self, ssh):
+        self.assertTrue(ssh)
+        for cmd in ssh:
+            self.assertNotIn("GH_TOKEN", cmd["env"] or {})
+            self.assertNotIn("ghp_testtoken", " ".join(cmd["argv"]))
+
+    def test_already_seeded_is_pinned_and_not_downloaded(self):
+        rc, ssh, downloads, _, _ = self._run(json.dumps([TREE]), valid_on_gamebox=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(downloads, [])
+        joined = [c["argv"][-1] for c in ssh]
+        self.assertFalse(any("nix store add" in j for j in joined))
+        self.assertTrue(any("nix-store --add-root" in j and TREE["name"] in j for j in joined))
+        self._no_token_over_ssh(ssh)
+
+    def test_fresh_tree_downloaded_on_devbox_and_unpacked_on_gamebox(self):
+        rc, ssh, downloads, _, _ = self._run(json.dumps([TREE]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0][2], f"repos/johnnymo87/teamclaude-private/tarball/{'b' * 40}")
+        # the bytes (not a token) cross ssh
+        self.assertTrue(any(c["input"] == self.TARBALL for c in ssh))
+        add = [c["argv"][-1] for c in ssh if "nix store add --mode nar --name source" in c["argv"][-1]]
+        self.assertEqual(len(add), 1)
+        self.assertIn("tar xzf", add[0])
+        self.assertIn("--strip-components=1", add[0])
+        # pinned after the verified add
+        self.assertTrue(any("nix-store --add-root" in c["argv"][-1] and TREE["name"] in c["argv"][-1] for c in ssh))
+        self._no_token_over_ssh(ssh)
+
+    def test_store_path_mismatch_fails_and_does_not_pin(self):
+        wrong = "/nix/store/55555555555555555555555555555555-source"
+        rc, ssh, downloads, _, http = self._run(json.dumps([TREE]), add_path=wrong)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(downloads), 1)
+        self.assertFalse(any("nix-store --add-root" in c["argv"][-1] and TREE["name"] in c["argv"][-1] for c in ssh))
+        self.assertEqual(len(alert_posts(http)), 1)
+
+    def test_rev_without_privatetrees_attribute_is_tolerated(self):
+        rc, ssh, downloads, evals, _ = self._run("null")
+        self.assertEqual(rc, 0)
+        self.assertEqual(downloads, [])
+        self.assertTrue(any("p ? privateTrees" in " ".join(e) for e in evals))
+        self.assertFalse(any("nix store add" in c["argv"][-1] for c in ssh))
 
 
 class TestCloudboxLgtmMono(unittest.TestCase):
