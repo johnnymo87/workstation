@@ -1981,8 +1981,8 @@
       } ''
         python3 ${self}/pkgs/turn-cut-notice/test_turn_cut_notice.py 2>&1 | tee "$TMPDIR/out.txt"
         grep -q '^OK' "$TMPDIR/out.txt" || { echo "GATE FAILURE: suite not OK." >&2; exit 1; }
-        grep -qE '^Ran ([3-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: fewer than 30 tests ran; the suite was gutted." >&2
+        grep -qE '^Ran ([4-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: fewer than 40 tests ran; the suite was gutted." >&2
           exit 1
         }
         touch $out

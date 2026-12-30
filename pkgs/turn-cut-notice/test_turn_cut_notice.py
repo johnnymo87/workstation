@@ -433,6 +433,257 @@ class ResumeGoose(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class MergeSnapshot(unittest.TestCase):
+    """workstation-aty9.10: hand pre-reboot goose sessions to goose-turn-resume."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = os.path.join(self.tmp.name, "gtr", "state.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_merges_goose_snapshot_and_resumes_without_honk_list_or_journal(self):
+        snap = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [
+                {
+                    "native_id": "g1",
+                    "title": "worker-1",
+                    "cwd": "/proj/w1",
+                    "questions": ["Proceed with deploy?"],
+                    "pending_requests": 1,
+                }
+            ],
+        }
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            res = tcn.merge_snapshot(snap, self.state, at=NOW)
+        self.assertEqual(res, (1, 0))
+        self.assertIn("merged 1, skipped 0", err.getvalue())
+
+        p = FakePigeon(sessions=[goose_row("g1", "gse_1")])
+        with mock.patch("sys.stderr", io.StringIO()):
+            rc = tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 60)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(p.sent), 1)
+        b = p.sent[0]
+        self.assertEqual((b["from"], b["to"], b["kind"]), ("goose-turn-resume", "gse_1", "goose.turn_cut"))
+        self.assertIn("Proceed with deploy?", b["payload"])
+
+        # Subsequent resume_goose pass does not double-nudge.
+        with mock.patch("sys.stderr", io.StringIO()):
+            rc = tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 120)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(p.sent), 1)
+
+    def test_skips_stall_watch_coordinators(self):
+        snap = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [
+                {"native_id": "c1", "cwd": "/home/dev/.local/state/stall-watch/coord-sessions/em-1"},
+                {"native_id": "c2", "title": "stallwatch-tec-codex-17"},
+                {"native_id": "w1", "cwd": "/proj/w1", "title": "worker"},
+            ],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            res = tcn.merge_snapshot(snap, self.state, at=NOW)
+        self.assertEqual(res, (1, 2))
+        st = tcn.load_resume_state(self.state)
+        self.assertEqual(list(st["pending"].keys()), ["w1"])
+
+    def test_skips_already_sent_at_or_after_reboot(self):
+        os.makedirs(os.path.dirname(self.state), exist_ok=True)
+        st = tcn.load_resume_state(self.state)
+        st["sent"] = {"g1": [NOW], "g2": [NOW + 30]}
+        tcn.save_resume_state(self.state, st)
+
+        snap = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [{"native_id": "g1", "title": "a"}, {"native_id": "g2", "title": "b"}],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            res = tcn.merge_snapshot(snap, self.state, at=NOW)
+        self.assertEqual(res, (0, 2))
+        self.assertEqual(tcn.load_resume_state(self.state)["pending"], {})
+
+    def test_does_not_skip_earlier_sent(self):
+        os.makedirs(os.path.dirname(self.state), exist_ok=True)
+        st = tcn.load_resume_state(self.state)
+        st["sent"] = {"g1": [NOW - 3600]}
+        tcn.save_resume_state(self.state, st)
+
+        snap = {"harness": "goose", "taken_at": NOW, "sessions": [{"native_id": "g1", "title": "a"}]}
+        with mock.patch("sys.stderr", io.StringIO()):
+            res = tcn.merge_snapshot(snap, self.state, at=NOW)
+        self.assertEqual(res, (1, 0))
+
+        p = FakePigeon(sessions=[goose_row("g1", "gse_1")])
+        with mock.patch("sys.stderr", io.StringIO()):
+            tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 60)
+        self.assertEqual(len(p.sent), 1)
+
+    def test_keeps_newer_at_and_preserves_metadata_across_journal_sighting(self):
+        os.makedirs(os.path.dirname(self.state), exist_ok=True)
+        st = tcn.load_resume_state(self.state)
+        st["pending"]["g1"] = {"at": NOW + 50}
+        tcn.save_resume_state(self.state, st)
+
+        snap = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [{"native_id": "g1", "title": "worker", "cwd": "/proj/w"}],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            tcn.merge_snapshot(snap, self.state, at=NOW)
+        p_entry = tcn.load_resume_state(self.state)["pending"]["g1"]
+        self.assertEqual(p_entry["at"], NOW + 50)
+        self.assertEqual(p_entry["title"], "worker")
+        self.assertEqual(p_entry["cwd"], "/proj/w")
+        self.assertTrue(p_entry["from_snapshot"])
+
+        # Journal reports same cut slightly later with empty honk list: metadata stays intact.
+        p = FakePigeon(sessions=[goose_row("g1", "gse_1")])
+        with mock.patch("sys.stderr", io.StringIO()):
+            tcn.resume_goose(
+                [{"native_id": "g1", "at": NOW + 60}],
+                [],
+                p,
+                self.state,
+                max_n=tcn.DEFAULT_RESUME_MAX,
+                now_s=NOW + 120,
+            )
+        self.assertEqual(len(p.sent), 1)
+
+    def test_skips_missing_native_id_and_non_goose_harness(self):
+        snap_bad = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [{}, {"native_id": ""}, {"native_id": 123}, "not-a-dict"],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap_bad, self.state, at=NOW), (0, 4))
+
+        snap_other = {
+            "harness": "opencode",
+            "taken_at": NOW,
+            "sessions": [{"native_id": "oc1", "title": "x"}],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap_other, self.state, at=NOW), (0, 0))
+        self.assertEqual(tcn.load_resume_state(self.state)["pending"], {})
+
+    def test_pacing_over_8_sessions(self):
+        snap = {
+            "harness": "goose",
+            "taken_at": NOW,
+            "sessions": [{"native_id": f"g{i}", "title": f"w{i}", "cwd": "/w"} for i in range(10)],
+        }
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap, self.state, at=NOW), (10, 0))
+
+        p = FakePigeon(sessions=[goose_row(f"g{i}", f"gse_{i}") for i in range(10)])
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 60), 0)
+        self.assertEqual(len(p.sent), 8)
+        self.assertEqual(len(tcn.load_resume_state(self.state)["pending"]), 2)
+
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 120), 0)
+        self.assertEqual(len(p.sent), 10)
+        self.assertEqual(len(tcn.load_resume_state(self.state)["pending"]), 0)
+
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 180), 0)
+        self.assertEqual(len(p.sent), 10)
+
+    def test_dry_run_does_not_mutate_state(self):
+        snap = {"harness": "goose", "taken_at": NOW, "sessions": [{"native_id": "g1", "title": "w"}]}
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap, self.state, at=NOW, dry_run=True), (1, 0))
+        self.assertFalse(os.path.exists(self.state))
+
+        initial = {"sent": {"old": [NOW - 500]}, "decided": {}, "pending": {}, "capped": {}}
+        tcn.save_resume_state(self.state, initial)
+        with open(self.state, encoding="utf-8") as f:
+            before = f.read()
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap, self.state, at=NOW, dry_run=True), (1, 0))
+        with open(self.state, encoding="utf-8") as f:
+            after = f.read()
+        self.assertEqual(before, after)
+
+    def test_default_at_uses_snapshot_taken_at(self):
+        snap = {"harness": "goose", "taken_at": NOW - 123, "sessions": [{"native_id": "g1"}]}
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap, self.state), (1, 0))
+        self.assertEqual(tcn.load_resume_state(self.state)["pending"]["g1"]["at"], NOW - 123)
+
+    def test_loop_guard_applies_to_merged_snapshot(self):
+        os.makedirs(os.path.dirname(self.state), exist_ok=True)
+        st = tcn.load_resume_state(self.state)
+        st["sent"] = {"g1": [NOW - 1800, NOW - 1200, NOW - 600]}
+        tcn.save_resume_state(self.state, st)
+
+        snap = {"harness": "goose", "taken_at": NOW, "sessions": [{"native_id": "g1", "title": "w"}]}
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tcn.merge_snapshot(snap, self.state, at=NOW), (1, 0))
+
+        p = FakePigeon(sessions=[goose_row("g1", "gse_1")])
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = tcn.resume_goose([], [], p, self.state, max_n=tcn.DEFAULT_RESUME_MAX, now_s=NOW + 60)
+        self.assertEqual(rc, 0)
+        self.assertEqual(p.sent, [])
+        self.assertIn("hold goose g1", err.getvalue())
+        self.assertIn("g1", tcn.load_resume_state(self.state)["pending"])
+
+    def test_cli_merge_snapshot_ok_and_invalid_exit_1(self):
+        snap_path = os.path.join(self.tmp.name, "snap.json")
+        with open(snap_path, "w", encoding="utf-8") as f:
+            json.dump({"harness": "goose", "taken_at": NOW, "sessions": [{"native_id": "g1", "title": "w"}]}, f)
+
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = tcn.main([
+                "merge-snapshot",
+                "--snapshot", snap_path,
+                "--at", str(NOW),
+                "--resume-state", self.state,
+            ])
+        self.assertEqual(rc, 0)
+        self.assertIn("merged 1, skipped 0", err.getvalue())
+        self.assertEqual(tcn.load_resume_state(self.state)["pending"]["g1"]["at"], NOW)
+
+        # Missing file -> exit 1
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = tcn.main([
+                "merge-snapshot",
+                "--snapshot", os.path.join(self.tmp.name, "missing.json"),
+                "--resume-state", self.state,
+            ])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARNING", err.getvalue())
+
+        # Non-object JSON -> exit 1
+        bad_path = os.path.join(self.tmp.name, "bad.json")
+        with open(bad_path, "w", encoding="utf-8") as f:
+            json.dump(["not", "an", "object"], f)
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = tcn.main([
+                "merge-snapshot",
+                "--snapshot", bad_path,
+                "--resume-state", self.state,
+            ])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARNING", err.getvalue())
+
+
 class Cli(unittest.TestCase):
     def test_notify_unreadable_snapshot_is_exit_1(self):
         with mock.patch("sys.stderr", io.StringIO()):
