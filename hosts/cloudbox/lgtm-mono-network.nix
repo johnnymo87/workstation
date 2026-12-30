@@ -1,7 +1,7 @@
-# lgtm-mono: the Docker network for the containerized mono review service (food-truck/mono wonder/ai/lgtm)
+# lgtm-mono: the Docker network for the containerized mono review service
 # (bead lgtm-oqw2.39 in johnnymo87/lgtm; plan
-# wonder/ai/lgtm/docs/plans/2026-11-18-lgtm-on-kubernetes.md §4 phase 2c and
-# §5.7 in food-truck/mono; network gate accepted by Jonathan 2026-11-18).
+# 2026-11-18-lgtm-on-kubernetes.md §4 phase 2c and §5.7, in the service's own
+# docs in the monorepo; network gate accepted by Jonathan 2026-11-18).
 #
 # That container runs review turns, which run PR-head code next to the reviewer
 # PATs and a Vertex access token. It needs general egress (GitHub, Vertex,

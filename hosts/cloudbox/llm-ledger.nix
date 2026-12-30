@@ -1,5 +1,5 @@
 # LLM spend ledger service and timer (bead workstation-4si2.1).
-# Design: docs/plans/2026-11-23-llm-spend-metrics-design.md
+# Design: 2026-11-23-llm-spend-metrics-design.md (private workstation-notes repo)
 #
 # The writer runs as dev (it reads opencode/goose/tags DBs under ~/.local);
 # the readers (Grafana, phase 2) join group llm-ledger. Two constraints from the
@@ -115,7 +115,7 @@ Check:
   };
 
   # quota-watch: Max pool shortfall / pool-dry / account-high / blind-input alerts
-  # (bead workstation-4si2.2, docs/plans/2026-11-23-quota-watch-p1-plan.md).
+  # (bead workstation-4si2.2, 2026-11-23-quota-watch-p1-plan.md in workstation-notes).
   # Reads the ledger read-only (group llm-ledger); alert state lives in its own
   # StateDirectory, which the Grafana group cannot read.
   systemd.services.llm-quota-watch = {

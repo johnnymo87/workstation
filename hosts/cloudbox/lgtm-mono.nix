@@ -1,11 +1,11 @@
-# lgtm-mono: the mono version of lgtm's review service (food-truck/mono wonder/ai/lgtm), run in a
+# lgtm-mono: the mono version of lgtm's review service, run in a
 # container on the lgtm-mono network, owning all review (P2c-lgtm, bead lgtm-oqw2.20 in
 # johnnymo87/lgtm; legacy lgtm-run retired 2026-12-05, lgtm-oqw2.94; its docs/plans/2026-12-02-p2c-lgtm-cutover.md).
 #
 # This file holds only what must be NixOS: the unit's place in the boot order and its lifecycle.
 # What the container gets (image, mounts, owned repos, env) is decided by
 # pkgs/lgtm-mono (share/lgtm-mono/run.sh), and the image by `lgtm-mono deploy`, so a deploy needs no switch.
-# Rollback: `lgtm-mono rollback` (previous image) or `lgtm-mono deploy --sha <older merged sha at or after food-truck/mono#6375>`.
+# Rollback: `lgtm-mono rollback` (previous image) or `lgtm-mono deploy --sha <older merged sha that already has container/Dockerfile>`.
 # Stop everything: `lgtm-mono-kill-switch stop --reason <text>`.
 #
 #   - Requires + After lgtm-mono-network.service: after a reboot its firewall rules (no host
@@ -119,7 +119,7 @@ in
       TimeoutStartSec = 60;
       ExecStart = alert {
         name = "lgtm-mono";
-        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha at or after food-truck/mono#6375>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha that already has container/Dockerfile>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
       };
     };
   };

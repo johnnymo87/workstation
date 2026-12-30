@@ -176,15 +176,15 @@ stdenvNoCC.mkDerivation rec {
     # /api/oauth/usage bucket null by design and is metered only in money, so
     # the fork's plan-less gate mistook it for a lapsed subscription and made it
     # last-resort-only. It is now exempt while its billing is enabled. cloudbox
-    # carries one such seat (jmohrbacher@wonder.com) since 2026-10-28. Bead
+    # carries one such seat since 2026-10-28. Bead
     # claude-failover-proxy-2hw.
     #
     # DAILY SPEND CAP (johnnymo87/teamclaude#4, merged 2026-10-29, 8a35f57):
     # per-account `maxDailySpend` (major currency units) caps the money an
     # account bills per local calendar day, measured from the usage probe's
     # month-to-date spend. Hard cap (reason spend-capped), fails closed after
-    # 20 min without a spend reading (spend-unknown). cloudbox sets 100 on the
-    # Wonder Enterprise seat in ~/.config/teamclaude.json; it hot-reloads, so
+    # 20 min without a spend reading (spend-unknown). cloudbox sets it on the
+    # Enterprise seat in ~/.config/teamclaude.json; it hot-reloads, so
     # its rollback is removing that key and POST /teamclaude/reload.
     #
     # SEAT FIRST (johnnymo87/teamclaude#5, merged 2026-11-01, 9a698c7): opt-in

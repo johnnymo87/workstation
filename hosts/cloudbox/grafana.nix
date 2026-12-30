@@ -1,6 +1,6 @@
 # Grafana OSS on cloudbox (bead workstation-4si2.3, Phase 2).
 #
-# Design: docs/plans/2026-11-23-llm-spend-metrics-design.md
+# Design: 2026-11-23-llm-spend-metrics-design.md (private workstation-notes repo)
 # Plan:   docs/plans/2026-11-23-grafana-p2-plan.md
 #
 # Security & architecture constraints:

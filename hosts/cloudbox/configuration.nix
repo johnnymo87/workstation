@@ -441,9 +441,8 @@ in
         group = "dev";
         mode = "0400";
       };
-      # LGTM Slack app bot token (app A0CH0AN8QFN, bot @lgtm2/"lgtm",
-      # chat:write only; IT ETSD-35832). lgtm posts its alerts to #lgtm
-      # (C0CGT0TDDPY) with it. Plan: johnnymo87/lgtm docs/plans/2026-11-10-lgtm-offbox-design.md.
+      # LGTM Slack app bot token (bot "lgtm", chat:write only). lgtm posts its
+      # alerts to its own channel with it. Plan: johnnymo87/lgtm docs/plans/2026-11-10-lgtm-offbox-design.md.
       lgtm_slack_bot_token = {
         owner = "dev";
         group = "dev";
@@ -761,7 +760,7 @@ in
         # x-opencode-session for cfp's stickiness, x-session-id for aigateway's
         # ledger (cfp forwards request headers on its Vertex leg, so Claude rows
         # carry it too). x-parent-session-id names a delegated subagent's parent.
-        # The gateway records both only from mono#5865 on; before that it ignores
+        # The gateway records both only since late 2026; before that it ignored
         # them. Bead workstation-tzzk.
         "GCP_VERTEX_SESSION_HEADER=x-opencode-session,x-session-id"
         "GCP_VERTEX_PARENT_SESSION_HEADER=x-parent-session-id"
@@ -1327,7 +1326,7 @@ in
     # to ssh, this at least keeps the binary discoverable. Without it
     # git fails with `cannot run ssh: No such file or directory` and
     # surfacing that error is harder to debug than an auth failure.
-    # Real-world trigger: food-truck/mono#2841, where a submodule
+    # Real-world trigger: a monorepo PR whose submodule
     # gitlink + missing ssh broke every cycle on 2026-04-23.
     path = [ pkgs.nodejs pkgs.git pkgs.gh pkgs.jq pkgs.curl pkgs.coreutils pkgs.bash pkgs.openssh ];
     serviceConfig = {
@@ -1459,8 +1458,7 @@ in
         #
         # Assist is the one lane that still merges, and it does NOT read this:
         # its authority comes from ASSIST_REPO_ALLOWLIST in lgtm's
-        # src/discover.ts (blueapron/culinary-operations-server and
-        # blueapron/internal-frontends). Re-adding this variable would not
+        # src/discover.ts. Re-adding this variable would not
         # widen that, and removing it does not narrow it.
       ];
       ExecStart = "${pkgs.writeShellScript "lgtm-run" ''
@@ -2310,10 +2308,9 @@ Check:
         # broken teamclaude loops in `activating (auto-restart)` forever and
         # never reaches `failed`; and a running one that refuses connections
         # was "unknown". Meanwhile cfp's max probe fails, routing prefers
-        # Vertex, and past the $100/day budget its overshoot backstop keeps
-        # paying Vertex. Max absorbed $595-$800/day of notional Vertex spend
-        # on 2026-11-10..12 (cfp /history savedByFailover), which is roughly
-        # what a silent outage costs per day.
+        # Vertex, and past the daily budget its overshoot backstop keeps
+        # paying Vertex. What Max absorbs per day (cfp /history
+        # savedByFailover) is roughly what a silent outage costs per day.
         #
         # What counts as DOWN, i.e. pageable after 2 consecutive passes:
         #   - unit `activating` (the auto-restart loop) or `failed`
@@ -2346,8 +2343,8 @@ Check:
 TeamClaude is DOWN on cloudbox: $1.
 
 cfp cannot reach its Max tier, so every Claude request is going to paid
-Vertex, including past the \$100/day budget. Max normally absorbs about
-\$600-800 a day of that spend.
+Vertex, including past the daily budget. Max normally absorbs most of
+that spend.
 
 The unit is Restart=always and never settles in "failed", so it keeps retrying
 on its own; if this is still firing, it cannot start or cannot answer.
@@ -2644,8 +2641,8 @@ EOF
         # account spent at once is different: nothing is broken and no human
         # can fix it, but all Max traffic is spilling to the paid fallback until
         # the first reset, and that costs real money -- on 2026-09-10 all four
-        # were throttled 13:50-14:25 EDT, inside the window that ran Vertex to
-        # $372 against a $100/day budget. So: at most ONE notice per day
+        # were throttled 13:50-14:25 EDT, inside a window that ran Vertex to
+        # several times its daily budget. So: at most ONE notice per day
         # (date-stamped signature, TTL 0), after the same 2-consecutive
         # dampening. Replayed over all history since 2026-07-26 this condition
         # occurred on exactly two days (08-05, 09-10).
@@ -3296,12 +3293,12 @@ Forensics: $DUMP"
         #
         # CURRENTLY OFF (2026-10-20). The premise was Fable on the paid legs and
         # Opus on Max. Since Opus 5.5 shipped, Fable is not used, so the inversion
-        # put ALL Claude load on Max and left the $100/day Vertex budget idle:
-        # Vertex fell from ~$100/day to <$1/day, four of five Max accounts sat at
+        # put ALL Claude load on Max and left the daily Vertex budget idle:
+        # Vertex fell to almost nothing, four of five Max accounts sat at
         # their weekly limit, and on 2026-10-16 the pool ran fully dry and
         # overflowed to enterprise. Off restores the plain chain for Opus too:
         # Vertex up to its budget, then enterprise up to its budget, then Max.
-        # Expect paid spend to return toward ~$100-200/day.
+        # Expect paid spend to return toward those budgets.
         #
         # Left UNSET rather than "false": unset is off without the startup
         # warning. Re-enable by restoring "CFP_OPUS_MAX_FIRST=true" -- likely
@@ -3911,7 +3908,7 @@ EOF
   #
   # The library set below is the Electron/Chromium runtime closure required by
   # the prebuilt npm Cypress binary (bundled Electron) so it can run headless
-  # browser e2e tests on NixOS (e.g. internal-frontends Cypress suites).
+  # browser e2e tests on NixOS (e.g. a frontend repo's Cypress suites).
   # Without it the prebuilt binary dies with
   #   "error while loading shared libraries: libglib-2.0.so.0 ..."
   # (glib is just the first of the full Electron runtime set).
@@ -4058,25 +4055,12 @@ EOF
   # firewall note further down), so GCP's VPC ingress rules are the only
   # external filter there is.
   #
-  # And they are permissive. As of 2026-09-13, `default-allow-internal` permits
-  # 10.128.0.0/9 on ALL ports, and the project has two ESTABLISHED Azure VPN
-  # tunnels whose BGP sessions advertise prefixes inside that /9 (10.132.0.0/24,
-  # 10.132.32.0/19, 10.132.64.0/18, 10.132.128.0/24) while GCP advertises
-  # 10.142.0.0/20 back out. "Internal" therefore included the Azure ftidev
-  # network, not just this VPC. Re-check with `gcloud compute firewall-rules
-  # list` and `gcloud compute routers get-status` rather than trusting the
-  # prefixes above; they are a snapshot, not an invariant.
+  # Do not count on those rules to cover a published port. Read them with
+  # `gcloud compute firewall-rules list` and `gcloud compute routers get-status`.
   #
-  # Found that day, during a review prompted by an unrelated SCC
-  # EXTERNALLY_EXPOSED_VM_INSTANCE finding: the aigateway dev compose stack
-  # (the dev/docker-compose.yml in mono's aigateway package, started by the
-  # aigateway unit above) published 0.0.0.0:5432, 0.0.0.0:6379 and
-  # 0.0.0.0:8080. The Redis was redis:7-alpine with an empty requirepass, i.e.
-  # unauthenticated, and reachable by anything that could route here. Those
-  # three ports were also on SCC External Exposure's scanned-port baseline at
-  # the time, so one careless firewall edit on top of it would have produced an
-  # instant EXTERNALLY_EXPOSED_DATABASE CRITICAL. Fixing that compose file
-  # closes the instance; this narrows the class.
+  # Why this exists: a dev compose stack once published its database and cache
+  # ports on 0.0.0.0, reachable by anything that could route here. Fixing that
+  # compose file closes the instance; this narrows the class.
   #
   # THE TRAP: `ip` alone would have done nothing for the stack above.
   # Despite the option name and the one-line `dockerd --help` text, `ip` sets
