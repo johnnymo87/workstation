@@ -295,7 +295,7 @@ Don't know the recipient's id? Call **`swarm_list`** to see local sessions (id, 
 
 ## Sessions on other machines
 
-The machines (cloudbox, devbox, the Mac) cannot reach each other directly, so
+The machines (cloudbox, devbox, gamebox, the Mac) cannot reach each other directly, so
 pigeon relays a cross-machine `swarm_send` through its worker. A pair of
 machines can relay only when **both** halves are switched on: sending on your
 machine, and accepting from your machine on the target's. Each half is off unless

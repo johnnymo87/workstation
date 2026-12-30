@@ -3113,7 +3113,24 @@
           "pigeon-daemon runs as machine gamebox" =
             builtins.elem "CCR_MACHINE_ID=gamebox" pd.serviceConfig.Environment;
           "the secrets goose-serve, honkd and pigeon-daemon read are declared" =
-            builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" ];
+            builtins.all has [ "ccr_worker_url" "pigeon_worker_key" "pigeon_daemon_auth_token" "pigeon_goose_acp_token" "pigeon_slack_alarm_webhook" "github_api_token" ];
+          "pigeon-daemon knows the Slack owner" =
+            builtins.all (e: builtins.elem e pd.serviceConfig.Environment)
+              [ "PIGEON_PULL_ALLOWED_USER_IDS=U0D18RC751P" "PIGEON_SLACK_OWNER_USER_ID=U0D18RC751P" ];
+          "every machine accepts messages and launches from every other" =
+            let
+              env = {
+                gamebox = pd.serviceConfig.Environment;
+                devbox = self.nixosConfigurations.devbox.config.systemd.services.pigeon-daemon.serviceConfig.Environment;
+                cloudbox = self.nixosConfigurations.cloudbox.config.systemd.services.pigeon-daemon.serviceConfig.Environment;
+                macbook = L.mapAttrsToList (k: v: "${k}=${v}")
+                  self.homeConfigurations.${mac.hostname}.config.launchd.agents.pigeon-daemon.config.EnvironmentVariables;
+              };
+              machines = builtins.attrNames env;
+              lists = m: var:
+                L.sort L.lessThan (L.splitString "," (L.removePrefix "${var}=" (L.findFirst (L.hasPrefix "${var}=") "" env.${m})))
+                == L.remove m machines;
+            in builtins.all (m: lists m "PIGEON_SWARM_RELAY_ACCEPT_FROM" && lists m "PIGEON_REMOTE_LAUNCH_FROM") machines;
           "dev's secrets are owner-only" = builtins.all (s: s.mode == "0400") (builtins.attrValues devSecrets);
           "no shared pigeon key" = !(c.sops.secrets ? ccr_api_key);
         };

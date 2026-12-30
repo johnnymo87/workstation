@@ -15,7 +15,7 @@
 # A tree carrying a bump that is on neither (an unmerged branch) still needs
 # `nix run .#cfp-prefetch -- --flake .` by hand (rebuilding skill).
 #
-# gamebox holds no GitHub credential: weekly-reboot seeds its source trees from
+# gamebox does not depend on its GitHub token here: weekly-reboot seeds its source trees from
 # devbox. It sets `services.cfp-prefetch.seededRemotely = true`, which passes
 # --trees-seeded-remotely, so an unseeded TREE there is a logged warning rather
 # than a unit that fails every 15 minutes. Without the option (cloudbox,
@@ -53,7 +53,7 @@ in
     type = lib.types.bool;
     default = false;
     description = ''
-      This host has no GitHub credential and its private source trees are
+      This host may lack a GitHub credential and its private source trees are
       seeded from another host (weekly-reboot does gamebox's from devbox). An
       unseeded tree with no credential then logs a warning and does not fail
       the unit. Release assets are unaffected: they still fail loudly.

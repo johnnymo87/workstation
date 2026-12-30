@@ -134,7 +134,8 @@ in
   # Defined as a NixOS system service (not home-manager) to keep cfp-shaper
   # out of the home-gamebox closure. Pre-seed before switching:
   #   nix run .#cfp-prefetch -- --flake .
-  # gamebox holds no GitHub credential: weekly-reboot seeds its private
+  # gamebox's builds do not rely on its GitHub token (dev's, for agents):
+  # weekly-reboot seeds its private
   # assets and source trees from devbox (bytes over ssh). Its own cfp-prefetch
   # timer therefore warns, rather than fails, on an unseeded source tree.
   services.cfp-prefetch.seededRemotely = true;
