@@ -1935,6 +1935,294 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         self.assertTrue(runner.exists(real_queue_path))
         self.assertEqual(runner.listdir(cfg.alerts_dir), [])
 
+    def test_gamebox_pre_build_builds_system_and_home_and_records_home_path(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_sys = "/nix/store/aaaa-nixos-system-gamebox-new"
+        gb_home = "/nix/store/bbbb-home-manager-generation-gamebox"
+        orch._seed_gamebox_cfp_assets = lambda rev: None
+
+        def h(argv, env, inp):
+            if argv[:2] == ["nix", "eval"]:
+                target = argv[-1]
+                if "nixosConfigurations.gamebox" in target:
+                    return wr.RunResult(0, "/nix/store/sys.drv\n", "")
+                if "homeConfigurations.gamebox" in target:
+                    return wr.RunResult(0, "/nix/store/hm.drv\n", "")
+            if argv[:5] == ["runuser", "-u", "dev", "--", "nix"] and "copy" in argv:
+                return wr.RunResult(0, "", "")
+            if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"]:
+                cmd = argv[-1]
+                if "nix-store" in cmd:
+                    return wr.RunResult(0, "", "")
+                if f"readlink -f {cfg.target_home_link_for('gamebox')}" in cmd:
+                    return wr.RunResult(0, gb_home + "\n", "")
+                if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                    return wr.RunResult(0, gb_sys + "\n", "")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_pre_build("gamebox"), 0)
+        meta = json.loads(runner.read_file(cfg.target_meta_for("gamebox")))
+        self.assertEqual(meta["path"], gb_sys)
+        self.assertEqual(meta["home_path"], gb_home)
+
+        # Now fail the home-manager remote build -> pre-build must fail and alert
+        def h_fail_hm(argv, env, inp):
+            if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"] and "/nix/store/hm.drv" in argv[-1]:
+                return wr.RunResult(1, "", "home build error")
+            return h(argv, env, inp)
+
+        runner.handler = h_fail_hm
+        self.assertEqual(orch.cmd_pre_build("gamebox"), 1)
+        self.assertEqual(host_state(runner, "gamebox")["status"], "failed")
+        self.assertEqual(host_state(runner, "gamebox")["reason"], "pre_build_failed")
+        self.assertTrue(any("gamebox home remote build failed" in p["json_body"]["text"] for p in alert_posts(http)))
+
+    def test_gamebox_switch_health_checks_agent_units_and_rolls_back(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_old = "/nix/store/1111-nixos-system-gamebox-old"
+        gb_new = "/nix/store/2222-nixos-system-gamebox-new"
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new}),
+        )
+
+        # Make pigeon-daemon.service inactive during switch health check
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd or f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_old + "\n", "")
+            if "df -PB1 /" in cmd:
+                return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
+            if f"cat {cfg.hm_deploy_rev_file}" in cmd:
+                return wr.RunResult(1, "", "No such file")
+            if "is-active --quiet pigeon-daemon.service" in cmd:
+                return wr.RunResult(3, "", "")
+            if "is-active --quiet" in cmd:
+                return wr.RunResult(0, "", "")
+            if f"cat {cfg.loader_conf_path}" in cmd:
+                return wr.RunResult(0, "timeout 5\npreferred nixos-gen.conf\ndefault nixos-*\n", "")
+            if f"ls -1 {cfg.loader_entries_dir}" in cmd:
+                return wr.RunResult(0, "nixos-gen+3.conf\nnixos-last-booted.conf\n", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("gamebox"), 1)
+        st = host_state(runner, "gamebox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("switch_rolled_back", st["reason"])
+        self.assertIn("pigeon-daemon.service inactive", st["reason"])
+        # Must NOT have rebooted gamebox
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertFalse(any("systemctl reboot" in c for c in ssh_cmds))
+        # Must have rolled back to gb_old
+        self.assertTrue(any(f"{gb_old}/bin/switch-to-configuration switch" in c for c in ssh_cmds))
+
+    def test_gamebox_full_run_activates_home_links_goose_snapshots_and_merges(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_old = "/nix/store/1111-nixos-system-gamebox-old"
+        gb_new = "/nix/store/2222-nixos-system-gamebox-new"
+        gb_home = "/nix/store/3333-home-manager-generation-gamebox"
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new, "home_path": gb_home}),
+        )
+        rebooted = {"done": False}
+        snap_taken = {"done": False}
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"readlink -f {cfg.target_home_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_home + "\n", "")
+            if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, (gb_new if rebooted["done"] else gb_old) + "\n", "")
+            if f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_old + "\n", "")
+            if "last-booted" in cmd and "readlink" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if "df -PB1 /" in cmd:
+                return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
+            if f"cat {cfg.hm_deploy_rev_file}" in cmd:
+                return wr.RunResult(1, "", "No such file")
+            if f"cat {cfg.boot_id_path}" in cmd:
+                return wr.RunResult(0, ("gb-boot-2" if rebooted["done"] else "gb-boot-1") + "\n", "")
+            if "systemctl reboot" in cmd:
+                rebooted["done"] = True
+                return wr.RunResult(0, "", "")
+            if "snapshot-goose" in cmd:
+                snap_taken["done"] = True
+                return wr.RunResult(0, "", "")
+            if "test -f " in cmd and "goose-snap-" in cmd:
+                return wr.RunResult(0 if snap_taken["done"] else 1, "", "")
+            if "merge-snapshot" in cmd:
+                return wr.RunResult(0, "", "")
+            if f"cat {cfg.loader_conf_path}" in cmd:
+                return wr.RunResult(0, "timeout 5\npreferred nixos-gen.conf\ndefault nixos-*\n", "")
+            if f"ls -1 {cfg.loader_entries_dir}" in cmd:
+                return wr.RunResult(0, "nixos-gen+3.conf\nnixos-last-booted.conf\n", "")
+            if "RuntimeWatchdogUSec" in cmd:
+                return wr.RunResult(0, "5min\n", "")
+            if "systemctl --failed" in cmd or "systemctl --user --failed" in cmd:
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("gamebox"), 0)
+        self.assertEqual(host_state(runner, "gamebox")["status"], "ok")
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertTrue(any(f"{gb_home}/activate" in c and "XDG_RUNTIME_DIR=/run/user/1000" in c for c in ssh_cmds))
+        self.assertTrue(any("goose-link pinned" in c for c in ssh_cmds))
+        self.assertTrue(any("turn-cut-notice snapshot-goose --honk /home/dev/.nix-profile/bin/honk" in c for c in ssh_cmds))
+        self.assertTrue(any("turn-cut-notice merge-snapshot" in c for c in ssh_cmds))
+        # Verify post-boot checked goose-serve, pigeon-daemon, cfp-shaper, dev honkd, dev teamclaude
+        self.assertTrue(any("is-active --quiet goose-serve.service" in c for c in ssh_cmds))
+        self.assertTrue(any("is-active --quiet pigeon-daemon.service" in c for c in ssh_cmds))
+        self.assertTrue(any("is-active --quiet cfp-shaper.service" in c for c in ssh_cmds))
+        self.assertTrue(any("runuser -u dev" in c and "honkd.service" in c for c in ssh_cmds))
+        self.assertTrue(any("runuser -u dev" in c and "teamclaude.service" in c for c in ssh_cmds))
+        self.assertEqual(alert_posts(http), [])
+
+    def test_gamebox_post_boot_fails_on_dead_agent_unit_or_failed_dev_user_unit(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        snap_path = os.path.join(cfg.state_dir, "snapshots", f"goose-snap-{week}.json")
+        pending = {
+            "week": week,
+            "host": "gamebox",
+            "rev": TEST_SHA,
+            "target_gen": NEW_GEN,
+            "prev_gen": OLD_GEN,
+            "reboot_ts": int(clock.now()) - 60,
+            "boot_id": "gb-boot-1",
+            "goose_snap_path": snap_path,
+            "baseline_failed": [],
+        }
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"cat {cfg.boot_id_path}" in cmd:
+                return wr.RunResult(0, "gb-boot-2\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd or "last-booted" in cmd:
+                return wr.RunResult(0, NEW_GEN + "\n", "")
+            if "RuntimeWatchdogUSec" in cmd:
+                return wr.RunResult(0, "5min\n", "")
+            if "systemctl --user --failed" in cmd:
+                return wr.RunResult(0, "goose-canary.service loaded failed failed canary\n", "")
+            if "is-active --quiet honkd.service" in cmd:
+                return wr.RunResult(3, "", "")
+            if "test -f " in cmd and snap_path in cmd:
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch._finish_gamebox_reboot(pending, {}), 1)
+        st = host_state(runner, "gamebox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("failed dev user unit(s): goose-canary.service", st["reason"])
+        self.assertIn("dev honkd.service inactive", st["reason"])
+        # Even on post_boot_failed, merge-snapshot must still run
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertTrue(any("turn-cut-notice merge-snapshot" in c for c in ssh_cmds))
+        self.assertEqual(len(alert_posts(http)), 1)
+
+    def test_gamebox_boot_fallback_realigns_goose_link_and_merges_snapshot(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        snap_path = os.path.join(cfg.state_dir, "snapshots", f"goose-snap-{week}.json")
+        pending = {
+            "week": week,
+            "host": "gamebox",
+            "rev": TEST_SHA,
+            "target_gen": NEW_GEN,
+            "prev_gen": OLD_GEN,
+            "reboot_ts": int(clock.now()) - 60,
+            "boot_id": "gb-boot-1",
+            "goose_snap_path": snap_path,
+            "baseline_failed": [],
+        }
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"cat {cfg.boot_id_path}" in cmd:
+                return wr.RunResult(0, "gb-boot-2\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, OLD_GEN + "\n", "")
+            if "test -f " in cmd and snap_path in cmd:
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch._finish_gamebox_reboot(pending, {}), 1)
+        self.assertEqual(host_state(runner, "gamebox")["reason"], "boot_fallback")
+        self.assertIn(NEW_GEN, wr.load_bad_generations(runner, cfg.bad_gens_file))
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertTrue(any("goose-link pinned" in c for c in ssh_cmds))
+        self.assertTrue(any("turn-cut-notice merge-snapshot" in c for c in ssh_cmds))
+
+    def test_gamebox_preflight_rejects_dirty_hm_deploy_rev(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if "df -PB1 /" in cmd:
+                return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
+            if f"cat {cfg.hm_deploy_rev_file}" in cmd:
+                return wr.RunResult(0, "abc1234-dirty\n", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        issues = orch._preflight_issues("gamebox", TEST_SHA)
+        self.assertTrue(any("gamebox hm-deploy-rev is dirty" in i for i in issues))
+
+    def test_gamebox_system_noop_activates_updated_home_without_reboot(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_sys = "/nix/store/1111-nixos-system-gamebox-same"
+        gb_home_old = "/nix/store/2222-home-manager-generation-old"
+        gb_home_new = "/nix/store/3333-home-manager-generation-new"
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": gb_sys, "home_path": gb_home_new}),
+        )
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"readlink -f {cfg.target_home_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_home_new + "\n", "")
+            if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_sys + "\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd or f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_sys + "\n", "")
+            if "readlink -f /home/dev/.local/state/nix/profiles/home-manager" in cmd:
+                return wr.RunResult(0, gb_home_old + "\n", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("gamebox"), 0)
+        self.assertEqual(host_state(runner, "gamebox")["status"], "noop")
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertTrue(any(f"{gb_home_new}/activate" in c for c in ssh_cmds))
+        self.assertFalse(any("systemctl reboot" in c for c in ssh_cmds))
+
 
 if __name__ == "__main__":
     unittest.main()

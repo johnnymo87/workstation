@@ -1291,9 +1291,11 @@
           "devbox: tmpfiles creates /var/lib/weekly-reboot and snapshots dir" =
             builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" db.systemd.tmpfiles.rules
             && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" db.systemd.tmpfiles.rules;
-          "gamebox: tmpfiles creates /var/lib/weekly-reboot and cfp-prefetch dir" =
+          "gamebox: tmpfiles creates /var/lib/weekly-reboot, snapshots, and cfp-prefetch dirs" =
             builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" gb.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" gb.systemd.tmpfiles.rules
             && builtins.elem "d /var/lib/weekly-reboot/cfp-prefetch 0755 root root - -" gb.systemd.tmpfiles.rules;
+          "gamebox: turn-cut-notice package installed" = hasPkg gb "turn-cut-notice";
         };
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
@@ -2153,8 +2155,8 @@
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 66 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 66 weekly-reboot tests." >&2
+        grep -q '^Ran 73 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 73 weekly-reboot tests." >&2
           exit 1
         }
         grep -q '^OK' "$TMPDIR/out.txt" || {

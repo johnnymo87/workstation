@@ -113,10 +113,8 @@ in
       systemd.tmpfiles.rules =
         [
           "d /var/lib/weekly-reboot 0755 root root - -"
-        ]
-        ++ lib.optionals isDriver [
-          # Writable by dev so `runuser -u dev -- turn-cut-notice snapshot-goose`
-          # can save goose-snap-<week>.json without making the parent dir dev-writable.
+          # Writable by dev so `turn-cut-notice snapshot-goose` can save
+          # goose-snap-<week>.json without making the parent dir dev-writable.
           "d /var/lib/weekly-reboot/snapshots 0755 dev users - -"
         ]
         ++ lib.optionals (cfg.role == "gamebox") [
@@ -126,6 +124,10 @@ in
 
     (lib.mkIf isDriver {
       environment.systemPackages = [ weeklyRebootPkg ];
+    })
+
+    (lib.mkIf (cfg.role == "gamebox") {
+      environment.systemPackages = [ turnCutNotice ];
     })
 
     (lib.mkIf (cfg.role == "devbox") {

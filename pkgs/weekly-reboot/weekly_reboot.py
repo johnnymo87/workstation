@@ -217,6 +217,9 @@ class Config:
     def target_link_for(self, host: str) -> str:
         return self.target_link or os.path.join(self.state_dir, f"target-{host}")
 
+    def target_home_link_for(self, host: str) -> str:
+        return self.target_link_for(host) + "-home"
+
     def target_meta_for(self, host: str) -> str:
         return self.target_link_for(host) + ".meta.json"
 
@@ -1051,7 +1054,21 @@ class WeeklyReboot:
         res = self._ssh_cmd(cmd, timeout=20.0) if host == "gamebox" else self.runner.run(cmd, timeout=20.0)
         return parse_failed_units(res.stdout) if res.rc == 0 else set()
 
-    def _read_dev_failed_user_units(self) -> set[str]:
+    def _read_dev_failed_user_units(self, host: str = "local") -> set[str]:
+        if host == "gamebox":
+            res = self._ssh_cmd(
+                [
+                    "env",
+                    "XDG_RUNTIME_DIR=/run/user/1000",
+                    "systemctl",
+                    "--user",
+                    "--failed",
+                    "--plain",
+                    "--no-legend",
+                ],
+                timeout=20.0,
+            )
+            return parse_failed_units(res.stdout) if res.rc == 0 else set()
         res = self.runner.run(
             [
                 "runuser",
@@ -1199,7 +1216,8 @@ class WeeklyReboot:
         link_path = self.cfg.target_link_for(host)
         meta_path = self.cfg.target_meta_for(host)
         if host == "gamebox":
-            self._ssh_cmd(["sudo", "rm", "-f", link_path], timeout=15.0)
+            home_link_path = self.cfg.target_home_link_for(host)
+            self._ssh_cmd(["sudo", "rm", "-f", link_path, home_link_path], timeout=15.0)
         else:
             self.runner.remove(link_path)
         self.runner.remove(meta_path)
@@ -1226,6 +1244,65 @@ class WeeklyReboot:
         if not actual_path or actual_path != expected_path:
             return ""
         return actual_path
+
+    def _read_valid_gamebox_home_gen(self, week: str, rev: str) -> str:
+        if not rev:
+            return ""
+        home_link_path = self.cfg.target_home_link_for("gamebox")
+        meta_path = self.cfg.target_meta_for("gamebox")
+        if not self.runner.exists(meta_path):
+            return ""
+        try:
+            meta = json.loads(self.runner.read_file(meta_path))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        if meta.get("week") != week or meta.get("rev") != rev:
+            return ""
+        expected_home = str(meta.get("home_path") or "")
+        if not expected_home:
+            return ""
+        actual_home = self._read_link_target("gamebox", home_link_path)
+        if not actual_home or actual_home != expected_home:
+            return ""
+        return actual_home
+
+    def _activate_gamebox_home(self, week: str, home_gen: str) -> bool:
+        """Activate a pre-built home-manager generation on gamebox as dev."""
+        if not home_gen:
+            return True
+        res = self._ssh_cmd(
+            [
+                "env",
+                "XDG_RUNTIME_DIR=/run/user/1000",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+                f"{home_gen}/activate",
+            ],
+            timeout=300.0,
+        )
+        if res.rc != 0:
+            self.alerts.send(
+                f"{week}-gamebox-home_activate_failed",
+                f"gamebox home-manager activate failed for {home_gen} (rc={res.rc}): "
+                f"{first_reason_line(res.stdout, res.stderr)}",
+                severity="warning",
+            )
+            return False
+        return True
+
+    def _sync_gamebox_goose_link(self, week: str) -> bool:
+        """Point gamebox /var/lib/goose/current at /etc/goose/pinned (no-op if unchanged)."""
+        res = self._ssh_cmd(["sudo", "/run/current-system/sw/bin/goose-link", "pinned"], timeout=30.0)
+        if res.rc != 0:
+            self.alerts.send(
+                f"{week}-gamebox-goose_link_failed",
+                f"gamebox goose-link pinned failed (rc={res.rc}): "
+                f"{first_reason_line(res.stdout, res.stderr)}",
+                severity="warning",
+            )
+            return False
+        return True
 
     def _write_host_state_with_retry(
         self,
@@ -1268,23 +1345,40 @@ class WeeklyReboot:
         return False
 
     def _merge_goose_snapshot(self, host: str, week: str, goose_snap_path: str, reboot_ts: int) -> None:
-        if not goose_snap_path or not self.runner.exists(goose_snap_path):
+        if not goose_snap_path:
             return
-        res = self.runner.run(
-            [
-                "runuser",
-                "-u",
-                "dev",
-                "--",
-                "turn-cut-notice",
-                "merge-snapshot",
-                "--snapshot",
-                goose_snap_path,
-                "--at",
-                str(reboot_ts),
-            ],
-            timeout=60.0,
-        )
+        if host == "gamebox":
+            if self._ssh_cmd(["test", "-f", goose_snap_path], timeout=15.0).rc != 0:
+                return
+            res = self._ssh_cmd(
+                [
+                    "/run/current-system/sw/bin/turn-cut-notice",
+                    "merge-snapshot",
+                    "--snapshot",
+                    goose_snap_path,
+                    "--at",
+                    str(reboot_ts),
+                ],
+                timeout=60.0,
+            )
+        else:
+            if not self.runner.exists(goose_snap_path):
+                return
+            res = self.runner.run(
+                [
+                    "runuser",
+                    "-u",
+                    "dev",
+                    "--",
+                    "turn-cut-notice",
+                    "merge-snapshot",
+                    "--snapshot",
+                    goose_snap_path,
+                    "--at",
+                    str(reboot_ts),
+                ],
+                timeout=60.0,
+            )
         if res.rc != 0:
             self.alerts.send(
                 f"{week}-{host}-merge_snapshot_failed",
@@ -1711,9 +1805,66 @@ class WeeklyReboot:
             target_gen = self._read_link_target("gamebox", link_path)
             if not target_gen:
                 raise RebootError("gamebox target symlink empty after build")
+
+            # Also pre-build gamebox's standalone home-manager activationPackage
+            # (gamebox has no pull-workstation timer, so weekly-reboot activates it).
+            home_link_path = self.cfg.target_home_link_for("gamebox")
+            eval_hm = self.runner.run(
+                [
+                    "nix",
+                    "eval",
+                    "--raw",
+                    "--option",
+                    "always-allow-substitutes",
+                    "true",
+                    f"github:{self.cfg.repo}/{rev}#homeConfigurations.gamebox.activationPackage.drvPath",
+                ],
+                timeout=600.0,
+            )
+            if eval_hm.rc != 0:
+                raise RebootError(f"nix eval gamebox home drv failed: {eval_hm.stderr.strip()}")
+            hm_drv = eval_hm.stdout.strip()
+            copy_hm = self.runner.run(
+                [
+                    "runuser",
+                    "-u",
+                    "dev",
+                    "--",
+                    "nix",
+                    "copy",
+                    "--derivation",
+                    "--to",
+                    f"ssh://{self.cfg.gamebox_ssh_host}",
+                    hm_drv,
+                ],
+                timeout=300.0,
+            )
+            if copy_hm.rc != 0:
+                raise RebootError(f"nix copy gamebox home drv failed: {copy_hm.stderr.strip()}")
+            build_hm = self._ssh_cmd(
+                [
+                    "sudo",
+                    "nix-store",
+                    "-r",
+                    "--add-root",
+                    home_link_path,
+                    hm_drv,
+                ],
+                timeout=1800.0,
+            )
+            if build_hm.rc != 0:
+                raise RebootError(f"gamebox home remote build failed: {build_hm.stderr.strip()}")
+            home_gen = self._read_link_target("gamebox", home_link_path)
+            if not home_gen:
+                raise RebootError("gamebox home target symlink empty after build")
+
             self.runner.write_file_atomic(
                 meta_path,
-                json.dumps({"week": week, "rev": rev, "path": target_gen}, indent=2) + "\n",
+                json.dumps(
+                    {"week": week, "rev": rev, "path": target_gen, "home_path": home_gen},
+                    indent=2,
+                )
+                + "\n",
             )
             return target_gen
 
@@ -1917,6 +2068,35 @@ class WeeklyReboot:
                             issues.append(f"disk free {free_gib:.1f} GiB < {min_gib} GiB")
             else:
                 issues.append("failed to check gamebox disk space")
+            hm_res = self._ssh_cmd(["cat", self.cfg.hm_deploy_rev_file], timeout=15.0)
+            if hm_res.rc == 0:
+                hm_rev = hm_res.stdout.strip()
+                if "-dirty" in hm_rev:
+                    issues.append(f"gamebox hm-deploy-rev is dirty ({hm_rev})")
+                elif hm_rev and target_rev and self.runner.exists(self.cfg.workstation_root):
+                    anc = self.runner.run(
+                        [
+                            "runuser",
+                            "-u",
+                            "dev",
+                            "--",
+                            "git",
+                            "-C",
+                            self.cfg.workstation_root,
+                            "merge-base",
+                            "--is-ancestor",
+                            hm_rev,
+                            "origin/main",
+                        ],
+                        timeout=15.0,
+                    )
+                    if anc.rc == 0:
+                        pass
+                    elif anc.rc == 1:
+                        issues.append(f"gamebox hm-deploy-rev {hm_rev[:12]} is not an ancestor of origin/main")
+                    else:
+                        err = first_reason_line(anc.stdout, anc.stderr, f"rc={anc.rc}")
+                        issues.append(f"git merge-base failed (rc={anc.rc}): {err}")
             return issues
 
         free_gib = self.runner.disk_free_bytes("/") / (1024 ** 3)
@@ -1989,10 +2169,18 @@ class WeeklyReboot:
                 if not self._docker_info_ok():
                     issues.append("docker info failed")
         elif host == "gamebox":
-            if not self._unit_active("gamebox", "sshd.service"):
-                issues.append("sshd.service inactive")
-            if not self._unit_active("gamebox", "tailscaled.service"):
-                issues.append("tailscaled.service inactive")
+            for u in (
+                "sshd.service",
+                "tailscaled.service",
+                "cfp-shaper.service",
+                "goose-serve.service",
+                "pigeon-daemon.service",
+            ):
+                if not self._unit_active("gamebox", u):
+                    issues.append(f"{u} inactive")
+            for u in ("honkd.service", "teamclaude.service"):
+                if not self._user_unit_active("gamebox", "dev", u):
+                    issues.append(f"dev {u} inactive")
             lc_res = self._ssh_cmd(["cat", self.cfg.loader_conf_path], timeout=15.0)
             if lc_res.rc != 0:
                 issues.append("cannot read loader.conf")
@@ -2031,10 +2219,9 @@ class WeeklyReboot:
         if new_failed:
             issues.append(f"new failed system unit(s): {', '.join(new_failed)}")
 
-        if host in ("cloudbox", "devbox"):
-            user_failed = sorted(self._read_dev_failed_user_units())
-            if user_failed:
-                issues.append(f"failed dev user unit(s): {', '.join(user_failed)}")
+        user_failed = sorted(self._read_dev_failed_user_units(host))
+        if user_failed:
+            issues.append(f"failed dev user unit(s): {', '.join(user_failed)}")
 
         if host == "cloudbox":
             if not self._http_ok("http://127.0.0.1:8789/stats"):
@@ -2092,6 +2279,9 @@ class WeeklyReboot:
                 "tailscaled.service",
                 "NetworkManager.service",
                 "display-manager.service",
+                "cfp-shaper.service",
+                "goose-serve.service",
+                "pigeon-daemon.service",
                 "container@em-ci-1.service",
                 "container@em-ci-2.service",
                 "container@em-ci-3.service",
@@ -2101,6 +2291,9 @@ class WeeklyReboot:
                     issues.append(f"{u} inactive")
             if not self._user_unit_active("gamebox", "gamer", "sunshine.service"):
                 issues.append("gamer sunshine.service inactive")
+            for u in ("honkd.service", "teamclaude.service"):
+                if not self._user_unit_active("gamebox", "dev", u):
+                    issues.append(f"dev {u} inactive")
             if self._ssh_cmd(["nvidia-smi"], timeout=15.0).rc != 0:
                 issues.append("nvidia-smi failed")
             if self._ssh_cmd(["pgrep", "-f", "bin/plasmashell"], timeout=10.0).rc != 0:
@@ -2343,12 +2536,19 @@ class WeeklyReboot:
 
         booted_gen = self._read_link_target(host, self.cfg.booted_system_path)
         current_gen = self._read_link_target(host, self.cfg.current_system_path)
+        target_home_gen = self._read_valid_gamebox_home_gen(week, rev) if (host == "gamebox" and rev) else ""
 
         # 5. Noop check
         if target_gen and target_gen == booted_gen == current_gen:
             if dry_run:
                 print(f"[dry-run] {host} {week}: noop (target == booted == current == {target_gen})")
                 return 0
+            # gamebox has no pull-workstation timer: still apply an updated
+            # home-manager generation on a system-noop week without rebooting.
+            if host == "gamebox" and target_home_gen:
+                cur_home = self._read_link_target("gamebox", "/home/dev/.local/state/nix/profiles/home-manager")
+                if target_home_gen != cur_home:
+                    self._activate_gamebox_home(week, target_home_gen)
             self._remove_target_artifacts(host)
             try:
                 self.store.write_host_state(
@@ -2392,6 +2592,8 @@ class WeeklyReboot:
                 "inventory": inv,
                 "action": dry_action,
             }
+            if host == "gamebox":
+                summary["target_home_gen"] = target_home_gen
             print(json.dumps(summary, indent=2))
             return 0
 
@@ -2668,16 +2870,36 @@ class WeeklyReboot:
                 return 1
 
             profile_switched = False
+            # 10b. gamebox has no pull-workstation or goose-cutover: bring its
+            # home-manager config and /var/lib/goose/current up to date now
+            # (after system switch passed health; honkd/teamclaude/goose-agent
+            # use keep-old, and goose-link takes effect after the reboot).
+            if host == "gamebox":
+                if target_home_gen:
+                    self._activate_gamebox_home(week, target_home_gen)
+                self._sync_gamebox_goose_link(week)
+
             # 11. Final pre-reboot inventory & goose snapshot (immediately before reboot)
             inventory = self._capture_inventory(host)
             inventory_path = os.path.join(self.cfg.state_dir, f"inventory-{week}.json")
             self.runner.write_file_atomic(inventory_path, json.dumps(inventory, indent=2) + "\n")
 
-            goose_snap_path = ""
-            if host in ("cloudbox", "devbox"):
-                snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
+            snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
+            goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
+            if host == "gamebox":
+                self._ssh_cmd(
+                    [
+                        "/run/current-system/sw/bin/turn-cut-notice",
+                        "snapshot-goose",
+                        "--honk",
+                        "/home/dev/.nix-profile/bin/honk",
+                        "--out",
+                        goose_snap_path,
+                    ],
+                    timeout=60.0,
+                )
+            else:
                 self.runner.makedirs(snapshots_dir)
-                goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
                 self.runner.run(
                     ["runuser", "-u", "dev", "--", "turn-cut-notice", "snapshot-goose", "--out", goose_snap_path],
                     timeout=60.0,
@@ -2864,6 +3086,8 @@ class WeeklyReboot:
         prev_gen = str(pending["prev_gen"])
         target_gen = str(pending["target_gen"])
         old_boot_id = str(pending["boot_id"])
+        reboot_ts = int(pending.get("reboot_ts") or int(self.clock.now()))
+        goose_snap_path = str(pending.get("goose_snap_path") or "")
         baseline_failed = set(pending.get("baseline_failed") or [])
         pending_file = self.cfg.pending_file_for("gamebox")
 
@@ -2904,8 +3128,11 @@ class WeeklyReboot:
                 ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", booted_gen],
                 timeout=60.0,
             )
+            # Re-align /var/lib/goose/current with the booted generation's /etc/goose/pinned.
+            self._sync_gamebox_goose_link(week)
             record_bad_generation(self.runner, self.cfg.bad_gens_file, target_gen)
             self._reconcile_ci_runs(inventory)
+            self._merge_goose_snapshot("gamebox", week, goose_snap_path, reboot_ts)
             self.runner.remove(pending_file)
             try:
                 self.store.write_host_state(
@@ -2929,6 +3156,7 @@ class WeeklyReboot:
 
         issues = self._wait_post_boot_health("gamebox", baseline_failed)
         self._reconcile_ci_runs(inventory)
+        self._merge_goose_snapshot("gamebox", week, goose_snap_path, reboot_ts)
         self.runner.remove(pending_file)
 
         if issues:

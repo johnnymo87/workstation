@@ -29,7 +29,14 @@ exists. `gamebox` is verified remotely by `devbox` over Tailscale SSH.
 `weekly-reboot` and `weekly-reboot-ctl` are installed on `cloudbox` and
 `devbox`. `gamebox` is driven over SSH as `dev` (using `devbox`'s
 `~/.ssh/id_mldsa44_ed25519_gamebox` key; `GH_TOKEN` is never forwarded to
-`gamebox`).
+`gamebox`). Because `gamebox` has no `pull-workstation` or `goose-cutover`,
+its weekly run also pre-builds and activates `homeConfigurations.gamebox`,
+runs `sudo goose-link pinned` so `/var/lib/goose/current` matches the new
+generation after reboot, snapshots live goose turns via `turn-cut-notice
+snapshot-goose` before reboot, verifies agent health (`cfp-shaper`,
+`goose-serve`, `pigeon-daemon`, `dev`'s `honkd` and `teamclaude`, and failed
+`dev` user units) after switch and reboot, and hands the snapshot to
+`goose-turn-resume` via `turn-cut-notice merge-snapshot`.
 
 ## Check Status
 
