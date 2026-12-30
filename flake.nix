@@ -1240,9 +1240,9 @@
           "cloudbox: lgtm-mono ConditionPathExists includes !/run/weekly-reboot-lgtm-hold" =
             builtins.isList cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists
             && builtins.elem "!/run/weekly-reboot-lgtm-hold" cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists;
-          "devbox: weekly-reboot does NOT pass --em-hook-enabled while emHookEnabled=false" =
-            !db.services.weeklyReboot.emHookEnabled
-            && !(lib.hasInfix "--em-hook-enabled" db.systemd.services.weekly-reboot.serviceConfig.ExecStart);
+          "devbox: weekly-reboot passes --em-hook-enabled when emHookEnabled=true" =
+            db.services.weeklyReboot.emHookEnabled
+            && lib.hasInfix "--em-hook-enabled" db.systemd.services.weekly-reboot.serviceConfig.ExecStart;
           "cloudbox: pre-build and run services cap MemoryMax=8G" =
             cb.systemd.services.weekly-reboot-prebuild.serviceConfig.MemoryMax == "8G"
             && cb.systemd.services.weekly-reboot.serviceConfig.MemoryMax == "8G";
