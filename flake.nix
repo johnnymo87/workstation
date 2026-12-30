@@ -3085,6 +3085,33 @@
         echo "ok ${host}: GOOSE_SHELL --slice=$slice matches a capped $slice.slice"
       '') pairs + "touch $out\n");
 
+      # goose hides the values on this list in tool output. A secret exported to
+      # tool shells but missing from it would be printed in full, and an
+      # identifier on it would be hidden from ordinary output.
+      goose-secret-mask-wiring = let
+        L = devboxPkgs.lib;
+        env = self.nixosConfigurations.devbox.config.systemd.services.goose-serve.serviceConfig.Environment;
+        list = L.removePrefix "GOOSE_SECRET_MASK_LIST="
+          (L.findFirst (L.hasPrefix "GOOSE_SECRET_MASK_LIST=")
+            (throw "devbox goose-serve sets no GOOSE_SECRET_MASK_LIST") env);
+        declared = L.attrNames self.nixosConfigurations.devbox.config.sops.secrets;
+      in devboxPkgs.runCommand "goose-secret-mask-wiring" { } ''
+        has() { grep -q "^$1 /run/secrets/$1\$" ${list}; }
+        source ${self}/pkgs/agent-secret-env-sh/agent-secret-env.sh
+        declared=" ${L.concatStringsSep " " declared} "
+        for row in "''${AGENT_SECRET_ENV_TABLE[@]}" "pigeon_goose_acp_token -" "openai_api_key -"; do
+          name="''${row%% *}"
+          case "$declared" in *" $name "*) ;; *) continue ;; esac
+          has "$name" || { echo "FAIL: $name reaches tool shells but is not masked"; exit 1; }
+        done
+        grep -qx "mask_canary /etc/goose/mask-canary" ${list} || { echo "FAIL: no canary"; exit 1; }
+        for name in r2_account_id ccr_worker_url cloudflared_tunnel_token; do
+          if has "$name"; then echo "FAIL: $name should not be listed"; exit 1; fi
+        done
+        if grep -vE '^[a-z0-9_]+ /[^ ]+$' ${list}; then echo "FAIL: malformed line"; exit 1; fi
+        touch $out
+      '';
+
       # beads-sync: periodic bd sync + drift alert (eng-agent-platform-sdl.94).
       # Count pinned, following checks.goose-link.
       beads-sync = devboxPkgs.runCommand "beads-sync-tests" {
