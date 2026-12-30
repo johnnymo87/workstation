@@ -433,6 +433,23 @@ lib.mkIf isDevbox {
         echo "Git already up to date"
       fi
 
+      # Seed the private release assets and source trees this checkout needs
+      # (ask-question, teamclaude, cfp), BEFORE the switch builds them: the
+      # nix-daemon holds no GitHub credential, so an unseeded private path 404s.
+      # Run the seeder FROM THIS CHECKOUT, not the installed cfp-prefetch: the
+      # installed copy is from the previous switch and may predate a pin or an
+      # attribute this checkout brings. It runs as this user, so it finds the
+      # token (/run/secrets/github_api_token) and keeps its GC roots in
+      # ~/.local/state/cfp-prefetch, as the cfp-prefetch timer does. Building
+      # the seeder itself needs no private source. A failure is loud in the log
+      # but does not stop the switch: when every private path is already valid
+      # (or none is needed) the switch has no use for the seed, and when one is
+      # missing the build fails by itself, naming it.
+      echo "Seeding private sources..."
+      if ! ${pkgs.nix}/bin/nix run "$repo#cfp-prefetch" -- --flake "$repo"; then
+        echo "WARNING: cfp-prefetch failed (see above); switching anyway. If a private path is missing the build below fails with a 404." >&2
+      fi
+
       # Always attempt switch (handles retry after failed switch).
       # Runs the home-manager CLI pinned by the pulled repo's own flake.lock
       # rather than fetching an unpinned branch tip from GitHub; falls back

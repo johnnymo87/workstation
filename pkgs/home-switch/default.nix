@@ -13,9 +13,11 @@
 # launchd agents -- with no root and no sudoers toggle.
 #
 # == What it does ==
-#   1. cfp-prefetch-darwin: the claude-failover-proxy launchd agent is a HOME
-#      package, so the home build needs the private asset seeded exactly like
-#      the system build used to (see pkgs/cfp-prefetch-darwin/default.nix).
+#   1. cfp-prefetch-darwin, run FROM THE FLAKE BEING DEPLOYED (nix run
+#      DIR#cfp-prefetch-darwin), not the installed copy: the claude-failover-
+#      proxy launchd agent and ask-question are HOME packages, so the home
+#      build needs the private asset and source trees seeded exactly like the
+#      system build used to (see pkgs/cfp-prefetch-darwin/default.nix).
 #   2. home-manager switch --flake DIR#NAME -b hm-backup, with the
 #      home-manager CLI from the same flake input that builds the config.
 #
@@ -34,14 +36,13 @@
   lib,
   writeShellApplication,
   coreutils,
-  cfp-prefetch-darwin,
   home-manager,
 }:
 
 writeShellApplication {
   name = "home-switch";
 
-  runtimeInputs = [ coreutils cfp-prefetch-darwin home-manager ];
+  runtimeInputs = [ coreutils home-manager ];
 
   text = ''
     flake="''${HOME}/Code/workstation"
@@ -88,7 +89,7 @@ writeShellApplication {
     flake="$(cd "$flake" && pwd -P)"
 
     # Non-login shells (launchd, ssh with a bare command, agent shells) may lack
-    # the nix-darwin profile dirs; cfp-prefetch-darwin and home-manager's
+    # the nix-darwin profile dirs; `nix run` (the seeder) and home-manager's
     # activation (nix-env / nix profile) both take `nix` from PATH.
     PATH="$PATH:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 
@@ -133,10 +134,14 @@ writeShellApplication {
       exit 1
     fi
 
-    if ! cfp-prefetch-darwin --flake "$flake"; then
+    # The seeder from the flake being deployed, not the installed one: the
+    # installed copy is from the last deploy and may predate a pin or an
+    # attribute (the source trees) this checkout needs. Building it needs no
+    # private source. It takes `nix` and its Keychain token from this user.
+    if ! nix run "$flake#cfp-prefetch-darwin" -- --flake "$flake"; then
       echo "home-switch: cfp seed failed, and the home build would 404 without it." >&2
       echo "  Over SSH the login Keychain is usually locked. Either run" >&2
-      echo "  'cfp-prefetch-darwin --flake $flake' once at the Mac, or unlock it here:" >&2
+      echo "  'nix run $flake#cfp-prefetch-darwin -- --flake $flake' once at the Mac, or unlock it here:" >&2
       echo "  security unlock-keychain ~/Library/Keychains/login.keychain-db" >&2
       exit 1
     fi

@@ -176,9 +176,10 @@ workstation/
 After `nixos-anywhere`:
 1. Copy age key: `scp /path/to/key devbox:/persist/sops-age-key.txt`
 2. Clone workstation: `git clone ... ~/projects/workstation`
-3. Apply system: `sudo nixos-rebuild switch --flake .#devbox`
-4. Apply home: `nix run home-manager -- switch --flake .#dev`
-5. Projects auto-clone on next login (or run `~/.local/bin/ensure-projects`)
+3. Seed the private assets and source trees first (needs a GitHub token; otherwise the build 404s): `nix run .#cfp-prefetch -- --flake .`
+4. Apply system: `sudo nixos-rebuild switch --flake .#devbox`
+5. Apply home: `nix run home-manager -- switch --flake .#dev`
+6. Projects auto-clone on next login (or run `~/.local/bin/ensure-projects`)
 
 ## Fresh Cloudbox Setup
 

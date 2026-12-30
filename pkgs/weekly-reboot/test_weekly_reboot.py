@@ -576,6 +576,38 @@ class TestPrePinAndPreBuild(unittest.TestCase):
         self.assertFalse(runner.exists(cfg.target_meta_for("cloudbox")))
         self.assertEqual(host_state(runner, "cloudbox")["reason"], "pre_build_failed")
 
+    def test_pre_build_seeds_with_the_seeder_from_the_flake_being_built(self):
+        # The installed cfp-prefetch may predate the flake being built (it would
+        # not know the source trees), so the seeder must come from that flake.
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        seen: list[list[str]] = []
+
+        def h(argv, env, inp):
+            if argv[:4] == ["runuser", "-u", "dev", "--"] and ("cfp-prefetch" in " ".join(argv)):
+                seen.append(argv)
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_pre_build("cloudbox"), 0)
+        self.assertEqual(len(seen), 1)
+        flake = f"github:{cfg.repo}/{'a' * 40}"
+        argv = seen[0]
+        self.assertNotEqual(argv[4], "cfp-prefetch")  # not the installed copy
+        self.assertEqual(argv[4:7], ["nix", "run", f"{flake}#cfp-prefetch"])
+        self.assertEqual(argv[7:], ["--", "--flake", flake])
+
+    def test_pre_build_seeder_failure_still_fails_the_build(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+
+        def h(argv, env, inp):
+            if argv[:4] == ["runuser", "-u", "dev", "--"] and "cfp-prefetch" in " ".join(argv):
+                return wr.RunResult(1, "", "no token")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_pre_build("cloudbox"), 1)
+        self.assertEqual(host_state(runner, "cloudbox")["reason"], "pre_build_failed")
+
     def test_pre_build_gamebox_fetches_asset_locally_without_gh_token_over_ssh(self):
         cfg, runner, clock, http, orch = make_env("devbox")
         payload = b"binary-cfp-shaper"
@@ -659,7 +691,15 @@ class TestGameboxPrivateTrees(unittest.TestCase):
 
     TARBALL = b"\x1f\x8bfake-tarball-bytes"
 
-    def _run(self, trees_json: str, valid_on_gamebox: bool = False, add_path: str = TREE_PATH):
+    def _run(
+        self,
+        trees_json: str,
+        valid_on_gamebox: bool = False,
+        add_path: str = TREE_PATH,
+        download_rc: int = 0,
+        download_rc_by_repo: Optional[dict[str, int]] = None,
+        pin_rc: int = 0,
+    ):
         cfg, runner, clock, http, orch = make_env("devbox")
         ssh: list[dict[str, Any]] = []
         downloads: list[list[str]] = []
@@ -675,6 +715,8 @@ class TestGameboxPrivateTrees(unittest.TestCase):
                     return wr.RunResult(0, add_path + "\n", "")
                 if "readlink -f" in last:
                     return wr.RunResult(0, NEW_GEN + "\n", "")
+                if "nix-store --add-root" in last and "/cfp-prefetch/" in last:
+                    return wr.RunResult(pin_rc, "", "pin boom" if pin_rc else "")
                 return wr.RunResult(0, "", "")
             if argv[:3] == ["nix", "eval", "--json"]:
                 evals.append(argv)
@@ -687,6 +729,12 @@ class TestGameboxPrivateTrees(unittest.TestCase):
                 return wr.RunResult(0, "", "")
             if argv[:2] == ["gh", "api"] and "tarball" in argv[2]:
                 downloads.append(argv)
+                rc_dl = download_rc
+                for repo, code in (download_rc_by_repo or {}).items():
+                    if f"/{repo}/" in argv[2]:
+                        rc_dl = code
+                if rc_dl:
+                    return wr.RunResult(rc_dl, "", "HTTP 404")
                 return wr.RunResult(0, "", "", stdout_bytes=self.TARBALL)
             return None
 
@@ -724,12 +772,44 @@ class TestGameboxPrivateTrees(unittest.TestCase):
         self.assertTrue(any("nix-store --add-root" in c["argv"][-1] and TREE["name"] in c["argv"][-1] for c in ssh))
         self._no_token_over_ssh(ssh)
 
-    def test_store_path_mismatch_fails_and_does_not_pin(self):
+    def test_store_path_mismatch_warns_continues_and_does_not_pin(self):
+        # A tree is used only by gamebox's home-manager closure, so a failure
+        # seeding it must not stop the fleet reboot: warn and carry on.
         wrong = "/nix/store/55555555555555555555555555555555-source"
         rc, ssh, downloads, _, http = self._run(json.dumps([TREE]), add_path=wrong)
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 0)
         self.assertEqual(len(downloads), 1)
         self.assertFalse(any("nix-store --add-root" in c["argv"][-1] and TREE["name"] in c["argv"][-1] for c in ssh))
+        self.assertEqual(len(alert_posts(http)), 1)
+        body = json.dumps(alert_posts(http)[0])
+        self.assertIn("warning", body)
+        self.assertIn(TREE["name"], body)
+
+    def test_tree_download_failure_warns_and_continues(self):
+        rc, ssh, downloads, _, http = self._run(json.dumps([TREE]), download_rc=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(downloads), 1)
+        self.assertFalse(any("nix store add" in c["argv"][-1] for c in ssh))
+        self.assertEqual(len(alert_posts(http)), 1)
+        self.assertIn(TREE["name"], json.dumps(alert_posts(http)[0]))
+
+    def test_failed_pin_of_a_seeded_tree_is_alerted_not_ignored(self):
+        rc, ssh, downloads, _, http = self._run(json.dumps([TREE]), valid_on_gamebox=True, pin_rc=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(downloads, [])
+        self.assertEqual(len(alert_posts(http)), 1)
+        body = json.dumps(alert_posts(http)[0])
+        self.assertIn("warning", body)
+        self.assertIn(TREE["name"], body)
+
+    def test_one_failing_tree_does_not_stop_the_next(self):
+        other = dict(TREE, name="ask-question-src-" + "c" * 40, repo="chatgpt-relay", rev="c" * 40)
+        rc, ssh, downloads, _, http = self._run(
+            json.dumps([TREE, other]), download_rc_by_repo={"teamclaude-private": 1}
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(downloads), 2)
+        self.assertTrue(any("nix store add --mode nar" in c["argv"][-1] for c in ssh))
         self.assertEqual(len(alert_posts(http)), 1)
 
     def test_rev_without_privatetrees_attribute_is_tolerated(self):

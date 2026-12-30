@@ -34,7 +34,8 @@ elevation window.
 | `hosts/Y0FMQX93RR-2/` (nix.conf, /etc/bashrc, /etc/shells, login shell, nix-daemon, nix-gc, sudoers) | `darwin-switch` | Yes: run it inside an Admin By Request window |
 | `flake.lock` | both, `home-switch` first | the second one |
 
-`home-switch` = `cfp-prefetch-darwin`, then
+`home-switch` = `nix run DIR#cfp-prefetch-darwin` (the seeder of the flake being
+deployed, not the installed one), then
 `home-manager switch --flake ~/Code/workstation#Y0FMQX93RR-2 -b hm-backup`
 (standalone `homeConfigurations.Y0FMQX93RR-2`).
 `darwin-switch` = `sudo darwin-rebuild switch --flake ~/Code/workstation#Y0FMQX93RR-2`
@@ -55,7 +56,8 @@ The one-time move from the old combined (module) setup, and its rollback, is
 
 ### macOS: the cfp asset and private source trees must be seeded before a home build
 
-`home-switch` runs `cfp-prefetch-darwin` for you and stops if it fails;
+`home-switch` runs `cfp-prefetch-darwin` from the flake being deployed for you
+and stops if it fails;
 `darwin-switch` runs it best-effort (cfp is no longer in the system closure).
 The rest of this section is why the seed exists.
 
@@ -229,6 +231,18 @@ The token (`/run/secrets/github_api_token`) needs `contents:read` on
 `claude-failover-proxy`, `chatgpt-relay` and `teamclaude-private`. Same for
 `switch-impact.sh`, `nix build .#nixosConfigurations...` and
 `nix flake check`, which build the same closure as you.
+
+The unattended paths run the seeder **from the flake they are about to build**
+(`nix run <flake>#cfp-prefetch -- --flake <flake>`), not the installed
+`cfp-prefetch`, which comes from the previous switch and may not know a pin or
+attribute the new tree brings: `pull-workstation` (before its home-manager
+switch; a seeding failure is logged and does not stop a switch whose private
+paths are already valid, the build itself decides) and the `weekly-reboot`
+pre-build. gamebox has no GitHub credential and installs no ask-question: its
+`cfp-prefetch` sets `services.cfp-prefetch.seededRemotely`, so an unseeded
+teamclaude tree there warns instead of failing the unit, and `weekly-reboot`
+seeds it from devbox (a failure there is a warning alert, not a stopped fleet
+reboot; the release assets still stop it).
 
 ### `switch` restarts units you stopped by hand, and `dry-activate` won't warn you
 

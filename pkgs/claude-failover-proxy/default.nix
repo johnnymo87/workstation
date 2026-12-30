@@ -168,11 +168,26 @@ let
   #   nix store add --mode nar --name source <dir>
   # which lands on exactly the path fetchFromGitHub's output hash names; the
   # store name is always `source`, so `name` here is only a unique label for GC
-  # roots and temp dirs. The list is the same on every system.
-  privateTrees = map (pkg: pkg.passthru.privateTree) [
-    (callPackage ../ask-question { })
-    (callPackage ../teamclaude { })
-  ];
+  # roots and temp dirs.
+  #
+  # PER SYSTEM, and only what that system's hosts install, because every host
+  # that runs cfp-prefetch tries to seed everything listed for it:
+  #   aarch64-linux (devbox, cloudbox): ask-question (home.base.nix) and
+  #     teamclaude (home.devbox.nix, cloudbox's teamclaude.service);
+  #   x86_64-linux (gamebox): teamclaude only (users/dev/home.gamebox.nix);
+  #     it does not install ask-question, and it holds no GitHub credential --
+  #     weekly-reboot seeds its trees from devbox;
+  #   aarch64-darwin (the Mac): both, which has a token in the Keychain.
+  # Add a package to a system's list when a host of that system starts using it.
+  privateTreesBySystem = {
+    "aarch64-linux" = [ askQuestion teamclaude ];
+    "aarch64-darwin" = [ askQuestion teamclaude ];
+    "x86_64-linux" = [ teamclaude ];
+  };
+  askQuestion = callPackage ../ask-question { };
+  teamclaude = callPackage ../teamclaude { };
+  privateTrees = map (pkg: pkg.passthru.privateTree)
+    (privateTreesBySystem.${stdenv.hostPlatform.system} or [ ]);
 
   shaper = stdenv.mkDerivation {
     pname = "cfp-shaper";

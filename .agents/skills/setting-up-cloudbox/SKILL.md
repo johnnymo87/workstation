@@ -73,6 +73,8 @@ gcloud compute instances describe cloudbox \
 
 ## Step 3: Run nixos-anywhere
 
+First seed the private release assets and source trees into the store of the machine that builds the system (the one running this command, unless you pass `--build-on remote`, which has no credential), or the build 404s on api.github.com: `nix run .#cfp-prefetch -- --flake .` (needs a GitHub token; see the rebuilding skill).
+
 ```bash
 nix run github:nix-community/nixos-anywhere -- \
   --flake .#cloudbox \

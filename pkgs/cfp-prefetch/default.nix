@@ -43,6 +43,13 @@
 # by dev on cloudbox and devbox), `gh auth token`. It is passed to `gh` in its
 # environment only, never written to disk or to the store.
 #
+# == Hosts without a credential (--trees-seeded-remotely) ==
+# gamebox holds no GitHub token; weekly-reboot seeds its trees from devbox
+# (the bytes cross ssh). Its cfp-prefetch.service therefore passes
+# --trees-seeded-remotely (modules/cfp-prefetch.nix, option seededRemotely): an
+# unseeded TREE with no token is then a warning in the log, not a failed unit.
+# Release assets and every host without the flag keep failing loudly.
+#
 # == When it runs ==
 #   - cfp-prefetch.timer (modules/cfp-prefetch.nix), hourly and at boot, as
 #     dev, against the root checkout ~/projects/workstation, so an auto-bump
@@ -51,6 +58,12 @@
 #     checkout does not have yet (a worktree carrying a bump):
 #       cfp-prefetch --flake .
 #     then `sudo nixos-rebuild switch --flake .#$(hostname)`.
+# The unattended callers that switch to a new checkout (pull-workstation, the
+# weekly-reboot pre-build, and on the Mac home-switch) run the seeder FROM THE
+# CHECKOUT THEY ARE ABOUT TO BUILD -- `nix run <flake>#cfp-prefetch -- --flake
+# <flake>` -- not the installed copy, which is from the previous switch and may
+# not know a pin or an attribute the new tree brings. The seeder itself needs no
+# private source to build.
 # Without a seed the build fails with a 404 from api.github.com in the fetch of
 # claude-failover-proxy-<ver>-linux-arm64 (or cfp-shaper-..., or a source tree
 # such as ask-question's or teamclaude's): nothing is activated, and running
@@ -80,12 +93,19 @@ writeShellApplication {
 
   text = ''
     flake="''${HOME}/projects/workstation"
+    remote_seeded=0
 
     while [ $# -gt 0 ]; do
       case "$1" in
         --flake) flake="$2"; shift 2 ;;
+        --trees-seeded-remotely) remote_seeded=1; shift ;;
         -h|--help)
-          echo "usage: cfp-prefetch [--flake DIR]"
+          echo "usage: cfp-prefetch [--flake DIR] [--trees-seeded-remotely]"
+          echo
+          echo "--trees-seeded-remotely: this host holds no GitHub credential and its"
+          echo "source trees are seeded from another host (weekly-reboot does gamebox's)."
+          echo "An unseeded tree with no token then only logs a warning. Release assets"
+          echo "and every host without the flag still fail when they cannot be seeded."
           echo
           echo "Seeds the private claude-failover-proxy / cfp-shaper release assets"
           echo "and the private source trees (ask-question, teamclaude) for this"
@@ -117,19 +137,23 @@ writeShellApplication {
     }
 
     token=""
-    get_token() {
+    # find_token sets $token and returns 0, or returns 1 when no credential is
+    # reachable. need_token is the strict form: no credential is an error.
+    find_token() {
       [ -n "$token" ] && return 0
       if [ -n "''${GH_TOKEN:-}" ]; then token="$GH_TOKEN"
       elif [ -n "''${GITHUB_TOKEN:-}" ]; then token="$GITHUB_TOKEN"
       elif [ -r /run/secrets/github_api_token ]; then token="$(cat /run/secrets/github_api_token)"
       else token="$(gh auth token 2>/dev/null || true)"
       fi
-      if [ -z "$token" ]; then
-        echo "cfp-prefetch: no GitHub token (GH_TOKEN, GITHUB_TOKEN, /run/secrets/github_api_token, gh auth)." >&2
-        echo "  It needs contents:read on johnnymo87/claude-failover-proxy," >&2
-        echo "  johnnymo87/chatgpt-relay and johnnymo87/teamclaude-private." >&2
-        exit 1
-      fi
+      [ -n "$token" ]
+    }
+    need_token() {
+      find_token && return 0
+      echo "cfp-prefetch: no GitHub token (GH_TOKEN, GITHUB_TOKEN, /run/secrets/github_api_token, gh auth)." >&2
+      echo "  It needs contents:read on johnnymo87/claude-failover-proxy," >&2
+      echo "  johnnymo87/chatgpt-relay and johnnymo87/teamclaude-private." >&2
+      exit 1
     }
 
     tmp="$(mktemp -d)"
@@ -151,7 +175,7 @@ writeShellApplication {
         continue
       fi
 
-      get_token
+      need_token
       echo "cfp-prefetch: fetching $name"
       # The asset endpoint serves raw bytes only with this Accept header.
       if ! GH_TOKEN="$token" gh api "$url" -H "Accept: application/octet-stream" > "$tmp/$name"; then
@@ -200,7 +224,16 @@ writeShellApplication {
           continue
         fi
 
-        get_token
+        if ! find_token; then
+          if [ "$remote_seeded" = 1 ]; then
+            # Not an error here: this host is seeded from another one, and the
+            # weekly-reboot pre-build does it. Say so, loudly, and go on.
+            echo "cfp-prefetch: WARNING: source tree $name is not seeded and this host has no GitHub credential;" >&2
+            echo "  it is seeded remotely (weekly-reboot pre-build), so this is not a failure." >&2
+            continue
+          fi
+          need_token
+        fi
         echo "cfp-prefetch: fetching source tree $name"
         mkdir -p "$tmp/$name"
         if ! GH_TOKEN="$token" gh api "repos/$owner/$repo/tarball/$rev" > "$tmp/$name.tar.gz"; then
