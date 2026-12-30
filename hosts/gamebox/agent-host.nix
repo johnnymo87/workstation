@@ -71,6 +71,14 @@ in
     pigeon_goose_acp_token = devSecret;
   };
 
+  # The tools agents and their skills expect, and node for pigeon's `npm ci` (the
+  # same package the daemon runs, so better-sqlite3 matches). nix-ld lets
+  # prebuilt npm and Python binaries run.
+  environment.systemPackages = with pkgs; [
+    fd fzf gcc gnumake jq nodejs python314 ripgrep unzip uv wget
+  ];
+  programs.nix-ld.enable = true;
+
   # Not a secret: a made-up value on goose's mask list, so that `cat` of this
   # file in a goose session shows whether masking works.
   environment.etc."goose/mask-canary".text = builtins.hashString "sha256" "goose mask canary";
@@ -82,11 +90,12 @@ in
     after = [ "network-online.target" "cfp-shaper.service" ];
 
     # Bouncing kills in-flight turns, so do NOT restart on unrelated rebuilds.
-    # See hosts/cloudbox/configuration.nix for full rationale.
+    # This host has no nightly reset: a changed environment, or a new or rotated
+    # secret, reaches goose and its tool shells only at the weekly reboot or
+    # `sudo systemctl restart goose-serve`.
     restartIfChanged = false;
 
-    # Full path so tools spawned by goose's developer extension have access
-    # to all standard CLI tools, matching cloudbox.
+    # Full path so goose's tool shells find the system and profile packages.
     path = [ "/run/wrappers" config.system.path "/home/dev/.nix-profile" "/home/dev/.local" ];
 
     serviceConfig = {
@@ -129,7 +138,7 @@ in
       # Tool commands no longer live in this cgroup, so stopping the unit no
       # longer kills them; without this they would outlive goose and the turn
       # that started them. Stopping every goose-agent scope keeps the
-      # pre-6w7i.7 semantics on every stop or restart (deploy, crash, nightly).
+      # pre-6w7i.7 semantics on every stop or restart.
       # The SCOPES, not the slice: a slice with a stop job still queued makes
       # systemd refuse new scopes in it, which would fail goose's first tool
       # calls after the restart. Scopes carry TimeoutStopSec=30 (the wrapper),
@@ -173,9 +182,9 @@ in
 
         # The APPROVED goose, not the pin: /var/lib/goose/current (L6,
         # modules/goose-current.nix). A merged pkgs/goose bump does not reach
-        # this serve until goose-link moves the link (the cutover, or
-        # `sudo goose-link rollback`), so a nightly or crash restart reruns the
-        # binary that was running. `goose-link status` compares it to the pin.
+        # this serve until `sudo goose-link pinned` moves the link (gamebox has no
+        # goose-cutover), so a reboot or crash restart reruns the binary that was
+        # running. `goose-link status` compares it to the pin.
         goose=/var/lib/goose/current/bin/goose
         if [ ! -x "$goose" ]; then
           echo "goose-serve: $goose missing or not executable (see modules/goose-current.nix; sudo goose-link status)" >&2
@@ -186,12 +195,15 @@ in
       Restart = "always";
       RestartSec = 5;
 
-      # MEMORY CAP. 15 GiB host shared with three em-ci runners (5 GiB caps, ~2 GiB
-      # anon each in practice) and, at times, a game. goose itself needs about
-      # 1-3 GiB; tool commands are not in this cgroup but in goose-agent.slice
-      # (6G, lib/goose-agent.nix). The caps do not add up to less than the host:
-      # when RAM runs out the kernel takes CI first (OOMScoreAdjust 800), then a
-      # goose tool command (500), and goose (0) last.
+      # MEMORY CAP. The 15 GiB host is shared with three em-ci runners (5 GiB
+      # caps; heaviest jobs measured at 3-4 GiB anon) and, at times, a game. goose
+      # itself holds 1-2 GiB; tool commands are not in this cgroup but in
+      # goose-agent.slice (5G, lib/goose-agent.nix). Three heavy CI jobs plus a
+      # heavy agent build do exceed RAM: the host then swaps (24 GiB, zram first),
+      # so everything slows down, CI included. Only with swap nearly full does the
+      # kernel kill, CI first (OOMScoreAdjust 800), then a goose tool command
+      # (500), goose (0) last. If CI gets slow or flaky under agent load, shrink
+      # the slice. The stream pause (em-ci-pause.nix) stops CI, not agents.
       # Max-only, no MemoryHigh, and OOMPolicy=continue, as on devbox (see the
       # comments there).
       MemoryMax = "4G";
@@ -202,8 +214,9 @@ in
     };
   };
 
-  # The checkout and its node_modules are set up by hand once (`npm ci` in
-  # ~/projects/pigeon). Logs: journalctl --namespace=pigeon -u pigeon-daemon
+  # The checkout and its node_modules are set up by hand once: clone
+  # ~/projects/pigeon, `npm ci` there, `sudo systemctl start pigeon-daemon` (an
+  # unmet ConditionPathExists is not retried). Logs: journalctl --namespace=pigeon -u pigeon-daemon
   # (devbox's unit explains the namespace).
   systemd.services.pigeon-daemon = {
     description = "Pigeon daemon service";
@@ -233,7 +246,7 @@ in
         "PIGEON_LAUNCH_DEFAULT_BACKEND=goose"
         # Swarm relay and remote launch; hosts/devbox/configuration.nix says
         # what each line grants. A machine listed in LAUNCH_FROM may start a
-        # session, so run anything as dev, here.
+        # session here, which can run anything as dev, and dev has passwordless sudo.
         "PIGEON_SWARM_RELAY_ACCEPT_FROM=cloudbox,devbox,macbook"
         "PIGEON_SWARM_RELAY_SEND=1"
         "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,devbox,macbook"

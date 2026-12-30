@@ -16,9 +16,9 @@
 #     10G cap gave goose AND its tools until now. The slice sits inside
 #     user-1000.slice's 20G, so goose tools now share that bound with the
 #     opencode serves instead of adding 10G beside it.
-#   gamebox (15G): 5G/1G per command, 6G/2G aggregate, next to goose-serve's own
-#     4G. Shared with three em-ci runners, which the kernel kills first
-#     (OOMScoreAdjust 800) when the host runs out. user-1000.slice is uncapped.
+#   gamebox (15G): 4G/1G per command, 5G/1G aggregate, next to goose-serve's own
+#     4G. Small because three em-ci runners share the host (sizing notes in
+#     hosts/gamebox/agent-host.nix). user-1000.slice is uncapped there.
 #   TasksMax: tool commands also left goose-serve's TasksMax (77020) for
 #     user-1000.slice's pids.max (4096 cloudbox, 2048 devbox), shared with
 #     logins, tmux, honkd, bazel and oc-agent. A fork bomb in one tool command
@@ -42,10 +42,10 @@
       sliceTasksMax = 1024;
     };
     gamebox = {
-      scopeMemoryMax = "5G";
+      scopeMemoryMax = "4G";
       scopeMemorySwapMax = "1G";
-      sliceMemoryMax = "6G";
-      sliceMemorySwapMax = "2G";
+      sliceMemoryMax = "5G";
+      sliceMemorySwapMax = "1G";
       sliceTasksMax = 1024;
     };
   };

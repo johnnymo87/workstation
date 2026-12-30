@@ -265,12 +265,12 @@ above is convention only.
 Check which machine you are on before acting on host-specific guidance:
 
 ```bash
-hostname                   # devbox | cloudbox | <macOS hostname>
+hostname                   # devbox | cloudbox | gamebox | <macOS hostname>
 ```
 
 The repo-level `AGENTS.md` (in any workstation checkout) has a full host
 table mapping hostnames to flake targets and rebuild commands. Don't assume
-"devbox" — `cloudbox` and `devbox` are both NixOS hosts running on `dev@` and
+"devbox" — `cloudbox`, `devbox` and `gamebox` are all NixOS hosts running on `dev@` and
 look identical from inside an agent session.
 
 ## Secrets in bash sessions
