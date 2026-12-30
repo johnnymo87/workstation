@@ -1975,7 +1975,7 @@ Check:
 
   services.weeklyReboot = {
     enable = true;
-    timersEnable = false;
+    timersEnable = true;
     role = "devbox";
     emHookEnabled = false;
   };
