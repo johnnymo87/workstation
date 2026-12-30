@@ -534,7 +534,10 @@ in
         # launched session reports back by swarm. Every launch posts a notice to
         # #alerts from this machine. Rollback: delete both lines and rebuild;
         # launches queued for this machine return to their requesters as never_collected.
-        "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,macbook,gamebox"
+        # gamebox is left out until Jonathan decides (workstation-qay9.4): cloudbox and
+        # macbook accept launches from devbox and there is no hop limit, so a launch
+        # from gamebox to here would also reach a shell on those work machines.
+        "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,macbook"
         "PIGEON_REMOTE_LAUNCH_SEND=1"
       ];
       ExecStart = "${pkgs.writeShellScript "pigeon-daemon-start" ''

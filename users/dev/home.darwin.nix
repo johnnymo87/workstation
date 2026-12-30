@@ -1036,7 +1036,7 @@ lib.mkIf isDarwin {
           # SHARED_KEY_REFUSED_MACHINES (per-machine keys). Rollback: delete both
           # lines and rebuild; queued relays then come back to their senders as
           # delivery.failed (never_collected), nothing is lost silently.
-          PIGEON_SWARM_RELAY_ACCEPT_FROM = "cloudbox,devbox,gamebox";
+          PIGEON_SWARM_RELAY_ACCEPT_FROM = "cloudbox,devbox";
           PIGEON_SWARM_RELAY_SEND = "1";
           # Remote launch (pigeon-k0qn.18, switched to goose in pigeon#272).
           # FROM: machines whose agents may start a fresh headless goose
@@ -1048,8 +1048,6 @@ lib.mkIf isDarwin {
           # a notice to #alerts from this machine. Rollback: delete both lines
           # and rebuild; launches queued for this machine return to their requesters
           # as never_collected.
-          # gamebox is left out on purpose: it would get a shell on this work machine
-          # (workstation-qay9.4, Jonathan has not decided).
           PIGEON_REMOTE_LAUNCH_FROM = "cloudbox,devbox";
           PIGEON_REMOTE_LAUNCH_SEND = "1";
           PATH = lib.concatStringsSep ":" [
