@@ -131,7 +131,7 @@ describe("rollbackSubcommand", () => {
     setupHistory(["requestOrgs"]);
     writeFileSync(
       join(serviceDir, "config", "owned-repos.json"),
-      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck"] }),
+      JSON.stringify({ version: 1, repos: ["example-org/mono"], requestOrgs: ["example-org"] }),
     );
 
     // Write ceiling for target
@@ -176,6 +176,24 @@ describe("rollbackSubcommand", () => {
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "image" && c.args[1] === "rm")).toBe(false);
   });
 
+  it("works with the org config secret missing", async () => {
+    const saved = process.env.WORKSTATION_ORG_CONFIG;
+    process.env.WORKSTATION_ORG_CONFIG = join(tempDir, "no-such-org-config");
+    try {
+      setupDeployed(targetSha);
+      setupHistory(["requestOrgs"]);
+      const { exec } = makeMockExec();
+      const record = await rollbackSubcommand({
+        serviceDir,
+        env: { serviceDir, exec, healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
+      });
+      expect(record.sha).toBe(targetSha);
+    } finally {
+      if (saved === undefined) delete process.env.WORKSTATION_ORG_CONFIG;
+      else process.env.WORKSTATION_ORG_CONFIG = saved;
+    }
+  });
+
   it("warns if ceiling file is absent on rollback", async () => {
     setupDeployed(targetSha);
     setupHistory(["requestOrgs"]);
@@ -196,7 +214,7 @@ describe("rollbackSubcommand", () => {
     const ownedFile = join(serviceDir, "config", "owned-repos.json");
     writeFileSync(
       ownedFile,
-      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck", "blueapron"] }),
+      JSON.stringify({ version: 1, repos: ["example-org/mono"], requestOrgs: ["example-org", "other-org"] }),
     );
 
     const { exec } = makeMockExec();
@@ -220,7 +238,7 @@ describe("rollbackSubcommand", () => {
     expect(record.sha).toBe(targetSha);
     const updatedOwned = JSON.parse(readFileSync(ownedFile, "utf-8"));
     expect(updatedOwned.requestOrgs).toBeUndefined();
-    expect(updatedOwned.repos).toEqual(["food-truck/mono"]);
-    expect(logs.some((l) => l.includes("lgtm-mono owned --write --request-orgs food-truck,blueapron"))).toBe(true);
+    expect(updatedOwned.repos).toEqual(["example-org/mono"]);
+    expect(logs.some((l) => l.includes("lgtm-mono owned --write --request-orgs example-org,other-org"))).toBe(true);
   });
 });

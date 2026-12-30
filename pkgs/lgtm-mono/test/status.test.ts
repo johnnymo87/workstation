@@ -39,6 +39,23 @@ describe("statusSubcommand", () => {
     expect(res.lockHolder).toBeNull();
   });
 
+  it("works with the org config secret missing", async () => {
+    const saved = process.env.WORKSTATION_ORG_CONFIG;
+    process.env.WORKSTATION_ORG_CONFIG = join(tempDir, "no-such-org-config");
+    try {
+      const exec: ExecFn = vi.fn(async (cmd: string) => {
+        if (cmd === "systemctl") return { exitCode: 0, stdout: "active\n", stderr: "" };
+        return { exitCode: 1, stdout: "", stderr: "" };
+      });
+      const res = await statusSubcommand({ serviceDir, env: { serviceDir, exec } });
+      expect(res.service).toBe("active");
+      expect(res.deployed).toBeNull();
+    } finally {
+      if (saved === undefined) delete process.env.WORKSTATION_ORG_CONFIG;
+      else process.env.WORKSTATION_ORG_CONFIG = saved;
+    }
+  });
+
   it("reports deployed, owned, ceiling count, service, container, and lock holder", async () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
     writeFileSync(
@@ -56,7 +73,7 @@ describe("statusSubcommand", () => {
     mkdirSync(join(serviceDir, "config"), { recursive: true });
     writeFileSync(
       join(serviceDir, "config", "owned-repos.json"),
-      JSON.stringify({ version: 1, repos: ["food-truck/mono", "food-truck/tempo"] }),
+      JSON.stringify({ version: 1, repos: ["example-org/mono", "example-org/tempo"] }),
     );
 
     writeFileSync(
@@ -79,7 +96,7 @@ describe("statusSubcommand", () => {
       });
 
       expect(res.deployed?.sha).toBe(sha);
-      expect(res.owned?.repos).toEqual(["food-truck/mono", "food-truck/tempo"]);
+      expect(res.owned?.repos).toEqual(["example-org/mono", "example-org/tempo"]);
       expect(res.service).toBe("active");
       expect(res.container).toBe("running lgtm-mono:0123456789ab");
       expect(res.ceilingReposCount).toBe(3);

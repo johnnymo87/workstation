@@ -194,7 +194,11 @@ class TestMainExportAndImportRoundTrip(unittest.TestCase):
         self.assertEqual(rc, 0)
 
         db_path = os.path.join(self.tmpdir.name, "ledger.db")
-        res = llm_ledger.import_remote(db_path=db_path, repo_dir=self.repo, local_host="cloudbox")
+        org_config = os.path.join(self.tmpdir.name, "org_config")
+        with open(org_config, "w") as f:
+            json.dump({"enterprise_seat_domains": ["@seat.example.com"]}, f)
+        with mock.patch.dict(os.environ, {"WORKSTATION_ORG_CONFIG": org_config}):
+            res = llm_ledger.import_remote(db_path=db_path, repo_dir=self.repo, local_host="cloudbox")
         self.assertEqual(res["files"], 1)
         self.assertEqual(res["rows"], 2)
         self.assertEqual(res["malformed"], 0)

@@ -10,14 +10,22 @@ describe("deploySubcommand", () => {
 
   const fullSha = "0123456789abcdef0123456789abcdef01234567";
   const sha12 = "0123456789ab";
+  let orgConfigFile: string;
+  let savedOrgConfigEnv: string | undefined;
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), "lgtm-mono-deploy-test-"));
     serviceDir = join(tempDir, "service");
     mkdirSync(serviceDir, { recursive: true });
+    orgConfigFile = join(tempDir, "org_config");
+    writeFileSync(orgConfigFile, JSON.stringify({ mono_repo: "example-org/mono", lgtm_tree: "services/review" }));
+    savedOrgConfigEnv = process.env.WORKSTATION_ORG_CONFIG;
+    process.env.WORKSTATION_ORG_CONFIG = orgConfigFile;
   });
 
   afterEach(() => {
+    if (savedOrgConfigEnv === undefined) delete process.env.WORKSTATION_ORG_CONFIG;
+    else process.env.WORKSTATION_ORG_CONFIG = savedOrgConfigEnv;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -38,7 +46,7 @@ describe("deploySubcommand", () => {
         }
       }
 
-      if (cmd === "gh" && args[1] === "repos/food-truck/mono/commits/main") {
+      if (cmd === "gh" && args[1] === "repos/example-org/mono/commits/main") {
         return { exitCode: 0, stdout: `${fullSha}\n`, stderr: "" };
       }
       if (cmd === "gh" && args[1]?.includes("compare")) {
@@ -57,7 +65,7 @@ describe("deploySubcommand", () => {
       if (cmd === "bash") {
         if (args.some((a) => a.includes("archive"))) {
           const buildDir = args[args.length - 1];
-          stagedTreeDir = join(buildDir, "wonder", "ai", "lgtm");
+          stagedTreeDir = join(buildDir, ...args[args.length - 2].split("/"));
           mkdirSync(stagedTreeDir, { recursive: true });
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -77,7 +85,7 @@ describe("deploySubcommand", () => {
           mkdirSync(join(stagedTreeDir, "ceiling"), { recursive: true });
           writeFileSync(
             join(stagedTreeDir, "ceiling", "lgtm.json"),
-            JSON.stringify({ repos: { "food-truck/mono": {} } }),
+            JSON.stringify({ repos: { "example-org/mono": {} } }),
           );
           hooks.onTar?.(stagedTreeDir);
         }
@@ -148,6 +156,62 @@ describe("deploySubcommand", () => {
         expect(c.options?.env?.GIT_NO_REPLACE_OBJECTS).toBe("1");
       }
     }
+  });
+
+  it("takes the remote, both gh api calls and the archive path from the org config", async () => {
+    writeFileSync(orgConfigFile, JSON.stringify({ mono_repo: "other-org/monorepo", lgtm_tree: "apps/lgtm-review" }));
+    const { exec, calls } = makeMockExec({
+      "repos/other-org/monorepo/commits/main": { exitCode: 0, stdout: `${fullSha}\n` },
+    });
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: [] }));
+
+    await deploySubcommand({
+      serviceDir,
+      env: { serviceDir, exec, healthCheckPollIntervalMs: 10, healthCheckStableWindowSec: 0 },
+    });
+
+    const originUrl = calls.find((c) => c.cmd === "git" && c.args.includes("remote.origin.url"));
+    expect(originUrl?.args).toContain("https://github.com/other-org/monorepo.git");
+    const ghCalls = calls.filter((c) => c.cmd === "gh").map((c) => c.args[1]);
+    expect(ghCalls).toEqual([
+      "repos/other-org/monorepo/commits/main",
+      `repos/other-org/monorepo/compare/${fullSha}...main`,
+    ]);
+    const archive = calls.find((c) => c.cmd === "bash" && c.args.some((a) => a.includes("archive")));
+    expect(archive).toBeDefined();
+    // The tree is a positional argument of bash -c, never spliced into the script; buildDir stays last.
+    expect(archive!.args[1]).not.toContain("apps/lgtm-review");
+    expect(archive!.args[1]).toContain('archive "$2" "$3" | tar -x -C "$4"');
+    expect(archive!.args.slice(2, 6)).toEqual(["_", join(serviceDir, "mono.git"), fullSha, "apps/lgtm-review"]);
+    expect(archive!.args[archive!.args.length - 1]).toMatch(new RegExp(`/build/${sha12}\\.[0-9a-f]{8}$`));
+    // The port-test container is pointed at the tree inside the export.
+    const pt = calls.find((c) => c.cmd === "bash" && c.args.some((a) => a.includes("port-test-container.sh")));
+    expect(pt!.args[pt!.args.indexOf("--tree") + 1]).toMatch(/\/build\/[^/]+\/apps\/lgtm-review$/);
+  });
+
+  it("reads the org config before any side effect, via env.orgConfigPath too", async () => {
+    const { exec, calls } = makeMockExec();
+    const missing = join(tempDir, "no-such-org-config");
+    await expect(
+      deploySubcommand({ sha: fullSha, serviceDir, env: { serviceDir, exec, orgConfigPath: missing } }),
+    ).rejects.toThrow(`org config: key 'mono_repo' cannot be read: the org config file is missing or unreadable (ENOENT) (file ${missing})`);
+    expect(calls).toEqual([]);
+    expect(existsSync(join(serviceDir, "mono.git"))).toBe(false);
+  });
+
+  it.each([
+    ["is not valid JSON", "{not json", /key 'mono_repo' cannot be read: the org config file is not valid JSON/],
+    ["lacks lgtm_tree", JSON.stringify({ mono_repo: "example-org/mono" }), /key 'lgtm_tree' is missing/],
+    ["has a traversing lgtm_tree", JSON.stringify({ mono_repo: "example-org/mono", lgtm_tree: "../x" }), /key 'lgtm_tree' must be a relative path/],
+    ["has a bad mono_repo", JSON.stringify({ mono_repo: "no-slash", lgtm_tree: "a/b" }), /key 'mono_repo' must look like/],
+  ])("deploy fails loudly, before git init, when the org config %s", async (_name, body, re) => {
+    writeFileSync(orgConfigFile, body);
+    const { exec, calls } = makeMockExec();
+    await expect(deploySubcommand({ sha: fullSha, serviceDir, env: { serviceDir, exec } })).rejects.toThrow(re);
+    await expect(deploySubcommand({ sha: fullSha, serviceDir, env: { serviceDir, exec } })).rejects.toThrow(orgConfigFile);
+    expect(calls).toEqual([]);
+    expect(existsSync(join(serviceDir, "mono.git"))).toBe(false);
   });
 
   it("fails if git config fails", async () => {
@@ -270,7 +334,7 @@ describe("deploySubcommand", () => {
         serviceDir,
         env: { serviceDir, exec },
       }),
-    ).rejects.toThrow(/predates container\/ \(food-truck\/mono#6375\); to go back to the retained previous image use 'lgtm-mono rollback'/);
+    ).rejects.toThrow(/^mono 0123456789abcdef0123456789abcdef01234567 predates container\/; to go back to the retained previous image use 'lgtm-mono rollback'$/);
   });
 
   it("builds with -f container/Dockerfile and context = tree, writes deployed-ceiling.json", async () => {
@@ -301,13 +365,13 @@ describe("deploySubcommand", () => {
     const shaCeilingFile = join(serviceDir, "ceilings", `${sha12}.json`);
     expect(existsSync(shaCeilingFile)).toBe(true);
     expect(JSON.parse(readFileSync(shaCeilingFile, "utf-8"))).toEqual({
-      repos: { "food-truck/mono": {} },
+      repos: { "example-org/mono": {} },
     });
 
     const ceilingFile = join(serviceDir, "deployed-ceiling.json");
     expect(existsSync(ceilingFile)).toBe(true);
     expect(JSON.parse(readFileSync(ceilingFile, "utf-8"))).toEqual({
-      repos: { "food-truck/mono": {} },
+      repos: { "example-org/mono": {} },
     });
 
     const deployedFile = join(serviceDir, "deployed.json");

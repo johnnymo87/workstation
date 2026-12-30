@@ -119,7 +119,7 @@ in
       TimeoutStartSec = 60;
       ExecStart = alert {
         name = "lgtm-mono";
-        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha whose service directory already has container/Dockerfile>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha whose service directory already has container/Dockerfile>; stop everything: lgtm-mono-kill-switch stop --reason <text>. If the journal names org_config or google_cloud_project, fix that secret instead: rollback and deploy will not help.";
       };
     };
   };

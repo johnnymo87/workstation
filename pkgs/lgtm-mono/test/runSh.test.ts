@@ -71,6 +71,16 @@ esac; exit 0`,
     expect(r.stderr).toMatch(/the kill switch is on/);
   });
 
+  it("exits 0 on a present kill switch even with the org config secret and the GCP project file missing", () => {
+    writeFileSync(join(serviceDir, "kill-switch.json"), "{}");
+    env.WORKSTATION_ORG_CONFIG = join(root, "no-such-org-config");
+    env.LGTM_MONO_GCP_PROJECT_SECRET = join(root, "no-such-gcp-project");
+    const r = run();
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/the kill switch is on/);
+    expect(r.stderr).not.toMatch(/org config/);
+  });
+
   it("dies with message naming 'lgtm-mono deploy' if deployed.json is missing", () => {
     const r = run();
     expect(r.status).toBe(1);
@@ -94,7 +104,7 @@ esac; exit 0`,
     );
     writeFileSync(
       join(serviceDir, "config", "owned-repos.json"),
-      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck"] }),
+      JSON.stringify({ version: 1, repos: ["example-org/mono"], requestOrgs: ["example-org"] }),
     );
     const r = run();
     expect(r.status).toBe(1);
@@ -108,7 +118,7 @@ esac; exit 0`,
     );
     writeFileSync(
       join(serviceDir, "config", "owned-repos.json"),
-      JSON.stringify({ version: 1, repos: ["food-truck/mono"], requestOrgs: ["food-truck"] }),
+      JSON.stringify({ version: 1, repos: ["example-org/mono"], requestOrgs: ["example-org"] }),
     );
     // Point GOOSE_LINK to invalid so it fails immediately after capability check
     const r = spawnSync("bash", [scriptPath], {
@@ -154,6 +164,8 @@ describe("run.sh GitHub App token pre-check", () => {
     mkdirSync(join(serviceDir, "config"), { recursive: true });
     mkdirSync(join(serviceDir, "vertex"), { recursive: true });
     mkdirSync(scriptsDir, { recursive: true });
+    writeFileSync(join(root, "org_config"), JSON.stringify({ mono_repo: "example-org/mono", lgtm_slack_channel: "C0TESTCHAN" }));
+    writeFileSync(join(root, "gcp-project"), "example-project\n");
     mkdirSync(tokensDir, { recursive: true });
 
     writeFileSync(slackSecret, "xoxb-test-token\n", { mode: 0o600 });
@@ -204,6 +216,8 @@ esac; exit 0`,
       LGTM_MONO_SKIP_NETWORK_UNIT_CHECK: "1",
       LGTM_MONO_GOOSE_LINK: gooseLink,
       LGTM_MONO_GITHUB_APP_CONFIG: githubAppConfig,
+      WORKSTATION_ORG_CONFIG: join(root, "org_config"),
+      LGTM_MONO_GCP_PROJECT_SECRET: join(root, "gcp-project"),
     };
   });
 
@@ -333,5 +347,180 @@ esac; exit 0`,
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/login must be a valid GitHub App bot login ending in \[bot\]/);
     expect(existsSync(mintMarker)).toBe(false);
+  });
+});
+
+describe("run.sh org config and GCP project", () => {
+  const gooseLink =
+    process.env.LGTM_MONO_TEST_GOOSE_LINK ||
+    (existsSync("/var/lib/goose/current") ? "/var/lib/goose/current" : undefined);
+  let root: string;
+  let serviceDir: string;
+  let orgConfig: string;
+  let gcpProject: string;
+  let dockerArgs: string;
+  let env: NodeJS.ProcessEnv;
+
+  const stub = (name: string, body: string) => {
+    const p = join(root, "bin", name);
+    writeFileSync(p, `#!${bashBin}\n${body}\n`);
+    chmodSync(p, 0o755);
+  };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "lgtm-run-sh-org-test-"));
+    serviceDir = join(root, "service");
+    orgConfig = join(root, "org_config");
+    gcpProject = join(root, "gcp-project");
+    dockerArgs = join(root, "docker-run.args");
+
+    mkdirSync(join(root, "bin"));
+    mkdirSync(join(serviceDir, "config"), { recursive: true });
+    mkdirSync(join(serviceDir, "vertex"), { recursive: true });
+    // Everything run.sh checks before `docker run`.
+    for (const d of [
+      ".local/state/lgtm",
+      ".config/lgtm/tokens",
+      "projects/eng-agent-platform/lanes",
+      ".local/state/lane-maven-renovate",
+      "projects/mono/.git",
+      "feed",
+    ]) {
+      mkdirSync(join(root, d), { recursive: true });
+    }
+    writeFileSync(join(root, "feed", "netrc"), "machine pkgs.dev.azure.com login x password y\n");
+    writeFileSync(join(root, "slack-token"), "xoxb-test-token\n", { mode: 0o600 });
+    writeFileSync(orgConfig, JSON.stringify({ mono_repo: "example-org/mono", lgtm_slack_channel: "C0FROMCONF" }));
+    writeFileSync(gcpProject, "  example-project-from-file \n\n");
+    writeFileSync(join(serviceDir, "deployed.json"), JSON.stringify({ image: "lgtm-mono:test", capabilities: [] }));
+    writeFileSync(join(serviceDir, "config", "owned-repos.json"), JSON.stringify({ version: 1, repos: ["example-org/mono"] }));
+    writeFileSync(
+      join(serviceDir, "vertex", "token.json"),
+      JSON.stringify({ access_token: "ya29.fresh", expires_at: Math.floor(Date.now() / 1000) + 3600 }),
+    );
+
+    stub(
+      "docker",
+      `case "$1" in
+  network) echo "br-lgtm-mono false false"; exit 0 ;;
+  image) exit 0 ;;
+  run) printf '%s\\n' "$@" > ${JSON.stringify(dockerArgs)}; exit 0 ;;
+esac; exit 0`,
+    );
+    stub("systemctl", "exit 0");
+    stub("nix-store", "exit 0");
+
+    env = {
+      PATH: `${join(root, "bin")}:${process.env.PATH}`,
+      HOME: root,
+      LGTM_MONO_SERVICE_DIR: serviceDir,
+      LGTM_MONO_SLACK_SECRET: join(root, "slack-token"),
+      LGTM_MONO_SKIP_NETWORK_UNIT_CHECK: "1",
+      LGTM_MONO_GOOSE_LINK: gooseLink,
+      LGTM_MONO_FEED_DIR: join(root, "feed"),
+      WORKSTATION_ORG_CONFIG: orgConfig,
+      LGTM_MONO_GCP_PROJECT_SECRET: gcpProject,
+    };
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const run = (extraEnv: NodeJS.ProcessEnv = {}) =>
+    spawnSync(bashBin, [scriptPath], { encoding: "utf8", env: { ...env, ...extraEnv }, timeout: 10_000 });
+
+  const dockerRunArgs = () => readFileSync(dockerArgs, "utf8").split("\n");
+
+  it.skipIf(!gooseLink)("passes the Slack channel from the org config and the trimmed project from its file to docker run", () => {
+    const r = run();
+    expect(r.status).toBe(0);
+    const args = dockerRunArgs();
+    expect(args).toContain("LGTM_SLACK_CHANNEL=C0FROMCONF");
+    expect(args).toContain("GOOGLE_CLOUD_PROJECT=example-project-from-file");
+  });
+
+  it.skipIf(!gooseLink)("lets LGTM_MONO_SLACK_CHANNEL and LGTM_MONO_GCP_PROJECT win over the files", () => {
+    rmSync(gcpProject);
+    writeFileSync(orgConfig, JSON.stringify({ mono_repo: "example-org/mono" }));
+    const r = run({ LGTM_MONO_SLACK_CHANNEL: "C0FROMENV", LGTM_MONO_GCP_PROJECT: "project-from-env" });
+    expect(r.status).toBe(0);
+    const args = dockerRunArgs();
+    expect(args).toContain("LGTM_SLACK_CHANNEL=C0FROMENV");
+    expect(args).toContain("GOOGLE_CLOUD_PROJECT=project-from-env");
+  });
+
+  it.skipIf(!gooseLink)("dies naming lgtm_slack_channel when the org config lacks it", () => {
+    writeFileSync(orgConfig, JSON.stringify({ mono_repo: "example-org/mono" }));
+    const r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/lgtm_slack_channel/);
+    expect(r.stderr).toContain(orgConfig);
+    expect(existsSync(dockerArgs)).toBe(false);
+  });
+
+  it.skipIf(!gooseLink)("dies naming mono_repo when the org config lacks it, even with the channel from the environment", () => {
+    writeFileSync(orgConfig, JSON.stringify({ lgtm_slack_channel: "C0FROMCONF" }));
+    const r = run({ LGTM_MONO_SLACK_CHANNEL: "C0FROMENV" });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/mono_repo/);
+    expect(existsSync(dockerArgs)).toBe(false);
+  });
+
+  it.skipIf(!gooseLink)("dies naming the file when the org config is missing, a directory, invalid JSON or not an object", () => {
+    const check = () => {
+      const r = run();
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/lgtm_slack_channel/);
+      expect(r.stderr).toContain(orgConfig);
+      expect(existsSync(dockerArgs)).toBe(false);
+    };
+    rmSync(orgConfig);
+    check();
+    mkdirSync(orgConfig);
+    check();
+    rmSync(orgConfig, { recursive: true });
+    writeFileSync(orgConfig, "{not json");
+    check();
+    writeFileSync(orgConfig, "[]");
+    check();
+  });
+
+  it.skipIf(!gooseLink)("rejects a mono_repo that is not owner/repo, without echoing it", () => {
+    writeFileSync(orgConfig, JSON.stringify({ mono_repo: "just-a-name", lgtm_slack_channel: "C0FROMCONF" }));
+    const r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/mono_repo .* must look like <owner>\/<repo>/);
+    expect(r.stderr).not.toContain("just-a-name");
+  });
+
+  it.skipIf(!gooseLink)("dies naming the GCP project file when it is missing, empty or a directory and no override is set", () => {
+    rmSync(gcpProject);
+    let r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`GCP project file ${gcpProject} is not readable`);
+    writeFileSync(gcpProject, " \n\t\n");
+    r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`GCP project file ${gcpProject} is empty`);
+    rmSync(gcpProject);
+    mkdirSync(gcpProject);
+    r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`GCP project file ${gcpProject} is not readable`);
+    expect(existsSync(dockerArgs)).toBe(false);
+  });
+
+  it.skipIf(!gooseLink)("compares the owned repos with mono_repo for the package-feed check", () => {
+    rmSync(join(root, "feed", "netrc"));
+    // example-org/mono is owned and is the mono repo: the feed credential is required.
+    let r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/is owned but .*feed\/netrc is not readable/);
+    // A different mono repo in the config: the owned repo is not mono, so the missing netrc is fine.
+    writeFileSync(orgConfig, JSON.stringify({ mono_repo: "other-org/monorepo", lgtm_slack_channel: "C0FROMCONF" }));
+    r = run();
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/fine while the mono repo is not owned/);
   });
 });

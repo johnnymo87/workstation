@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The kill switch for lgtm-mono (lgtm-oqw2.35): stop every review, revoke what the reviews could
 # use, and prove nothing still holds a live credential. The runbook that orders these steps, and
-# says what each environment needs, is mono wonder/ai/lgtm/docs/kill-switch.md; this script is
+# says what each environment needs, is docs/kill-switch.md in the lgtm tree of the mono repo; this script is
 # its host half. Run it on the host, as dev (not through sudo: the paths are dev's).
 #
 #   lgtm-mono-kill-switch stop [--reason TEXT]
@@ -37,8 +37,8 @@ SLACK_SECRET="${LGTM_MONO_SLACK_SECRET:-/run/secrets/lgtm_slack_bot_token}"
 GITHUB_API="${LGTM_KILL_GITHUB_API:-https://api.github.com}"
 SLACK_API="${LGTM_KILL_SLACK_API:-https://slack.com/api}"
 FEED_NETRC="${LGTM_MONO_FEED_NETRC:-$HOME/.config/lgtm/mono-feed/netrc}"
-# A harmless authenticated read on the private Maven feed (the artifact whose fetch needs it).
-FEED_PROBE_URL="${LGTM_KILL_FEED_URL:-https://pkgs.dev.azure.com/foodtruckinc/Wonder/_packaging/maven-local/maven/v1/com/wonder/protos/wonder-protos/maven-metadata.xml}"
+# The org config secret (JSON); only `probe` reads it, for lgtm_feed_url, inside cmd_probe.
+ORG_CONFIG="${WORKSTATION_ORG_CONFIG:-/run/secrets/org_config}"
 SUDO="${LGTM_KILL_SUDO-sudo -n}"   # set it empty to run without sudo
 KILL_FILE="$SERVICE_DIR/kill-switch.json"
 MONO_FLAG="$STATE_DIR/mono/goose-review-disabled.json"
@@ -254,6 +254,14 @@ cmd_revoke_slack() {
 fails=0
 row() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == dead ]] || fails=$((fails + 1)); }
 
+# Prints the URL of a harmless authenticated read on the private Maven feed (the artifact whose fetch
+# needs it): LGTM_KILL_FEED_URL, else lgtm_feed_url from the org config secret. Fails, printing
+# nothing, if neither gives one. Never call it at top level: stop and resume must not need the secret.
+feed_probe_url() {
+  if [[ -n "${LGTM_KILL_FEED_URL:-}" ]]; then printf '%s' "$LGTM_KILL_FEED_URL"; return 0; fi
+  jq -er '.lgtm_feed_url | strings | select(length > 0)' "$ORG_CONFIG" 2>/dev/null
+}
+
 cmd_probe() {
   local gh_files=() slack_file="$SLACK_SECRET" feed_file="$FEED_NETRC"
   while (( $# )); do
@@ -331,9 +339,16 @@ cmd_probe() {
   # The PAT goes as an explicit Basic header on stdin (never argv), so a credential that was
   # never sent cannot pass for a revoked one: ADO answers an anonymous request 401 too. Only a
   # 401 to a presented credential is dead; 203 (ADO's anonymous sign-in page) is not an answer.
-  if [[ -r "$feed_file" ]]; then
+  local feed_url=""
+  if ! feed_url="$(feed_probe_url)"; then
+    feed_url=""
+    row "?" "package feed: no feed URL (lgtm_feed_url in $ORG_CONFIG is missing, unreadable or invalid, and LGTM_KILL_FEED_URL is not set); the feed request was skipped"
+  fi
+  if [[ -z "$feed_url" ]]; then
+    :
+  elif [[ -r "$feed_file" ]]; then
     local feed_host feed_login feed_pass
-    feed_host="${FEED_PROBE_URL#https://}"; feed_host="${feed_host%%/*}"
+    feed_host="${feed_url#https://}"; feed_host="${feed_host%%/*}"
     read -r feed_login feed_pass < <(awk -v h="$feed_host" '
       { for (i = 1; i <= NF; i++) {
           if ($i == "machine") { m = ($(i+1) == h) }
@@ -344,7 +359,7 @@ cmd_probe() {
       row "?" "package feed $feed_file: no password for $feed_host"
     else
       code="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$feed_login" "$feed_pass" | base64 -w0)" \
-        | curl -sS -m 20 -o /dev/null -w '%{http_code}' -H @- "$FEED_PROBE_URL" 2>/dev/null || true)"
+        | curl -sS -m 20 -o /dev/null -w '%{http_code}' -H @- "$feed_url" 2>/dev/null || true)"
       case "${code:-000}" in
         200) row LIVE "package feed $feed_file: live" ;;
         401) row dead "package feed $feed_file: 401" ;;

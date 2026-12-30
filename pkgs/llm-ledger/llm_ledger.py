@@ -34,6 +34,12 @@ except ImportError:
     import oc_tags
 
 try:
+    import org_config
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import org_config
+
+try:
     import tool_telemetry
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1958,7 +1964,6 @@ def step_teamclaude_hourly_rollup(
 
 
 ENTERPRISE_SEAT_BACKEND = "enterprise-seat"
-ENTERPRISE_SEAT_DOMAINS: tuple[str, ...] = ("@wonder.com",)
 ENTERPRISE_SEAT_OVERLAP_MS = 300_000
 
 
@@ -1967,7 +1972,7 @@ def is_enterprise_seat_account(account: str | None) -> bool:
     if not account or not isinstance(account, str):
         return False
     low = account.strip().lower()
-    return any(low.endswith(dom) for dom in ENTERPRISE_SEAT_DOMAINS)
+    return any(low.endswith(dom) for dom in org_config.enterprise_seat_domains())
 
 
 def _norm_model_name(model: str | None) -> str:
@@ -1989,12 +1994,17 @@ def step_reclassify_enterprise_seat(
     moves both historical and ongoing usage-seat spend into backend='enterprise-seat'
     while preserving per-session and per-program attribution.
     """
+    domains = org_config.enterprise_seat_domains()
+    if not domains:
+        # An explicit empty list means no account is a usage seat.
+        return 0, set()
+
     state = get_ingest_state(conn)
     watermark = to_int(state.get("enterprise_seat_reclassified_ts")) or 0
     since_ts = max(0, watermark - ENTERPRISE_SEAT_OVERLAP_MS)
 
-    dom_clauses = " OR ".join("lower(tu.account) LIKE ?" for _ in ENTERPRISE_SEAT_DOMAINS)
-    dom_params = [f"%{dom}" for dom in ENTERPRISE_SEAT_DOMAINS]
+    dom_clauses = " OR ".join("lower(tu.account) LIKE ? ESCAPE '\\'" for _ in domains)
+    dom_params = ["%" + org_config.like_escape(dom) for dom in domains]
     tc_rows = conn.execute(
         f"""
         SELECT tu.line_hash, tu.ts, tu.session_id, tu.model, tu.input, tu.output, tu.cache_read,
@@ -2752,6 +2762,8 @@ def run_ingest(
     gateway_psql=None (the library default, and every test that does not ask
     for it) skips the aigateway Gemini step; the CLI turns it on.
     """
+    # Before the lock file and the database: no write may precede this check.
+    org_config.enterprise_seat_domains()
     warnings_list = warnings if warnings is not None else []
     lock_ctx: Any = LedgerLock(db_path, blocking=False) if take_lock else contextlib.nullcontext()
     with lock_ctx as lock:
@@ -3080,6 +3092,8 @@ def import_remote(
     take_lock: bool = True,
 ) -> dict[str, Any]:
     """Import remote usage JSONL files into remote_hourly and update fleet objects."""
+    # Before the lock file and the database: no write may precede this check.
+    org_config.enterprise_seat_domains()
     if not os.path.isdir(repo_dir):
         raise FileNotFoundError(f"repo dir not found: {repo_dir}")
 
@@ -3939,6 +3953,19 @@ def sync_ci_wait(
     }
 
 
+def _org_config_problem() -> str | None:
+    """Return the org config error text, or None when the config is usable.
+
+    `run` and `import-remote` call this before opening the database so a bad
+    config is a clean one-line failure with nothing written.
+    """
+    try:
+        org_config.enterprise_seat_domains()
+    except org_config.OrgConfigError as e:
+        return str(e)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="llm-ledger")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -4203,17 +4230,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "quota-watch":
         import quota_watch
         excluded = set(args.exclude_account or [])
-        return quota_watch.run_live(
-            db=args.db,
-            state_dir=args.state_dir,
-            alert_cmd=args.alert_cmd,
-            excluded=excluded,
-            host=args.host,
-            alert_stale_hosts=args.alert_stale_hosts,
-            outlook_pushed_file=args.outlook_pushed_file,
-            fleet_k=args.fleet_k,
-            account_map=args.account_map,
-        )
+        try:
+            return quota_watch.run_live(
+                db=args.db,
+                state_dir=args.state_dir,
+                alert_cmd=args.alert_cmd,
+                excluded=excluded,
+                host=args.host,
+                alert_stale_hosts=args.alert_stale_hosts,
+                outlook_pushed_file=args.outlook_pushed_file,
+                fleet_k=args.fleet_k,
+                account_map=args.account_map,
+            )
+        except org_config.OrgConfigError as e:
+            # Non-zero so the failure unit pages; never swallowed into "all clear".
+            sys.stderr.write(f"llm-ledger: {e}\n")
+            return 1
 
     if args.command == "quota-replay":
         import quota_watch
@@ -4233,6 +4265,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         except quota_watch.QuotaRecordError:
             return 1
+        except org_config.OrgConfigError as e:
+            sys.stderr.write(f"llm-ledger: {e}\n")
+            return 1
         for e in events:
             print(e)
         import collections
@@ -4242,6 +4277,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "import-remote":
+        if (err := _org_config_problem()) is not None:
+            sys.stderr.write(f"llm-ledger: {err}\n")
+            return 1
         if not os.path.isdir(args.repo):
             sys.stderr.write(f"llm-ledger: repo dir not found: {args.repo}\n")
             return 1
@@ -4267,6 +4305,9 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
 
     if args.command == "run":
+        if (err := _org_config_problem()) is not None:
+            sys.stderr.write(f"llm-ledger: {err}\n")
+            return 1
         counts = run_ingest(
             db_path=args.db,
             events_path=args.events,

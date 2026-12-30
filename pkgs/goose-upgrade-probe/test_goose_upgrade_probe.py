@@ -7,11 +7,13 @@ FALSE GREEN: skip counting, result aggregation, isolation guards, config strippi
 """
 import importlib.util
 import json
+import os
 import sqlite3
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("probe", HERE / "goose_upgrade_probe.py")
@@ -288,6 +290,71 @@ class ProbeRecipe(unittest.TestCase):
         self.assertIn("SWPROBEOK", out["instructions"])
         self.assertEqual(out["extensions"], [{"type": "builtin", "name": "developer"}])
         self.assertEqual(out["title"], "t")
+
+
+class MonoRepo(unittest.TestCase):
+    """The repo name the rendered-surface fixture was captured with comes from the org config secret."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = pathlib.Path(self.tmp.name) / "org_config"
+
+    def write(self, text):
+        self.path.write_text(text)
+
+    def test_reads_mono_repo(self):
+        self.write(json.dumps({"mono_repo": "example-org/mono", "lgtm_tree": "services/review"}))
+        self.assertEqual(probe.read_mono_repo(self.path), "example-org/mono")
+
+    def test_default_path_and_env_override(self):
+        self.assertEqual(probe.org_config_path({}), pathlib.Path("/run/secrets/org_config"))
+        self.assertEqual(probe.org_config_path({"WORKSTATION_ORG_CONFIG": str(self.path)}), self.path)
+        self.assertEqual(probe.org_config_path({"WORKSTATION_ORG_CONFIG": ""}), pathlib.Path("/run/secrets/org_config"))
+
+    def assert_error_names_key_and_path(self, sentinel=None):
+        with self.assertRaises(probe.ProbeError) as cm:
+            probe.read_mono_repo(self.path)
+        msg = str(cm.exception)
+        self.assertIn("mono_repo", msg)
+        self.assertIn(str(self.path), msg)
+        if sentinel:
+            self.assertNotIn(sentinel, msg)
+
+    def test_missing_file(self):
+        self.assert_error_names_key_and_path()
+
+    def test_invalid_json_does_not_echo_content(self):
+        self.write('{"mono_repo": "leaky-sentinel/mono"')
+        self.assert_error_names_key_and_path("leaky-sentinel")
+
+    def test_non_object(self):
+        self.write('["leaky-sentinel/mono"]')
+        self.assert_error_names_key_and_path("leaky-sentinel")
+
+    def test_missing_key(self):
+        self.write(json.dumps({"lgtm_tree": "leaky-sentinel/tree"}))
+        self.assert_error_names_key_and_path("leaky-sentinel")
+
+    def test_ill_typed_or_malformed_value(self):
+        for bad in (7, None, "", ["leaky-sentinel/mono"], "leaky-sentinel", "leaky-sentinel/a/b", "leaky sentinel/mono"):
+            with self.subTest(bad=bad):
+                self.write(json.dumps({"mono_repo": bad}))
+                self.assert_error_names_key_and_path("leaky-sentinel")
+
+    def test_check_surface_fails_rendered_surface_without_touching_anything(self):
+        """check_surface reads the config first: a bad config is a FAIL of rendered-surface, not a crash."""
+        class Fake:
+            results = probe.Results(["rendered-surface"])
+            root = pathlib.Path(self.tmp.name) / "must-not-be-created"
+
+        with mock.patch.dict(os.environ, {"WORKSTATION_ORG_CONFIG": str(self.path)}):
+            probe.Probe.check_surface(Fake())
+        status, detail = Fake.results.state["rendered-surface"]
+        self.assertEqual(status, "FAIL")
+        self.assertIn("mono_repo", detail)
+        self.assertIn(str(self.path), detail)
+        self.assertFalse(Fake.root.exists())
 
 
 if __name__ == "__main__":

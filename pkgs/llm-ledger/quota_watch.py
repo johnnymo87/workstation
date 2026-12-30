@@ -28,6 +28,12 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "oc-tags"))
     import oc_tags
 
+try:
+    import org_config
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import org_config
+
 CAP: float = 0.98
 RESET_DROP: float = 0.05
 CARRY_MS: int = 15 * 60 * 1000  # 15 min
@@ -566,7 +572,8 @@ def _enterprise_seat_reclassified(conn: sqlite3.Connection) -> bool:
 def _is_enterprise_seat_account(acct: str | None) -> bool:
     if not acct:
         return False
-    return acct.strip().lower().endswith("@wonder.com")
+    low = acct.strip().lower()
+    return any(low.endswith(dom) for dom in org_config.enterprise_seat_domains())
 
 
 def load_teamclaude_account_buckets(
@@ -1223,6 +1230,12 @@ def run_live(
     host = host or socket.gethostname()
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30.0)
     try:
+        if _enterprise_seat_reclassified(conn):
+            # Seat rows are skipped by account below, which needs the org config.
+            # Fail here, before any alert is sent or any run recorded; a host whose
+            # ledger never reclassified seat rows (no secret) is unaffected.
+            org_config.enterprise_seat_domains()
+
         row = conn.execute("SELECT max(ts) FROM quota_samples").fetchone()
         T: int | None = row[0] if (row and row[0] is not None) else None
 

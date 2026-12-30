@@ -68,6 +68,40 @@ class Abort(BaseException):
 # ---------------------------------------------------------------- pure helpers
 
 
+ORG_CONFIG_DEFAULT = pathlib.Path("/run/secrets/org_config")
+REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def org_config_path(environ=None) -> pathlib.Path:
+    """The org config secret: WORKSTATION_ORG_CONFIG if set and non-empty, else the default."""
+    environ = os.environ if environ is None else environ
+    return pathlib.Path(environ.get("WORKSTATION_ORG_CONFIG") or ORG_CONFIG_DEFAULT)
+
+
+def read_mono_repo(path) -> str:
+    """The `mono_repo` key (owner/name) of the org config secret at `path`.
+
+    Raises ProbeError naming the key and the path; never echoes content.
+    """
+    where = f"org config {path}, key mono_repo"
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        raise ProbeError(f"{where}: unreadable ({e.strerror or type(e).__name__})") from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise ProbeError(f"{where}: not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ProbeError(f"{where}: file is not a JSON object")
+    if "mono_repo" not in data:
+        raise ProbeError(f"{where}: key missing")
+    repo = data["mono_repo"]
+    if not isinstance(repo, str) or not REPO_SLUG.match(repo):
+        raise ProbeError(f"{where}: value is not an owner/name string")
+    return repo
+
+
 def yaml_load(text: str):
     import yaml
 
@@ -987,6 +1021,12 @@ class Probe:
         self.results.passed("stall-watch", "isolated honkd accepted the candidate; run_honk turn answered SWPROBEOK")
 
     def check_surface(self):
+        # The fixture was captured with the real repo name, which lives in the org config
+        # secret. Read it first so a bad config fails this check before anything is created.
+        try:
+            repo = read_mono_repo(org_config_path())
+        except ProbeError as e:
+            return self.results.failed("rendered-surface", str(e))
         bindir = self.root / "surface-bin"
         bindir.mkdir()
         (bindir / "goose").symlink_to(os.path.realpath(self.cand))
@@ -1000,7 +1040,7 @@ class Probe:
         approved = fixture_versions(json.loads((lanes / SURFACE_FIXTURE).read_text()))
         surf = self.root / "surface.json"
         rc, out = run(["python3", str(lanes / "capture-rendered-surface.py"), "--recipe", str(lanes / SURFACE_RECIPE),
-                       "--cwd", str(LANE_HOME), "--params", "repo=food-truck/mono", "--params", "tracker_issue=probe-000"],
+                       "--cwd", str(LANE_HOME), "--params", f"repo={repo}", "--params", "tracker_issue=probe-000"],
                       env=env, cwd=LANE_HOME, timeout=180, log=self.logs / "surface.log")
         if rc != 0:
             return self.results.failed("rendered-surface", f"capture exit {rc}: {tail(out, 4)}")
@@ -1015,7 +1055,7 @@ class Probe:
         surf.write_text(json.dumps(data))
         # --param makes --bless impossible (the checker refuses the combination).
         rc, out = run(["python3", str(lanes / "check-rendered-surface.py"), "--surface", str(surf),
-                       "--param", "repo=food-truck/mono", "--fixture", str(lanes / SURFACE_FIXTURE)],
+                       "--param", f"repo={repo}", "--fixture", str(lanes / SURFACE_FIXTURE)],
                       env=env, cwd=EAP_DIR, timeout=120, log=self.logs / "surface.log")
         if rc != 0:
             return self.results.failed("rendered-surface", f"MISMATCH: {tail(out, 8)} (full report {self.logs}/surface.log)")

@@ -18,7 +18,7 @@ describe("ownedSubcommand", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function setupCeiling(repos: Record<string, unknown> = { "food-truck/mono": {}, "food-truck/tempo": {} }) {
+  function setupCeiling(repos: Record<string, unknown> = { "example-org/mono": {}, "example-org/tempo": {} }) {
     writeFileSync(
       join(serviceDir, "deployed-ceiling.json"),
       JSON.stringify({ repos }),
@@ -58,6 +58,20 @@ describe("ownedSubcommand", () => {
     ).rejects.toThrow(/--request-orgs is required/);
   });
 
+  it("works with the org config secret missing", async () => {
+    const saved = process.env.WORKSTATION_ORG_CONFIG;
+    process.env.WORKSTATION_ORG_CONFIG = join(tempDir, "no-such-org-config");
+    try {
+      setupCeiling();
+      const res = await ownedSubcommand({ requestOrgs: "none", write: true, serviceDir });
+      expect(res.repos).toEqual(["example-org/mono", "example-org/tempo"]);
+      expect(res.wrote).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.WORKSTATION_ORG_CONFIG;
+      else process.env.WORKSTATION_ORG_CONFIG = saved;
+    }
+  });
+
   it("--request-orgs none produces no requestOrgs key", async () => {
     setupCeiling();
     const res = await ownedSubcommand({
@@ -65,12 +79,12 @@ describe("ownedSubcommand", () => {
       write: true,
       serviceDir,
     });
-    expect(res.repos).toEqual(["food-truck/mono", "food-truck/tempo"]);
+    expect(res.repos).toEqual(["example-org/mono", "example-org/tempo"]);
     expect(res.requestOrgs).toBeUndefined();
 
     const written = JSON.parse(readFileSync(join(serviceDir, "config", "owned-repos.json"), "utf-8"));
     expect(written.requestOrgs).toBeUndefined();
-    expect(written.repos).toEqual(["food-truck/mono", "food-truck/tempo"]);
+    expect(written.repos).toEqual(["example-org/mono", "example-org/tempo"]);
   });
 
   it("validates requestOrgs: rejects slashes, wildcards, invalid characters, and dedupes case-insensitively", async () => {
@@ -79,31 +93,31 @@ describe("ownedSubcommand", () => {
 
     await expect(
       ownedSubcommand({
-        requestOrgs: "food/truck",
+        requestOrgs: "example/org",
         serviceDir,
       }),
     ).rejects.toThrow(/slashes/);
 
     await expect(
       ownedSubcommand({
-        requestOrgs: "food*",
+        requestOrgs: "example*",
         serviceDir,
       }),
     ).rejects.toThrow(/wildcard/);
 
     await expect(
       ownedSubcommand({
-        requestOrgs: "food truck",
+        requestOrgs: "example org",
         serviceDir,
       }),
     ).rejects.toThrow(/GitHub owner format/);
 
     const res = await ownedSubcommand({
-      requestOrgs: "food-truck, Food-Truck, blueapron",
+      requestOrgs: "example-org, Example-Org, other-org",
       write: true,
       serviceDir,
     });
-    expect(res.requestOrgs).toEqual(["blueapron", "food-truck"]);
+    expect(res.requestOrgs).toEqual(["example-org", "other-org"]);
   });
 
   it("refuses non-empty requestOrgs if deployed.json lacks requestOrgs capability", async () => {
@@ -112,7 +126,7 @@ describe("ownedSubcommand", () => {
 
     await expect(
       ownedSubcommand({
-        requestOrgs: "food-truck",
+        requestOrgs: "example-org",
         serviceDir,
       }),
     ).rejects.toThrow(/Refusing to arm requestOrgs.*lacks the 'requestOrgs' capability/);
@@ -120,22 +134,22 @@ describe("ownedSubcommand", () => {
 
   it("--only narrows repos, and throws if repo outside ceiling is named", async () => {
     setupCeiling({
-      "food-truck/mono": {},
-      "food-truck/tempo": {},
-      "food-truck/ezbake": {},
+      "example-org/mono": {},
+      "example-org/tempo": {},
+      "example-org/extra": {},
     });
 
     const res = await ownedSubcommand({
       requestOrgs: "none",
-      only: "food-truck/tempo, food-truck/mono",
+      only: "example-org/tempo, example-org/mono",
       serviceDir,
     });
-    expect(res.repos).toEqual(["food-truck/mono", "food-truck/tempo"]);
+    expect(res.repos).toEqual(["example-org/mono", "example-org/tempo"]);
 
     await expect(
       ownedSubcommand({
         requestOrgs: "none",
-        only: "food-truck/mono, unknown/repo",
+        only: "example-org/mono, unknown/repo",
         serviceDir,
       }),
     ).rejects.toThrow(/Repo 'unknown\/repo' in --only is not in deployed-ceiling\.json/);

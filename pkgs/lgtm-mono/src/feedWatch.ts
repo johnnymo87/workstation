@@ -10,8 +10,8 @@
  * cannot fetch private Maven artifacts.
  *
  * What this checks for each configured target:
- * - Authenticated GET against the private Maven feed (same URL as
- *   kill-switch.sh's probe), sending Basic auth directly in Node fetch (never
+ * - Authenticated GET against the private Maven feed (the lgtm_feed_url of the org
+ *   config secret, as in kill-switch.sh's probe), sending Basic auth directly in Node fetch (never
  *   argv, never logged).
  * - HTTP 401/403/203 (or missing/unparseable required credential): pages
  *   immediately (severity error), repaging every 23 h while still failing.
@@ -36,9 +36,7 @@ import { fileURLToPath } from "node:url";
 import { deliverAlert } from "./alert.js";
 import { resolveStateDir, resolveMonoServiceDir } from "./paths.js";
 import { log } from "./log.js";
-
-export const DEFAULT_FEED_PROBE_URL =
-  "https://pkgs.dev.azure.com/foodtruckinc/Wonder/_packaging/maven-local/maven/v1/com/wonder/protos/wonder-protos/maven-metadata.xml";
+import { getLgtmFeedUrl } from "./orgConfig.js";
 
 export const REPAGE_MS = 23 * 60 * 60_000;
 export const PROBE_FAIL_MIN_CONSECUTIVE = 2;
@@ -52,13 +50,33 @@ export interface FeedTarget {
   credPath: string;
   expiryPath: string;
   probeUrl: string;
+  /** Why probeUrl could not be resolved (org config unreadable); probeUrl is "" then. Never holds a config value. */
+  probeUrlError?: string;
   optional: boolean;
   skipWhenKillSwitch: boolean;
   renewalHint: string;
 }
 
+/**
+ * The feed probe URL: LGTM_FEED_PROBE_URL wins, otherwise lgtm_feed_url from the org config. A config
+ * failure is returned, not thrown, so the targets still exist and the failure is paged through the
+ * normal probe_failed path.
+ */
+function resolveProbeUrl(): { probeUrl: string; probeUrlError?: string } {
+  const fromEnv = process.env.LGTM_FEED_PROBE_URL;
+  if (fromEnv) return { probeUrl: fromEnv };
+  try {
+    return { probeUrl: getLgtmFeedUrl() };
+  } catch (err) {
+    return {
+      probeUrl: "",
+      probeUrlError: `cannot resolve the feed probe URL (set LGTM_FEED_PROBE_URL or fix the org config): ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 export function defaultTargets(home = homedir()): FeedTarget[] {
-  const probeUrl = process.env.LGTM_FEED_PROBE_URL || DEFAULT_FEED_PROBE_URL;
+  const { probeUrl, probeUrlError } = resolveProbeUrl();
   const monoFeedDir = process.env.LGTM_MONO_FEED_DIR || join(home, ".config", "lgtm", "mono-feed");
   const substrateDir = process.env.LGTM_SUBSTRATE_FEED_DIR || join(home, ".config", "lgtm-substrate");
   return [
@@ -69,6 +87,7 @@ export function defaultTargets(home = homedir()): FeedTarget[] {
       credPath: join(monoFeedDir, "netrc"),
       expiryPath: join(monoFeedDir, "expiry.json"),
       probeUrl,
+      ...(probeUrlError ? { probeUrlError } : {}),
       optional: false,
       skipWhenKillSwitch: true,
       renewalHint:
@@ -82,6 +101,7 @@ export function defaultTargets(home = homedir()): FeedTarget[] {
       credPath: join(substrateDir, "feed-read.pat"),
       expiryPath: join(substrateDir, "expiry.json"),
       probeUrl,
+      ...(probeUrlError ? { probeUrlError } : {}),
       optional: true,
       skipWhenKillSwitch: false,
       renewalHint:
@@ -256,8 +276,13 @@ export async function probeFeedTarget(
   if (target.skipWhenKillSwitch && existsSync(join(opts.serviceDir, "kill-switch.json"))) {
     return { kind: "skip", detail: "kill switch on" };
   }
-  if (!existsSync(target.credPath)) {
-    if (target.optional) return { kind: "skip", detail: "credential file absent (optional)" };
+  const credPresent = existsSync(target.credPath);
+  if (!credPresent && target.optional) return { kind: "skip", detail: "credential file absent (optional)" };
+  // Reported through the normal probe_failed path (paged after 2 consecutive failures), not thrown.
+  if (target.probeUrlError) {
+    return { kind: "probe_failed", detail: target.probeUrlError };
+  }
+  if (!credPresent) {
     return { kind: "auth_failed", detail: `credential file missing (${target.credPath})` };
   }
 

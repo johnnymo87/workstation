@@ -3,7 +3,7 @@
 // log their argv (and curl its stdin) to a file; nothing real is stopped or called.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ const bashBin = (() => {
 let root: string;
 let env: NodeJS.ProcessEnv;
 let log: string;
+const feedUrl = "https://pkgs.dev.azure.com/example/Example/_packaging/maven-local/maven/v1/x/maven-metadata.xml";
 
 const stub = (name: string, body: string) => {
   const p = join(root, "bin", name);
@@ -44,6 +45,7 @@ beforeEach(() => {
   writeFileSync(join(root, "service", "run", "slack", "token"), "xoxb-copy\n");
   writeFileSync(join(root, "tokens", "a.pat"), "ghp_secretA\n");
   writeFileSync(join(root, "slack"), "xoxb-secret\n");
+  writeFileSync(join(root, "org_config"), JSON.stringify({ lgtm_feed_url: feedUrl }));
   mkdirSync(join(root, ".config", "lgtm", "mono-feed"), { recursive: true });
   writeFileSync(
     join(root, ".config", "lgtm", "mono-feed", "netrc"),
@@ -83,19 +85,21 @@ esac`,
     LGTM_TOKENS_DIR: join(root, "tokens"),
     LGTM_MONO_SLACK_SECRET: join(root, "slack"),
     LGTM_KILL_SUDO: "",
+    WORKSTATION_ORG_CONFIG: join(root, "org_config"),
   };
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-const ks = (...args: string[]) => {
+const ksWith = (extraEnv: NodeJS.ProcessEnv, ...args: string[]) => {
   const r = spawnSync(bashBin, [join(scriptDir, "kill-switch.sh"), ...args], {
     encoding: "utf8",
-    env,
+    env: { ...env, ...extraEnv },
     timeout: 30_000,
   });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 };
+const ks = (...args: string[]) => ksWith({}, ...args);
 
 const calls = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
 const json = (p: string) => JSON.parse(readFileSync(p, "utf8"));
@@ -262,6 +266,94 @@ describe("kill-switch.sh probe", () => {
     ks("probe");
     expect(calls()).not.toMatch(/ghp_secretA|xoxb-secret|adopat_secret/);
     expect(readFileSync(join(root, "curl.stdin"), "utf8")).toMatch(/Authorization: token ghp_secretA/);
+  });
+});
+
+describe("kill-switch.sh without the org config secret", () => {
+  const orgConfig = () => join(root, "org_config");
+
+  it("probe says so in a ? row naming lgtm_feed_url and LGTM_KILL_FEED_URL, skips the feed request, prints every other row and exits 1", () => {
+    rmSync(orgConfig());
+    writeFileSync(join(root, "running"), "lgtm-mono\n");
+    const r = ks("probe");
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/^\? +package feed: no feed URL \(lgtm_feed_url in .*org_config .*LGTM_KILL_FEED_URL/m);
+    expect(r.out).toContain(orgConfig());
+    expect(r.out).toMatch(/^LIVE +kill switch off/m);
+    expect(r.out).toMatch(/^LIVE +containers running: lgtm-mono/m);
+    expect(r.out).toMatch(/^LIVE +Vertex: the last minted token is valid/m);
+    expect(r.out).toMatch(/GitHub .*a\.pat/);
+    expect(r.out).toMatch(/Slack /);
+    expect(calls()).not.toMatch(/maven-metadata/);
+    expect(r.out).toMatch(/not dead/);
+  });
+
+  it.each([
+    ["is invalid JSON", () => writeFileSync(orgConfig(), "{nope")],
+    ["is not an object", () => writeFileSync(orgConfig(), "[]")],
+    ["lacks lgtm_feed_url", () => writeFileSync(orgConfig(), JSON.stringify({ mono_repo: "example-org/mono" }))],
+    ["has an empty lgtm_feed_url", () => writeFileSync(orgConfig(), JSON.stringify({ lgtm_feed_url: "" }))],
+    ["has a non-string lgtm_feed_url", () => writeFileSync(orgConfig(), JSON.stringify({ lgtm_feed_url: 7 }))],
+    ["is a directory", () => { rmSync(orgConfig()); mkdirSync(orgConfig()); }],
+    ["is unreadable (mode 000)", () => chmodSync(orgConfig(), 0o000)],
+  ])("probe gives the same ? row when the org config %s", (_name, breakIt) => {
+    breakIt();
+    try {
+      const r = ks("probe");
+      expect(r.status).toBe(1);
+      expect(r.out).toMatch(/^\? +package feed: no feed URL \(lgtm_feed_url in .*LGTM_KILL_FEED_URL/m);
+      expect(r.out).toMatch(/^LIVE +kill switch off/m);
+      expect(calls()).not.toMatch(/maven-metadata/);
+    } finally {
+      if (existsSync(orgConfig()) && !statSync(orgConfig()).isDirectory()) chmodSync(orgConfig(), 0o600);
+    }
+  });
+
+  it("probe uses LGTM_KILL_FEED_URL when the secret is missing", () => {
+    rmSync(orgConfig());
+    const r = ksWith({ LGTM_KILL_FEED_URL: feedUrl }, "probe");
+    expect(r.out).toMatch(/^dead +package feed .*mono-feed\/netrc: 401$/m);
+    expect(r.out).not.toMatch(/no feed URL/);
+    expect(calls()).toMatch(/maven-metadata\.xml/);
+  });
+
+  it("probe reads lgtm_feed_url from the org config, and LGTM_KILL_FEED_URL wins over it", () => {
+    const fromConfig = ks("probe");
+    expect(fromConfig.out).toMatch(/^dead +package feed .*mono-feed\/netrc: 401$/m);
+    expect(calls()).toContain(feedUrl);
+    writeFileSync(log, "");
+    const other = "https://pkgs.dev.azure.com/other/Other/_packaging/f/maven/v1/y/maven-metadata.xml";
+    ksWith({ LGTM_KILL_FEED_URL: other }, "probe");
+    expect(calls()).toContain(other);
+    expect(calls()).not.toContain(feedUrl);
+  });
+
+  it.each([
+    ["missing", () => rmSync(orgConfig())],
+    ["a directory", () => { rmSync(orgConfig()); mkdirSync(orgConfig()); }],
+    ["unreadable (mode 000)", () => chmodSync(orgConfig(), 0o000)],
+    ["invalid JSON", () => writeFileSync(orgConfig(), "{nope")],
+  ])("stop still stops, kills the container and writes the flag when the org config is %s", (_name, breakIt) => {
+    breakIt();
+    writeFileSync(join(root, "running"), "lgtm-mono\n");
+    try {
+      const r = ks("stop", "--reason", "exercise");
+      expect(r.status).toBe(0);
+      expect(calls()).toMatch(/^docker kill lgtm-mono$/m);
+      expect(json(killFile())).toMatchObject({ reason: "exercise", by: "lgtm-mono-kill-switch" });
+      expect(json(monoFlag())).toMatchObject({ by: "lgtm-mono-kill-switch" });
+      expect(r.out).not.toMatch(/org_config|org config/);
+    } finally {
+      if (existsSync(orgConfig()) && !statSync(orgConfig()).isDirectory()) chmodSync(orgConfig(), 0o600);
+    }
+  });
+
+  it("resume and status do not need it either", () => {
+    expect(ks("stop").status).toBe(0);
+    rmSync(orgConfig());
+    expect(ks("status").status).toBe(0);
+    expect(ks("resume").status).toBe(0);
+    expect(existsSync(killFile())).toBe(false);
   });
 });
 
