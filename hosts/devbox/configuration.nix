@@ -1966,6 +1966,13 @@ Check:
     };
   };
 
+  services.selfReboot = {
+    enable = true;
+    watchdogKind = "softdog";
+    runtimeWatchdogSec = "10min";
+    enableLockupPanic = false;
+  };
+
   # NOTE: Home-manager runs standalone, not as NixOS module
   # Run: home-manager switch --flake .#dev
 

@@ -1082,6 +1082,66 @@
           echo "ci-runners-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
         '';
 
+      # Generalized self-reboot module (modules/self-reboot.nix, bead
+      # workstation-aty9.10): all three NixOS hosts get boot counting, no
+      # emergency mode, boot-stayed-up, and pin-booted-system, while keeping
+      # lockup panics and hardware iTCO strictly on physical gamebox and
+      # softdog (10min) on cloud VMs (cloudbox, devbox).
+      self-reboot-wiring = let
+        lib = devboxPkgs.lib;
+        hosts = {
+          cloudbox = self.nixosConfigurations.cloudbox.config;
+          devbox = self.nixosConfigurations.devbox.config;
+          gamebox = self.nixosConfigurations.gamebox.config;
+        };
+        lastPanicParam = params:
+          let panicParams = builtins.filter (lib.hasPrefix "panic=") params;
+          in if panicParams == [ ] then null else lib.last panicParams;
+        sharedChecks = lib.concatMapAttrs (host: c: {
+          "${host}: bootCounting enabled" = c.boot.loader.systemd-boot.bootCounting.enable == true;
+          "${host}: emergency mode disabled" = c.systemd.enableEmergencyMode == false;
+          "${host}: boot-stayed-up service present" = c.systemd.services ? boot-stayed-up;
+          "${host}: pin-booted-system service and timer present" =
+            c.systemd.services ? pin-booted-system && c.systemd.timers ? pin-booted-system;
+          "${host}: sshd.service in boot-stayed-up.after" =
+            builtins.elem "sshd.service" c.systemd.services.boot-stayed-up.after;
+          "${host}: kernel.panic sysctl is 30" = c.boot.kernel.sysctl."kernel.panic" == 30;
+          "${host}: panic=30 is the last panic=* kernel param" =
+            lastPanicParam c.boot.kernelParams == "panic=30";
+        }) hosts;
+        hostChecks = {
+          "gamebox: RuntimeWatchdogSec is 5min" =
+            hosts.gamebox.systemd.settings.Manager.RuntimeWatchdogSec == "5min";
+          "gamebox: intel_oc_wdt blacklisted" =
+            builtins.elem "intel_oc_wdt" hosts.gamebox.boot.blacklistedKernelModules;
+          "gamebox: softlockup_panic=1 in kernelParams" =
+            builtins.elem "softlockup_panic=1" hosts.gamebox.boot.kernelParams;
+          "gamebox: tailscaled.service in boot-stayed-up.after" =
+            builtins.elem "tailscaled.service" hosts.gamebox.systemd.services.boot-stayed-up.after;
+          "cloudbox: RuntimeWatchdogSec is 10min" =
+            hosts.cloudbox.systemd.settings.Manager.RuntimeWatchdogSec == "10min";
+          "cloudbox: softdog in boot.kernelModules" =
+            builtins.elem "softdog" hosts.cloudbox.boot.kernelModules;
+          "cloudbox: softlockup_panic=1 NOT in kernelParams" =
+            !(builtins.elem "softlockup_panic=1" hosts.cloudbox.boot.kernelParams);
+          "cloudbox: panic=30 follows panic=1 in kernelParams" =
+            builtins.elem "panic=1" hosts.cloudbox.boot.kernelParams
+            && lastPanicParam hosts.cloudbox.boot.kernelParams == "panic=30";
+          "devbox: RuntimeWatchdogSec is 10min" =
+            hosts.devbox.systemd.settings.Manager.RuntimeWatchdogSec == "10min";
+          "devbox: softdog in boot.kernelModules" =
+            builtins.elem "softdog" hosts.devbox.boot.kernelModules;
+          "devbox: softlockup_panic=1 NOT in kernelParams" =
+            !(builtins.elem "softlockup_panic=1" hosts.devbox.boot.kernelParams);
+        };
+        checks = sharedChecks // hostChecks;
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "self-reboot-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "self-reboot-wiring" { } ''
+          echo "self-reboot-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
       # pigeon-daemon survives a Node change from a system switch (pigeon-odrg).
       # cloudbox's 26.05 switch moved the daemon to a new Node ABI and it
       # crash-looped 54 times on ERR_DLOPEN_FAILED until better-sqlite3 was
@@ -3803,6 +3863,7 @@
         ./modules/goose-current.nix
         ./modules/goose-cutover.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
         ./hosts/devbox/em-ci.nix
@@ -3830,6 +3891,7 @@
         ./hosts/cloudbox/configuration.nix
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
         ./hosts/cloudbox/lgtm-mono-network.nix
@@ -3862,9 +3924,9 @@
         # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
-        ./hosts/gamebox/self-reboot.nix
         ./hosts/gamebox/streaming.nix
         ./hosts/gamebox/em-ci.nix
         ./hosts/gamebox/tc-fallback-proxy.nix
