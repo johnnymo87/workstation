@@ -1,5 +1,5 @@
 # LLM fleet telemetry import and outlook publish units (cloudbox).
-# Design: docs/plans/2026-11-23-llm-spend-metrics-design.md
+# Design: 2026-11-23-llm-spend-metrics-design.md (private workstation-notes repo)
 #
 # Runs alongside llm-ledger.nix:
 #   * llm-fleet-import: fetches telemetry from git@github.com:johnnymo87/quota-telemetry.git
