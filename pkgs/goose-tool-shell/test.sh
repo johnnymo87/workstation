@@ -47,6 +47,12 @@ check "exit status propagates" "7" "$rc"
 out="$("$SHELL_BIN" -c 'echo "$0"')"
 check "\$0 is plain bash, as before the wrapper" "bash" "$out"
 
+# dropEnv: EXPECT_DROPPED names a variable this build removes; others pass through.
+if [ -n "${EXPECT_DROPPED:-}" ]; then
+  out="$(declare -x "$EXPECT_DROPPED=x" KEPT=y; "$SHELL_BIN" -c 'echo "${!1-unset} $KEPT"' _ "$EXPECT_DROPPED")"
+  check "$EXPECT_DROPPED is not passed to commands, others are" "unset y" "$out"
+fi
+
 heredoc_line=$'cat <<EOF\nhere $((1 + 1))\nEOF'
 out="$("$SHELL_BIN" -c "$heredoc_line")"
 check "heredoc and arithmetic (bash, not sh)" "here 2" "$out"
