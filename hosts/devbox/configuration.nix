@@ -21,6 +21,9 @@ let
   goose-tool-shell = pkgs.callPackage ../../pkgs/goose-tool-shell {
     inherit (gooseAgent) sliceName;
     inherit (gooseAgent.hosts.devbox) scopeMemoryMax scopeMemorySwapMax;
+    # Only a client of goose-serve needs this. A script that is one reads
+    # /run/secrets/pigeon_goose_acp_token.
+    dropEnv = [ "GOOSE_SERVER__SECRET_KEY" ];
   };
   # Credentials goose hides in tool output (docs/runbooks/goose-secret-mask.md).
   gooseSecretMaskList = pkgs.writeText "goose-secret-mask-list" (import ../../lib/goose-secret-mask-list.nix {
