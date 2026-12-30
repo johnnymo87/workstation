@@ -151,8 +151,7 @@ All critical-path logic lives in `pkgs/weekly-reboot/` (Python 3 stdlib, depende
      - If `bin/host-reboot` is not enabled/executable: write `skipped_unwired`, alert, exit 0.
      - Wait (bounded, up to 15 min) for active `fp-digest.service`, `the-rundown.service`, `sync-sources.service` to finish.
      - Run `bin/host-reboot pre` via `runuser -u dev -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --wait --collect --unit=em-host-reboot-pre -p RuntimeMaxSec=20min -p MemoryMax=4G -p MemorySwapMax=0 --expand-environment=no`.
-       - Plain non-zero exit: write `skipped_game_stack`, alert with 1-line reason, exit 0.
-       - Timeout/killed (exit 124/137/143): call `bin/host-reboot post` (stack state unknown), write `failed`, alert, exit 1.
+       - Any non-zero exit, timeout, or kill: call `bin/host-reboot post` right away (alert if `post` also exits non-zero), alert with `pre`'s reason line, and do NOT reboot (plain non-zero writes `skipped_game_stack` and exits 0 so `cloudbox` is not blocked; timeout/kill writes `failed` and exits 1).
    - **`cloudbox`:**
      - Pre-drain `lgtm-mono.service` (`systemctl stop --no-block lgtm-mono.service`, poll up to 15 min). If still active after 15 min: `systemctl start --no-block lgtm-mono.service`, write `failed`, alert, exit 1.
      - Once inactive: **`systemctl mask --runtime lgtm-mono.service`** so `switch-to-configuration` and `systemctl start docker.service` CANNOT restart it mid-switch (runtime mask lives in `/run` and clears automatically on reboot; every abort/rollback path runs `systemctl unmask --runtime lgtm-mono.service && systemctl start --no-block lgtm-mono.service`).
