@@ -30,6 +30,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -46,12 +47,11 @@ import urllib.request
 
 DEFAULT_REPO = "johnnymo87/workstation"
 DEFAULT_STATE_DIR = "/var/lib/weekly-reboot"
-DEFAULT_TARGET_LINK = "/var/lib/weekly-reboot/target"
-DEFAULT_PENDING_FILE = "/var/lib/weekly-reboot/pending.json"
 DEFAULT_BAD_GENS_FILE = "/var/lib/weekly-reboot/bad-generations.json"
 DEFAULT_ALERTS_DIR = "/var/lib/weekly-reboot/alerts"
 DEFAULT_UNDELIVERED_DIR = "/var/lib/weekly-reboot/undelivered-alerts"
 DEFAULT_SKIP_WEEK_FILE = "/var/lib/weekly-reboot/skip-week"
+DEFAULT_LGTM_HOLD_FILE = "/run/weekly-reboot-lgtm-hold"
 
 DEFAULT_PIGEON_URL = "http://127.0.0.1:4731/alert"
 DEFAULT_PIGEON_TOKEN_FILE = "/run/secrets/pigeon_daemon_auth_token"
@@ -134,6 +134,8 @@ HEALTH_SWITCH_WAIT_S = 90
 HEALTH_BOOT_WAIT_S = 180
 DOCKER_RECONCILE_WAIT_S = 60
 GAMEBOX_SSH_RETURN_WAIT_S = 15 * 60
+DEFAULT_SOFT_DEADLINE_S = 75 * 60
+OK_STATE_RETRY_BACKOFFS = (5.0, 15.0)
 
 HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SAFE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -166,6 +168,10 @@ class RebootError(RuntimeError):
     """Raised on fatal orchestrator errors."""
 
 
+class TerminatedError(BaseException):
+    """Raised by the SIGTERM handler so try/finally unwind always runs."""
+
+
 @dataclass
 class RunResult:
     rc: int
@@ -178,12 +184,14 @@ class RunResult:
 class Config:
     repo: str = DEFAULT_REPO
     state_dir: str = DEFAULT_STATE_DIR
-    target_link: str = DEFAULT_TARGET_LINK
-    pending_file: str = DEFAULT_PENDING_FILE
+    target_link: str = ""
+    pending_file: str = ""
     bad_gens_file: str = DEFAULT_BAD_GENS_FILE
     alerts_dir: str = DEFAULT_ALERTS_DIR
     undelivered_dir: str = DEFAULT_UNDELIVERED_DIR
     skip_week_file: str = DEFAULT_SKIP_WEEK_FILE
+    lgtm_hold_file: str = DEFAULT_LGTM_HOLD_FILE
+    soft_deadline_s: int = DEFAULT_SOFT_DEADLINE_S
     pigeon_url: str = DEFAULT_PIGEON_URL
     pigeon_token_file: str = DEFAULT_PIGEON_TOKEN_FILE
     slack_webhook_file: str = DEFAULT_SLACK_WEBHOOK_FILE
@@ -205,18 +213,31 @@ class Config:
     loader_conf_path: str = "/boot/loader/loader.conf"
     loader_entries_dir: str = "/boot/loader/entries"
 
+    def target_link_for(self, host: str) -> str:
+        return self.target_link or os.path.join(self.state_dir, f"target-{host}")
+
+    def target_meta_for(self, host: str) -> str:
+        return self.target_link_for(host) + ".meta.json"
+
+    def pending_file_for(self, host: str) -> str:
+        return self.pending_file or os.path.join(self.state_dir, f"pending-{host}.json")
+
     @classmethod
     def from_env(cls) -> "Config":
         state_dir = os.environ.get("WEEKLY_REBOOT_STATE_DIR", DEFAULT_STATE_DIR)
+        soft_raw = os.environ.get("WEEKLY_REBOOT_SOFT_DEADLINE_S", "")
+        soft_deadline_s = int(soft_raw) if soft_raw.strip().isdigit() else DEFAULT_SOFT_DEADLINE_S
         return cls(
             repo=os.environ.get("WEEKLY_REBOOT_REPO", DEFAULT_REPO),
             state_dir=state_dir,
-            target_link=os.environ.get("WEEKLY_REBOOT_TARGET_LINK", os.path.join(state_dir, "target")),
-            pending_file=os.environ.get("WEEKLY_REBOOT_PENDING_FILE", os.path.join(state_dir, "pending.json")),
+            target_link=os.environ.get("WEEKLY_REBOOT_TARGET_LINK", ""),
+            pending_file=os.environ.get("WEEKLY_REBOOT_PENDING_FILE", ""),
             bad_gens_file=os.environ.get("WEEKLY_REBOOT_BAD_GENS_FILE", os.path.join(state_dir, "bad-generations.json")),
             alerts_dir=os.environ.get("WEEKLY_REBOOT_ALERTS_DIR", os.path.join(state_dir, "alerts")),
             undelivered_dir=os.environ.get("WEEKLY_REBOOT_UNDELIVERED_DIR", os.path.join(state_dir, "undelivered-alerts")),
             skip_week_file=os.environ.get("WEEKLY_REBOOT_SKIP_WEEK_FILE", os.path.join(state_dir, "skip-week")),
+            lgtm_hold_file=os.environ.get("WEEKLY_REBOOT_LGTM_HOLD_FILE", DEFAULT_LGTM_HOLD_FILE),
+            soft_deadline_s=soft_deadline_s,
             pigeon_url=os.environ.get("WEEKLY_REBOOT_PIGEON_URL", DEFAULT_PIGEON_URL),
             pigeon_token_file=os.environ.get("WEEKLY_REBOOT_PIGEON_TOKEN_FILE", DEFAULT_PIGEON_TOKEN_FILE),
             slack_webhook_file=os.environ.get("WEEKLY_REBOOT_SLACK_WEBHOOK_FILE", DEFAULT_SLACK_WEBHOOK_FILE),
@@ -447,6 +468,9 @@ class Runner:
 
     def get_env(self, name: str) -> Optional[str]:
         return os.environ.get(name)
+
+    def which(self, cmd: str) -> Optional[str]:
+        return shutil.which(cmd)
 
 
 # ---------------------------------------------------------------------------
@@ -1033,6 +1057,13 @@ class WeeklyReboot:
         res = self._ssh_cmd(cmd, timeout=15.0) if host == "gamebox" else self.runner.run(cmd, timeout=15.0)
         return res.rc == 0
 
+    def _unit_active_state(self, host: str, unit: str) -> str:
+        cmd = ["systemctl", "show", "-p", "ActiveState", "--value", unit]
+        res = self._ssh_cmd(cmd, timeout=15.0) if host == "gamebox" else self.runner.run(cmd, timeout=15.0)
+        if res.rc != 0:
+            return "unknown"
+        return res.stdout.strip() or "unknown"
+
     def _user_unit_active(self, host: str, user: str, unit: str) -> bool:
         uid = "1000" if user == "dev" else "1001"
         cmd = [
@@ -1048,7 +1079,7 @@ class WeeklyReboot:
             "--quiet",
             unit,
         ]
-        res = self._ssh_cmd(cmd, timeout=15.0) if host == "gamebox" else self.runner.run(cmd, timeout=15.0)
+        res = self._ssh_cmd(["sudo", *cmd], timeout=15.0) if host == "gamebox" else self.runner.run(cmd, timeout=15.0)
         return res.rc == 0
 
     def _http_ok(self, url: str, expect_substring: Optional[str] = None, timeout: float = 5.0) -> bool:
@@ -1076,20 +1107,47 @@ class WeeklyReboot:
             if line.strip() and line.strip() != "lgtm-mono"
         ]
 
+    def _dev_user_unit_cmd(self, *args: str) -> list[str]:
+        return [
+            "runuser",
+            "-u",
+            "dev",
+            "--",
+            "env",
+            "XDG_RUNTIME_DIR=/run/user/1000",
+            *args,
+        ]
+
+    def _dev_user_unit_result(self, unit: str) -> str:
+        res = self.runner.run(
+            self._dev_user_unit_cmd("systemctl", "--user", "show", "-p", "Result", "--value", unit),
+            timeout=15.0,
+        )
+        return res.stdout.strip() if res.rc == 0 else ""
+
+    def _dev_user_unit_reset_failed(self, unit: str) -> None:
+        self.runner.run(
+            self._dev_user_unit_cmd("systemctl", "--user", "reset-failed", unit),
+            timeout=15.0,
+        )
+
     def _call_devbox_host_reboot(self, action: str, runtime_max: str = "20min") -> RunResult:
         unit = f"em-host-reboot-{action}"
+        # Omit --collect so `systemctl --user show -p Result` can inspect
+        # whether a non-zero exit was timeout/signal/oom-kill/watchdog vs exit-code.
+        # Clear any leftover state before starting and reset-failed after inspecting.
+        self.runner.run(
+            self._dev_user_unit_cmd("systemctl", "--user", "stop", unit),
+            timeout=15.0,
+        )
+        self._dev_user_unit_reset_failed(unit)
         return self.runner.run(
-            [
-                "runuser",
-                "-u",
-                "dev",
-                "--",
-                "env",
-                "XDG_RUNTIME_DIR=/run/user/1000",
+            self._dev_user_unit_cmd(
                 "systemd-run",
                 "--user",
                 "--wait",
-                "--collect",
+                "--pipe",
+                "--quiet",
                 f"--unit={unit}",
                 "-p",
                 f"RuntimeMaxSec={runtime_max}",
@@ -1100,19 +1158,168 @@ class WeeklyReboot:
                 "--expand-environment=no",
                 self.cfg.em_host_reboot_bin,
                 action,
-            ],
+            ),
             timeout=1500.0 if action == "pre" else 660.0,
         )
 
-    def _wait_for_devbox_podcasts(self, max_wait_s: int = DRAIN_WAIT_S) -> bool:
+    def _wait_for_devbox_podcasts(self, max_wait_s: int = DRAIN_WAIT_S, soft_deadline: Optional[float] = None) -> bool:
         deadline = self.clock.now() + max_wait_s
+        if soft_deadline is not None:
+            deadline = min(deadline, soft_deadline)
         while True:
-            active = [u for u in DEVBOX_PODCAST_UNITS if self._unit_active("devbox", u)]
+            active = [
+                u for u in DEVBOX_PODCAST_UNITS
+                if self._unit_active_state("devbox", u) not in ("inactive", "failed")
+            ]
             if not active:
                 return True
             if self.clock.now() >= deadline:
                 return False
             self.clock.sleep(15)
+
+    def _remove_target_artifacts(self, host: str) -> None:
+        link_path = self.cfg.target_link_for(host)
+        meta_path = self.cfg.target_meta_for(host)
+        if host == "gamebox":
+            self._ssh_cmd(["sudo", "rm", "-f", link_path], timeout=15.0)
+        else:
+            self.runner.remove(link_path)
+        self.runner.remove(meta_path)
+
+    def _read_valid_target_gen(self, host: str, week: str, rev: str) -> str:
+        if not rev:
+            return ""
+        link_path = self.cfg.target_link_for(host)
+        meta_path = self.cfg.target_meta_for(host)
+        if not self.runner.exists(meta_path):
+            return ""
+        try:
+            meta = json.loads(self.runner.read_file(meta_path))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        if meta.get("week") != week or meta.get("rev") != rev:
+            return ""
+        expected_path = str(meta.get("path") or "")
+        if not expected_path:
+            return ""
+        actual_path = self._read_link_target(host, link_path)
+        if not actual_path or actual_path != expected_path:
+            return ""
+        return actual_path
+
+    def _write_host_state_with_retry(
+        self,
+        host: str,
+        week: str,
+        status: str,
+        *,
+        rev: str = "",
+        prev_gen: str = "",
+        target_gen: str = "",
+        booted_gen: str = "",
+        reason: str = "",
+        backoffs: tuple[float, ...] = OK_STATE_RETRY_BACKOFFS,
+    ) -> bool:
+        attempts = len(backoffs) + 1
+        last_exc: Optional[Exception] = None
+        for i in range(attempts):
+            try:
+                self.store.write_host_state(
+                    host,
+                    week,
+                    status,
+                    rev=rev,
+                    prev_gen=prev_gen,
+                    target_gen=target_gen,
+                    booted_gen=booted_gen,
+                    reason=reason,
+                )
+                return True
+            except GitHubApiError as exc:
+                last_exc = exc
+                if i < len(backoffs):
+                    self.clock.sleep(backoffs[i])
+        self.alerts.send(
+            f"{week}-{host}-{status}_state_write_failed",
+            f"{host} came back healthy, but failed to update {HOST_VARS[host]} to {status} "
+            f"after {attempts} attempts (peer may page): {last_exc}",
+            severity="error",
+        )
+        return False
+
+    def _merge_goose_snapshot(self, host: str, week: str, goose_snap_path: str, reboot_ts: int) -> None:
+        if not goose_snap_path or not self.runner.exists(goose_snap_path):
+            return
+        res = self.runner.run(
+            [
+                "runuser",
+                "-u",
+                "dev",
+                "--",
+                "turn-cut-notice",
+                "merge-snapshot",
+                "--snapshot",
+                goose_snap_path,
+                "--at",
+                str(reboot_ts),
+            ],
+            timeout=60.0,
+        )
+        if res.rc != 0:
+            self.alerts.send(
+                f"{week}-{host}-merge_snapshot_failed",
+                f"{host} turn-cut-notice merge-snapshot failed (rc={res.rc}): "
+                f"{first_reason_line(res.stdout, res.stderr)}",
+                severity="warning",
+            )
+
+    def _check_staleness(
+        self,
+        now: float,
+        week: str,
+        states: Optional[dict[str, Optional[dict[str, Any]]]] = None,
+    ) -> dict[str, Optional[dict[str, Any]]]:
+        if states is None:
+            states = {}
+            for h in HOSTS:
+                states[h] = self.store.get_json_var(HOST_VARS[h])
+        for h in HOSTS:
+            st = states.get(h)
+            if not st:
+                continue
+            if st.get("status") == "skipped_unwired":
+                continue
+            last_ok = st.get("last_ok_ts")
+            if isinstance(last_ok, (int, float)):
+                age = now - float(last_ok)
+                if age > STALENESS_LIMIT_S:
+                    days = int(age / 86400)
+                    self.alerts.send(
+                        f"{week}-{h}-stale_15d",
+                        f"{h} has not had a successful weekly reboot/noop in {days} days (last_ok_ts={int(last_ok)})",
+                        severity="warning",
+                    )
+            else:
+                ts = st.get("ts")
+                if isinstance(ts, (int, float)):
+                    age = now - float(ts)
+                    if age > STALENESS_LIMIT_S:
+                        days = int(age / 86400)
+                        self.alerts.send(
+                            f"{week}-{h}-stale_15d",
+                            f"{h} has never recorded a successful weekly reboot/noop "
+                            f"(last_ok_ts missing, oldest ts {days} days ago)",
+                            severity="warning",
+                        )
+                else:
+                    self.alerts.send(
+                        f"{week}-{h}-stale_15d",
+                        f"{h} has no last_ok_ts or ts recorded in {HOST_VARS[h]}",
+                        severity="warning",
+                    )
+        return states
 
     def _seed_gamebox_cfp_assets(self, rev: str) -> None:
         """Download x86_64 cfp-shaper assets locally on devbox and stream bytes to gamebox.
@@ -1281,7 +1488,7 @@ class WeeklyReboot:
 
         rev = str(target_obj["rev"])
         try:
-            built_gen = self._build_target(host, rev)
+            built_gen = self._build_target(host, rev, week)
         except RebootError as exc:
             try:
                 self.store.write_host_state(host, week, "failed", rev=rev, reason="pre_build_failed")
@@ -1316,7 +1523,13 @@ class WeeklyReboot:
 
         return 0
 
-    def _build_target(self, host: str, rev: str) -> str:
+    def _build_target(self, host: str, rev: str, week: str) -> str:
+        link_path = self.cfg.target_link_for(host)
+        meta_path = self.cfg.target_meta_for(host)
+        # Clear any prior GC root and sidecar before building so a failed
+        # pre-build never leaves last week's closure behind.
+        self._remove_target_artifacts(host)
+
         # Pull /var/lib/workstation-secrets if present
         if self.runner.exists(self.cfg.secrets_repo):
             pull = self.runner.run(
@@ -1366,16 +1579,20 @@ class WeeklyReboot:
                     "nix-store",
                     "-r",
                     "--add-root",
-                    self.cfg.target_link,
+                    link_path,
                     drv_path,
                 ],
                 timeout=1800.0,
             )
             if build_res.rc != 0:
                 raise RebootError(f"gamebox remote build failed: {build_res.stderr.strip()}")
-            target_gen = self._read_link_target("gamebox", self.cfg.target_link)
+            target_gen = self._read_link_target("gamebox", link_path)
             if not target_gen:
                 raise RebootError("gamebox target symlink empty after build")
+            self.runner.write_file_atomic(
+                meta_path,
+                json.dumps({"week": week, "rev": rev, "path": target_gen}, indent=2) + "\n",
+            )
             return target_gen
 
         # cloudbox / devbox
@@ -1394,30 +1611,43 @@ class WeeklyReboot:
         if pref.rc != 0:
             raise RebootError(f"cfp-prefetch failed: {pref.stderr.strip()}")
 
-        self.runner.makedirs(os.path.dirname(self.cfg.target_link))
+        self.runner.makedirs(os.path.dirname(link_path))
         build_res = self.runner.run(
             [
                 "nix",
                 "build",
                 "--out-link",
-                self.cfg.target_link,
+                link_path,
                 f"github:{self.cfg.repo}/{rev}#nixosConfigurations.{host}.config.system.build.toplevel",
             ],
             timeout=1800.0,
         )
         if build_res.rc != 0:
             raise RebootError(f"nix build failed for {host}: {build_res.stderr.strip()}")
-        return self.runner.realpath(self.cfg.target_link)
+        target_gen = self.runner.realpath(link_path)
+        self.runner.write_file_atomic(
+            meta_path,
+            json.dumps({"week": week, "rev": rev, "path": target_gen}, indent=2) + "\n",
+        )
+        return target_gen
 
     # -- Peer gate -----------------------------------------------------------
 
-    def _check_peer_gate(self, host: str, week: str, dry_run: bool = False) -> tuple[bool, str, str, bool]:
+    def _check_peer_gate(
+        self,
+        host: str,
+        week: str,
+        dry_run: bool = False,
+        soft_deadline: Optional[float] = None,
+    ) -> tuple[bool, str, str, bool]:
         """Return (allowed, reason, alert_text, should_alert)."""
         if host == "gamebox":
             return True, "", "", False
 
         if host == "devbox":
             deadline = self.clock.now() + DEVBOX_GATE_WAIT_S
+            if soft_deadline is not None:
+                deadline = min(deadline, soft_deadline)
             while True:
                 gb = self.store.get_json_var(HOST_VARS["gamebox"])
                 if not gb or gb.get("week") != week:
@@ -1463,6 +1693,8 @@ class WeeklyReboot:
 
         # cloudbox gates on both gamebox and devbox
         deadline = self.clock.now() + CLOUDBOX_GATE_WAIT_S
+        if soft_deadline is not None:
+            deadline = min(deadline, soft_deadline)
         while True:
             gb = self.store.get_json_var(HOST_VARS["gamebox"])
             db = self.store.get_json_var(HOST_VARS["devbox"])
@@ -1509,6 +1741,14 @@ class WeeklyReboot:
                         False,
                         "devbox_did_not_return",
                         "devbox did not return from weekly reboot (>30 min); cloudbox skipped. "
+                        + RECOVERY_HINTS["devbox"],
+                        True,
+                    )
+                if soft_deadline is not None and self.clock.now() >= soft_deadline:
+                    return (
+                        False,
+                        "devbox_reboot_soft_deadline",
+                        "soft deadline reached while waiting for devbox reboot; cloudbox skipped. "
                         + RECOVERY_HINTS["devbox"],
                         True,
                     )
@@ -1564,12 +1804,17 @@ class WeeklyReboot:
                 issues.append(f"unreadable goose-cutover state: {exc}")
 
         if self.runner.exists(self.cfg.workstation_root):
-            rev_cnt = self.runner.run(
-                ["git", "-C", self.cfg.workstation_root, "rev-list", "--count", "origin/main..HEAD"],
+            log_res = self.runner.run(
+                ["runuser", "-u", "dev", "--", "git", "-C", self.cfg.workstation_root, "log", "--oneline", "origin/main..HEAD"],
                 timeout=15.0,
             )
-            if rev_cnt.rc == 0 and rev_cnt.stdout.strip().isdigit() and int(rev_cnt.stdout.strip()) > 0:
-                issues.append(f"{self.cfg.workstation_root} has {rev_cnt.stdout.strip()} unpushed commit(s)")
+            if log_res.rc != 0:
+                err = first_reason_line(log_res.stdout, log_res.stderr, f"rc={log_res.rc}")
+                issues.append(f"git log failed (rc={log_res.rc}): {err}")
+            else:
+                commits = [ln for ln in log_res.stdout.splitlines() if ln.strip()]
+                if commits:
+                    issues.append(f"{self.cfg.workstation_root} has {len(commits)} unpushed commit(s)")
 
         if self.runner.exists(self.cfg.hm_deploy_rev_file):
             hm_rev = self.runner.read_file(self.cfg.hm_deploy_rev_file).strip()
@@ -1577,11 +1822,16 @@ class WeeklyReboot:
                 issues.append(f"hm-deploy-rev is dirty ({hm_rev})")
             elif hm_rev and target_rev and self.runner.exists(self.cfg.workstation_root):
                 anc = self.runner.run(
-                    ["git", "-C", self.cfg.workstation_root, "merge-base", "--is-ancestor", hm_rev, "origin/main"],
+                    ["runuser", "-u", "dev", "--", "git", "-C", self.cfg.workstation_root, "merge-base", "--is-ancestor", hm_rev, "origin/main"],
                     timeout=15.0,
                 )
-                if anc.rc != 0:
+                if anc.rc == 0:
+                    pass
+                elif anc.rc == 1:
                     issues.append(f"hm-deploy-rev {hm_rev[:12]} is not an ancestor of origin/main")
+                else:
+                    err = first_reason_line(anc.stdout, anc.stderr, f"rc={anc.rc}")
+                    issues.append(f"git merge-base failed (rc={anc.rc}): {err}")
 
         return issues
 
@@ -1598,8 +1848,8 @@ class WeeklyReboot:
                 self.runner.run(["systemctl", "start", "docker.service"], timeout=30.0)
                 if not self._docker_info_ok():
                     issues.append("docker info failed")
-            if self._unit_active("cloudbox", "lgtm-mono.service"):
-                issues.append("lgtm-mono.service restarted during switch (should stay masked/inactive)")
+            if self._unit_active_state("cloudbox", "lgtm-mono.service") not in ("inactive", "failed"):
+                issues.append("lgtm-mono.service restarted during switch (should stay held/inactive)")
         elif host == "devbox":
             if not self.runner.tcp_listening("127.0.0.1", 3457):
                 issues.append("cfp-shaper :3457 not listening")
@@ -1634,8 +1884,10 @@ class WeeklyReboot:
                     issues.append("missing [last-booted] loader entry")
         return issues
 
-    def _wait_switch_health(self, host: str) -> list[str]:
+    def _wait_switch_health(self, host: str, soft_deadline: Optional[float] = None) -> list[str]:
         deadline = self.clock.now() + HEALTH_SWITCH_WAIT_S
+        if soft_deadline is not None:
+            deadline = min(deadline, soft_deadline)
         while True:
             issues = self._check_switch_health(host)
             if not issues:
@@ -1722,9 +1974,9 @@ class WeeklyReboot:
                 issues.append("gamer sunshine.service inactive")
             if self._ssh_cmd(["nvidia-smi"], timeout=15.0).rc != 0:
                 issues.append("nvidia-smi failed")
-            if self._ssh_cmd(["pgrep", "-x", "plasmashell"], timeout=10.0).rc != 0:
+            if self._ssh_cmd(["pgrep", "-f", "bin/plasmashell"], timeout=10.0).rc != 0:
                 issues.append("plasmashell not running")
-            if self._ssh_cmd(["pgrep", "-x", "kwin_wayland"], timeout=10.0).rc != 0:
+            if self._ssh_cmd(["pgrep", "-f", "bin/kwin_wayland"], timeout=10.0).rc != 0:
                 issues.append("kwin_wayland not running")
             wd = self._ssh_cmd(["systemctl", "show", "-p", "RuntimeWatchdogUSec", "--value"], timeout=10.0)
             if wd.rc != 0 or "5min" not in wd.stdout:
@@ -1827,7 +2079,11 @@ class WeeklyReboot:
 
     def cmd_run(self, host: str, dry_run: bool = False, em_hook_enabled: bool = False) -> int:
         self.alerts.retry_undelivered()
-        week = iso_week(self.clock.now())
+        now = self.clock.now()
+        week = iso_week(now)
+        soft_deadline = now + self.cfg.soft_deadline_s
+        link_path = self.cfg.target_link_for(host)
+        pending_file = self.cfg.pending_file_for(host)
 
         # 1. Mark preparing immediately (unless dry-run)
         if not dry_run:
@@ -1863,7 +2119,9 @@ class WeeklyReboot:
 
         # 3. Peer gate (always before locks)
         try:
-            allowed, gate_reason, gate_alert, should_alert = self._check_peer_gate(host, week, dry_run=dry_run)
+            allowed, gate_reason, gate_alert, should_alert = self._check_peer_gate(
+                host, week, dry_run=dry_run, soft_deadline=soft_deadline
+            )
         except GitHubApiError as exc:
             self.alerts.send(
                 f"{week}-{host}-github_api_error",
@@ -1883,7 +2141,14 @@ class WeeklyReboot:
                     self.alerts.send(f"{week}-{host}-{gate_reason}", gate_alert, severity="error")
                 return 0
 
-        # 4. Resolve target gen
+        # Also check 15-day staleness from cloudbox (mirrors devbox's watch-peer)
+        if host == "cloudbox" and not dry_run:
+            try:
+                self._check_staleness(self.clock.now(), week)
+            except GitHubApiError:
+                pass
+
+        # 4. Resolve target gen (must have matching WEEKLY_REBOOT_TARGET for this week)
         try:
             target_obj = self.store.get_json_var(VAR_TARGET)
         except GitHubApiError as exc:
@@ -1896,21 +2161,22 @@ class WeeklyReboot:
             return 1
         rev = str(target_obj.get("rev", "")) if target_obj and target_obj.get("week") == week else ""
 
-        target_gen = self._read_link_target(host, self.cfg.target_link)
-        if not target_gen and not dry_run:
-            if not rev:
-                try:
-                    self.store.write_host_state(host, week, "failed", reason="missing_target")
-                except GitHubApiError:
-                    pass
-                self.alerts.send(
-                    f"{week}-{host}-missing_target",
-                    f"weekly-reboot {host} has no built target and no WEEKLY_REBOOT_TARGET for {week}",
-                    severity="error",
-                )
-                return 1
+        if not rev and not dry_run:
             try:
-                target_gen = self._build_target(host, rev)
+                self.store.write_host_state(host, week, "failed", reason="missing_target")
+            except GitHubApiError:
+                pass
+            self.alerts.send(
+                f"{week}-{host}-missing_target",
+                f"weekly-reboot {host} has no WEEKLY_REBOOT_TARGET for {week}",
+                severity="error",
+            )
+            return 1
+
+        target_gen = self._read_valid_target_gen(host, week, rev) if rev else ""
+        if not target_gen and not dry_run:
+            try:
+                target_gen = self._build_target(host, rev, week)
             except RebootError as exc:
                 try:
                     self.store.write_host_state(host, week, "failed", rev=rev, reason="build_failed")
@@ -1954,10 +2220,7 @@ class WeeklyReboot:
             if dry_run:
                 print(f"[dry-run] {host} {week}: noop (target == booted == current == {target_gen})")
                 return 0
-            if host == "gamebox":
-                self._ssh_cmd(["sudo", "rm", "-f", self.cfg.target_link], timeout=15.0)
-            else:
-                self.runner.remove(self.cfg.target_link)
+            self._remove_target_artifacts(host)
             try:
                 self.store.write_host_state(
                     host,
@@ -1980,6 +2243,7 @@ class WeeklyReboot:
                 "host": host,
                 "week": week,
                 "rev": rev,
+                "target_link": link_path,
                 "target_gen": target_gen,
                 "booted_gen": booted_gen,
                 "current_gen": current_gen,
@@ -2014,16 +2278,34 @@ class WeeklyReboot:
             )
             return 1
 
-        # 7. Acquire concurrency locks (cloudbox/devbox)
+        # 7–12. Single try/except BaseException/finally unwind block covering
+        # locks, pre-switch prep, switch, pending write, and reboot launch.
         reset_lh = None
         pull_lh = None
         cutover_lh = None
-        lgtm_masked = False
+        lgtm_held = False
         pre_hook_ran = False
+        reboot_launched = False
+        unwound = False
+        wrote_terminal_state = False
+        pending_written = False
+        pending: Optional[dict[str, Any]] = None
+        inventory: dict[str, Any] = {}
+
+        def do_unwind() -> None:
+            nonlocal unwound
+            if unwound:
+                return
+            unwound = True
+            self._abort_unwind(host, lgtm_held, pre_hook_ran, week)
+
         try:
+            # 7. Acquire concurrency locks (cloudbox/devbox)
             if host in ("cloudbox", "devbox"):
                 try:
-                    reset_lh = self.runner.flock_acquire(self.cfg.reset_lock, exclusive=True, nonblocking=True)
+                    # Both /tmp/reset-workspace.lock and pull-workstation.lock are dev-owned;
+                    # hold them via runuser -u dev -- flock to avoid fs.protected_regular EACCES.
+                    reset_lh = self.runner.hold_dev_lock(self.cfg.reset_lock)
                     pull_lh = self.runner.hold_dev_lock(self.cfg.pull_lock)
                     cutover_lh = self.runner.flock_acquire(self.cfg.cutover_lock, exclusive=True, nonblocking=True)
                 except (BlockingIOError, OSError) as exc:
@@ -2031,6 +2313,7 @@ class WeeklyReboot:
                         self.store.write_host_state(host, week, "failed", rev=rev, reason="lock_busy")
                     except GitHubApiError:
                         pass
+                    wrote_terminal_state = True
                     self.alerts.send(
                         f"{week}-{host}-lock_busy",
                         f"weekly-reboot {host} aborted (lock busy): {exc}",
@@ -2051,6 +2334,7 @@ class WeeklyReboot:
                         )
                     except GitHubApiError:
                         pass
+                    wrote_terminal_state = True
                     # Non-week-scoped dedup key: alert Jonathan ONCE until enabled!
                     self.alerts.send(
                         "devbox-skipped_unwired",
@@ -2060,11 +2344,12 @@ class WeeklyReboot:
                     )
                     return 0
 
-                if not self._wait_for_devbox_podcasts():
+                if not self._wait_for_devbox_podcasts(soft_deadline=soft_deadline):
                     try:
                         self.store.write_host_state(host, week, "failed", rev=rev, reason="podcast_timeout")
                     except GitHubApiError:
                         pass
+                    wrote_terminal_state = True
                     self.alerts.send(
                         f"{week}-devbox-podcast_timeout",
                         "devbox podcast jobs (fp-digest/the-rundown/sync-sources) still active after 15 min",
@@ -2076,8 +2361,12 @@ class WeeklyReboot:
                 pre_hook_ran = True
                 if pre_res.rc != 0:
                     pre_reason = first_reason_line(pre_res.stdout, pre_res.stderr, f"rc={pre_res.rc}")
+                    unit_result = self._dev_user_unit_result("em-host-reboot-pre")
+                    self._dev_user_unit_reset_failed("em-host-reboot-pre")
                     # Unconditional immediate post after every failed/timed-out pre!
                     post_res = self._call_devbox_host_reboot("post", runtime_max="10min")
+                    self._dev_user_unit_reset_failed("em-host-reboot-post")
+                    pre_hook_ran = False
                     if post_res.rc != 0:
                         self.alerts.send(
                             f"{week}-devbox-host_reboot_post_failed",
@@ -2085,7 +2374,11 @@ class WeeklyReboot:
                             f"{first_reason_line(post_res.stdout, post_res.stderr)}",
                             severity="error",
                         )
-                    if pre_res.rc in (124, 137, 143):
+                    timed_out = (
+                        unit_result in ("timeout", "signal", "oom-kill", "watchdog")
+                        or (unit_result == "" and pre_res.rc in (124, 137, 143))
+                    )
+                    if timed_out:
                         try:
                             self.store.write_host_state(
                                 host,
@@ -2096,9 +2389,11 @@ class WeeklyReboot:
                             )
                         except GitHubApiError:
                             pass
+                        wrote_terminal_state = True
                         self.alerts.send(
                             f"{week}-devbox-host_reboot_pre_timeout",
-                            f"devbox bin/host-reboot pre timed out/killed (rc={pre_res.rc}): {pre_reason}",
+                            f"devbox bin/host-reboot pre timed out/killed "
+                            f"(result={unit_result or 'unknown'}, rc={pre_res.rc}): {pre_reason}",
                             severity="error",
                         )
                         return 1
@@ -2112,6 +2407,7 @@ class WeeklyReboot:
                         )
                     except GitHubApiError:
                         pass
+                    wrote_terminal_state = True
                     self.alerts.send(
                         f"{week}-devbox-skipped_game_stack",
                         f"devbox weekly reboot skipped by bin/host-reboot pre: {pre_reason}",
@@ -2120,15 +2416,20 @@ class WeeklyReboot:
                     return 0
 
             elif host == "cloudbox":
+                # Write /run hold flag BEFORE stopping so ConditionPathExists blocks
+                # restarts during drain, switch, and docker restart. Clears on reboot.
+                self.runner.write_file_atomic(self.cfg.lgtm_hold_file, f"{week}\n")
+                lgtm_held = True
                 self.runner.run(["systemctl", "stop", "--no-block", "lgtm-mono.service"], timeout=15.0)
-                drain_deadline = self.clock.now() + DRAIN_WAIT_S
-                while self._unit_active("cloudbox", "lgtm-mono.service"):
+                drain_deadline = min(self.clock.now() + DRAIN_WAIT_S, soft_deadline)
+                while self._unit_active_state("cloudbox", "lgtm-mono.service") not in ("inactive", "failed"):
                     if self.clock.now() >= drain_deadline:
-                        self.runner.run(["systemctl", "start", "--no-block", "lgtm-mono.service"], timeout=15.0)
+                        do_unwind()
                         try:
                             self.store.write_host_state(host, week, "failed", rev=rev, reason="lgtm_drain_timeout")
                         except GitHubApiError:
                             pass
+                        wrote_terminal_state = True
                         self.alerts.send(
                             f"{week}-cloudbox-lgtm_drain_timeout",
                             "lgtm-mono.service failed to drain within 15 min; restarted and aborted reboot",
@@ -2136,9 +2437,10 @@ class WeeklyReboot:
                         )
                         return 1
                     self.clock.sleep(10)
-                # Mask --runtime so switch-to-configuration and docker cannot restart it mid-switch
-                self.runner.run(["systemctl", "mask", "--runtime", "lgtm-mono.service"], timeout=15.0)
-                lgtm_masked = True
+
+            # Check soft deadline before mutating system profile
+            if self.clock.now() >= soft_deadline:
+                raise RebootError("soft deadline reached before switch")
 
             # 9. Record baseline failed units & mark switching
             baseline_failed = sorted(self._read_failed_units(host))
@@ -2152,7 +2454,8 @@ class WeeklyReboot:
                     target_gen=target_gen,
                 )
             except GitHubApiError as exc:
-                self._abort_unwind(host, lgtm_masked, pre_hook_ran, week)
+                do_unwind()
+                wrote_terminal_state = True
                 self.alerts.send(
                     f"{week}-{host}-github_api_error",
                     f"weekly-reboot {host} aborted before switch (GitHub API error): {exc}",
@@ -2182,7 +2485,7 @@ class WeeklyReboot:
                     else set_res
                 )
 
-            health_issues = self._wait_switch_health(host) if sw_res.rc == 0 else [
+            health_issues = self._wait_switch_health(host, soft_deadline=soft_deadline) if sw_res.rc == 0 else [
                 f"switch-to-configuration rc={sw_res.rc}: {first_reason_line(sw_res.stdout, sw_res.stderr)}"
             ]
 
@@ -2194,15 +2497,14 @@ class WeeklyReboot:
                         timeout=60.0,
                     )
                     self._ssh_cmd(["sudo", f"{current_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
-                    self._ssh_cmd(["sudo", "rm", "-f", self.cfg.target_link], timeout=15.0)
                 else:
                     self.runner.run(
                         ["nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
                         timeout=60.0,
                     )
                     self.runner.run([f"{current_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
-                    self.runner.remove(self.cfg.target_link)
-                self._abort_unwind(host, lgtm_masked, pre_hook_ran, week)
+                self._remove_target_artifacts(host)
+                do_unwind()
                 detail = "; ".join(health_issues)
                 try:
                     self.store.write_host_state(
@@ -2216,94 +2518,159 @@ class WeeklyReboot:
                     )
                 except GitHubApiError:
                     pass
+                wrote_terminal_state = True
                 self.alerts.send(
                     f"{week}-{host}-switch_rolled_back",
                     f"weekly-reboot {host} rolled back to {current_gen}: {detail}",
                     severity="error",
                 )
                 return 1
+
+            # 11. Final pre-reboot inventory & goose snapshot (immediately before reboot)
+            inventory = self._capture_inventory(host)
+            inventory_path = os.path.join(self.cfg.state_dir, f"inventory-{week}.json")
+            self.runner.write_file_atomic(inventory_path, json.dumps(inventory, indent=2) + "\n")
+
+            goose_snap_path = ""
+            if host in ("cloudbox", "devbox"):
+                snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
+                self.runner.makedirs(snapshots_dir)
+                goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
+                self.runner.run(
+                    ["runuser", "-u", "dev", "--", "turn-cut-notice", "snapshot-goose", "--out", goose_snap_path],
+                    timeout=60.0,
+                )
+
+            reboot_ts = int(self.clock.now())
+            boot_id = self._read_boot_id(host)
+            pending = {
+                "week": week,
+                "host": host,
+                "rev": rev,
+                "target_gen": target_gen,
+                "prev_gen": current_gen,
+                "reboot_ts": reboot_ts,
+                "boot_id": boot_id,
+                "inventory_path": inventory_path,
+                "goose_snap_path": goose_snap_path,
+                "baseline_failed": baseline_failed,
+                "pre_hook_ran": pre_hook_ran,
+            }
+            self.runner.write_file_atomic(pending_file, json.dumps(pending, indent=2) + "\n")
+            pending_written = True
+
+            # Remove GC root & sidecar now that system profile pins it
+            self._remove_target_artifacts(host)
+
+            try:
+                self.store.write_host_state(
+                    host,
+                    week,
+                    "rebooting",
+                    rev=rev,
+                    prev_gen=current_gen,
+                    target_gen=target_gen,
+                )
+            except GitHubApiError as exc:
+                self.runner.remove(pending_file)
+                pending_written = False
+                do_unwind()
+                wrote_terminal_state = True
+                self.alerts.send(
+                    f"{week}-{host}-github_api_error",
+                    f"weekly-reboot {host} aborted before reboot (failed to write rebooting): {exc}",
+                    severity="error",
+                )
+                return 1
+
+            if host == "gamebox":
+                reboot_launched = True
+                self._ssh_cmd(["sudo", "systemctl", "reboot"], timeout=20.0)
+            else:
+                # cloudbox / devbox: detached timer-based reboot in 3s so this unit exits cleanly
+                systemctl_bin = self.runner.which("systemctl") or "/run/current-system/sw/bin/systemctl"
+                reb_res = self.runner.run(
+                    ["systemd-run", "--no-block", "--on-active=3", systemctl_bin, "reboot"],
+                    timeout=15.0,
+                )
+                if reb_res.rc != 0:
+                    self.runner.remove(pending_file)
+                    pending_written = False
+                    do_unwind()
+                    detail = first_reason_line(reb_res.stdout, reb_res.stderr, f"rc={reb_res.rc}")
+                    try:
+                        self.store.write_host_state(
+                            host,
+                            week,
+                            "failed",
+                            rev=rev,
+                            prev_gen=current_gen,
+                            target_gen=target_gen,
+                            reason=f"reboot_launch_failed: {detail}",
+                        )
+                    except GitHubApiError:
+                        pass
+                    wrote_terminal_state = True
+                    self.alerts.send(
+                        f"{week}-{host}-reboot_launch_failed",
+                        f"weekly-reboot {host} failed to launch reboot ({systemctl_bin}): {detail}",
+                        severity="error",
+                    )
+                    return 1
+                reboot_launched = True
+                return 0
+        except BaseException as exc:
+            if not reboot_launched:
+                if pending_written:
+                    try:
+                        self.runner.remove(pending_file)
+                    except Exception:
+                        pass
+                do_unwind()
+                if not wrote_terminal_state:
+                    reason = f"aborted_{type(exc).__name__}: {str(exc)[:180]}"
+                    try:
+                        self.store.write_host_state(
+                            host,
+                            week,
+                            "failed",
+                            rev=rev,
+                            prev_gen=current_gen,
+                            target_gen=target_gen,
+                            reason=reason,
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        self.alerts.send(
+                            f"{week}-{host}-aborted",
+                            f"weekly-reboot {host} aborted unexpectedly: {reason}",
+                            severity="error",
+                        )
+                    except Exception:
+                        pass
+                return 143 if isinstance(exc, (TerminatedError, KeyboardInterrupt)) else 1
+            raise
         finally:
             if cutover_lh is not None:
                 self.runner.flock_release(cutover_lh)
             if pull_lh is not None:
                 self.runner.release_dev_lock(pull_lh)
             if reset_lh is not None:
-                self.runner.flock_release(reset_lh)
+                self.runner.release_dev_lock(reset_lh)
+            if not reboot_launched and not unwound and (lgtm_held or pre_hook_ran):
+                do_unwind()
 
-        # 11. Final pre-reboot inventory & goose snapshot (immediately before reboot)
-        inventory = self._capture_inventory(host)
-        inventory_path = os.path.join(self.cfg.state_dir, f"inventory-{week}.json")
-        self.runner.write_file_atomic(inventory_path, json.dumps(inventory, indent=2) + "\n")
+        assert pending is not None
+        return self._finish_gamebox_reboot(pending, inventory)
 
-        goose_snap_path = ""
-        if host in ("cloudbox", "devbox"):
-            snapshots_dir = os.path.join(self.cfg.state_dir, "snapshots")
-            self.runner.makedirs(snapshots_dir)
-            goose_snap_path = os.path.join(snapshots_dir, f"goose-snap-{week}.json")
-            self.runner.run(
-                ["runuser", "-u", "dev", "--", "turn-cut-notice", "snapshot-goose", "--out", goose_snap_path],
-                timeout=60.0,
-            )
-
-        reboot_ts = int(self.clock.now())
-        boot_id = self._read_boot_id(host)
-        pending = {
-            "week": week,
-            "host": host,
-            "rev": rev,
-            "target_gen": target_gen,
-            "prev_gen": current_gen,
-            "reboot_ts": reboot_ts,
-            "boot_id": boot_id,
-            "inventory_path": inventory_path,
-            "goose_snap_path": goose_snap_path,
-            "baseline_failed": baseline_failed,
-            "pre_hook_ran": pre_hook_ran,
-        }
-        self.runner.write_file_atomic(self.cfg.pending_file, json.dumps(pending, indent=2) + "\n")
-
-        # Remove GC root now that system profile pins it
-        if host == "gamebox":
-            self._ssh_cmd(["sudo", "rm", "-f", self.cfg.target_link], timeout=15.0)
-        else:
-            self.runner.remove(self.cfg.target_link)
-
-        try:
-            self.store.write_host_state(
-                host,
-                week,
-                "rebooting",
-                rev=rev,
-                prev_gen=current_gen,
-                target_gen=target_gen,
-            )
-        except GitHubApiError as exc:
-            self.alerts.send(
-                f"{week}-{host}-github_api_error",
-                f"weekly-reboot {host} aborted before reboot (failed to write rebooting): {exc}",
-                severity="error",
-            )
-            self._abort_unwind(host, lgtm_masked, pre_hook_ran, week)
-            self.runner.remove(self.cfg.pending_file)
-            return 1
-
-        if host == "gamebox":
-            self._ssh_cmd(["sudo", "systemctl", "reboot"], timeout=20.0)
-            return self._finish_gamebox_reboot(pending, inventory)
-
-        # cloudbox / devbox: detached reboot in 3s so this unit exits cleanly
-        self.runner.run(
-            ["systemd-run", "--no-block", "bash", "-c", "sleep 3 && systemctl reboot"],
-            timeout=15.0,
-        )
-        return 0
-
-    def _abort_unwind(self, host: str, lgtm_masked: bool, pre_hook_ran: bool, week: str) -> None:
-        if host == "cloudbox" and lgtm_masked:
-            self.runner.run(["systemctl", "unmask", "--runtime", "lgtm-mono.service"], timeout=15.0)
+    def _abort_unwind(self, host: str, lgtm_held: bool, pre_hook_ran: bool, week: str) -> None:
+        if host == "cloudbox" and lgtm_held:
+            self.runner.remove(self.cfg.lgtm_hold_file)
             self.runner.run(["systemctl", "start", "--no-block", "lgtm-mono.service"], timeout=15.0)
         if host == "devbox" and pre_hook_ran:
             post_res = self._call_devbox_host_reboot("post", runtime_max="10min")
+            self._dev_user_unit_reset_failed("em-host-reboot-post")
             if post_res.rc != 0:
                 self.alerts.send(
                     f"{week}-devbox-host_reboot_post_failed",
@@ -2319,6 +2686,7 @@ class WeeklyReboot:
         target_gen = str(pending["target_gen"])
         old_boot_id = str(pending["boot_id"])
         baseline_failed = set(pending.get("baseline_failed") or [])
+        pending_file = self.cfg.pending_file_for("gamebox")
 
         # Poll SSH until gamebox returns with a NEW boot_id
         deadline = self.clock.now() + GAMEBOX_SSH_RETURN_WAIT_S
@@ -2331,7 +2699,7 @@ class WeeklyReboot:
             self.clock.sleep(15)
 
         if not returned:
-            self.runner.remove(self.cfg.pending_file)
+            self.runner.remove(pending_file)
             try:
                 self.store.write_host_state(
                     "gamebox",
@@ -2358,7 +2726,8 @@ class WeeklyReboot:
                 timeout=60.0,
             )
             record_bad_generation(self.runner, self.cfg.bad_gens_file, target_gen)
-            self.runner.remove(self.cfg.pending_file)
+            self._reconcile_ci_runs(inventory)
+            self.runner.remove(pending_file)
             try:
                 self.store.write_host_state(
                     "gamebox",
@@ -2381,7 +2750,7 @@ class WeeklyReboot:
 
         issues = self._wait_post_boot_health("gamebox", baseline_failed)
         self._reconcile_ci_runs(inventory)
-        self.runner.remove(self.cfg.pending_file)
+        self.runner.remove(pending_file)
 
         if issues:
             reason = "; ".join(issues)
@@ -2405,32 +2774,39 @@ class WeeklyReboot:
             )
             return 1
 
-        try:
-            self.store.write_host_state(
-                "gamebox",
-                week,
-                "ok",
-                rev=rev,
-                prev_gen=prev_gen,
-                target_gen=target_gen,
-                booted_gen=booted_gen,
-            )
-        except GitHubApiError:
-            pass
-        return 0
+        ok = self._write_host_state_with_retry(
+            "gamebox",
+            week,
+            "ok",
+            rev=rev,
+            prev_gen=prev_gen,
+            target_gen=target_gen,
+            booted_gen=booted_gen,
+        )
+        return 0 if ok else 1
 
     # -- Subcommand: verify --------------------------------------------------
 
     def cmd_verify(self, host: str) -> int:
         self.alerts.retry_undelivered()
-        if not self.runner.exists(self.cfg.pending_file):
+        pending_file = self.cfg.pending_file_for(host)
+        if not self.runner.exists(pending_file):
             return 0
         try:
-            pending = json.loads(self.runner.read_file(self.cfg.pending_file))
+            pending = json.loads(self.runner.read_file(pending_file))
         except (OSError, ValueError) as exc:
             self.alerts.send(
                 f"{iso_week(self.clock.now())}-{host}-corrupt_pending",
-                f"Unreadable pending.json on {host}: {exc}",
+                f"Unreadable {os.path.basename(pending_file)} on {host}: {exc}",
+                severity="error",
+            )
+            return 1
+
+        pending_host = str(pending.get("host") or "")
+        if pending_host != host:
+            self.alerts.send(
+                f"{iso_week(self.clock.now())}-{host}-pending_host_mismatch",
+                f"{pending_file} has host={pending_host!r}, expected {host!r}",
                 severity="error",
             )
             return 1
@@ -2446,13 +2822,13 @@ class WeeklyReboot:
         inventory_path = str(pending.get("inventory_path") or "")
         goose_snap_path = str(pending.get("goose_snap_path") or "")
 
-        # 1. Verify boot_id changed and pending.json is not stale (>24h)
+        # 1. Verify boot_id changed and pending-<host>.json is not stale (>24h)
         cur_boot_id = self._read_boot_id(host)
         age = self.clock.now() - reboot_ts if reboot_ts else 0
         if (old_boot_id and cur_boot_id == old_boot_id) or age > PENDING_MAX_AGE_S:
-            self.runner.remove(self.cfg.pending_file)
+            self.runner.remove(pending_file)
             msg = (
-                f"stale pending.json found on {host} without reboot "
+                f"stale {os.path.basename(pending_file)} found on {host} without reboot "
                 f"(boot_id unchanged={cur_boot_id == old_boot_id}, age={int(age)}s)"
             )
             try:
@@ -2470,6 +2846,14 @@ class WeeklyReboot:
             self.alerts.send(f"{week}-{host}-stale_pending", msg, severity="error")
             return 1
 
+        # Load inventory before boot_fallback check so recovery runs in both paths
+        inventory: dict[str, Any] = {}
+        if inventory_path and self.runner.exists(inventory_path):
+            try:
+                inventory = json.loads(self.runner.read_file(inventory_path))
+            except (OSError, ValueError):
+                inventory = {}
+
         # 2. Boot fallback check
         booted_gen = self._read_link_target(host, self.cfg.booted_system_path)
         if target_gen and booted_gen != target_gen:
@@ -2478,9 +2862,12 @@ class WeeklyReboot:
                 timeout=60.0,
             )
             record_bad_generation(self.runner, self.cfg.bad_gens_file, target_gen)
+            self._reconcile_docker(host, inventory)
+            self._reconcile_ci_runs(inventory)
             if host == "devbox" and pre_hook_ran:
                 self._wait_and_call_devbox_post(week)
-            self.runner.remove(self.cfg.pending_file)
+            self._merge_goose_snapshot(host, week, goose_snap_path, reboot_ts)
+            self.runner.remove(pending_file)
             try:
                 self.store.write_host_state(
                     host,
@@ -2506,13 +2893,6 @@ class WeeklyReboot:
         issues = self._wait_post_boot_health(host, baseline_failed)
 
         # 4. Reconcile
-        inventory: dict[str, Any] = {}
-        if inventory_path and self.runner.exists(inventory_path):
-            try:
-                inventory = json.loads(self.runner.read_file(inventory_path))
-            except (OSError, ValueError):
-                inventory = {}
-
         self._reconcile_docker(host, inventory)
         self._reconcile_ci_runs(inventory)
 
@@ -2523,24 +2903,9 @@ class WeeklyReboot:
                 post_failed_msg = f"host-reboot post failed (rc={post_res.rc}): {first_reason_line(post_res.stdout, post_res.stderr)}"
                 issues.append(post_failed_msg)
 
-        if goose_snap_path and self.runner.exists(goose_snap_path):
-            self.runner.run(
-                [
-                    "runuser",
-                    "-u",
-                    "dev",
-                    "--",
-                    "turn-cut-notice",
-                    "merge-snapshot",
-                    "--snapshot",
-                    goose_snap_path,
-                    "--at",
-                    str(reboot_ts),
-                ],
-                timeout=60.0,
-            )
+        self._merge_goose_snapshot(host, week, goose_snap_path, reboot_ts)
 
-        self.runner.remove(self.cfg.pending_file)
+        self.runner.remove(pending_file)
 
         if issues:
             reason = "; ".join(issues)
@@ -2564,19 +2929,16 @@ class WeeklyReboot:
             )
             return 1
 
-        try:
-            self.store.write_host_state(
-                host,
-                week,
-                "ok",
-                rev=rev,
-                prev_gen=prev_gen,
-                target_gen=target_gen,
-                booted_gen=booted_gen,
-            )
-        except GitHubApiError:
-            pass
-        return 0
+        ok = self._write_host_state_with_retry(
+            host,
+            week,
+            "ok",
+            rev=rev,
+            prev_gen=prev_gen,
+            target_gen=target_gen,
+            booted_gen=booted_gen,
+        )
+        return 0 if ok else 1
 
     def _wait_and_call_devbox_post(self, week: str) -> RunResult:
         deadline = self.clock.now() + HEALTH_BOOT_WAIT_S
@@ -2585,6 +2947,7 @@ class WeeklyReboot:
                 break
             self.clock.sleep(10)
         res = self._call_devbox_host_reboot("post", runtime_max="10min")
+        self._dev_user_unit_reset_failed("em-host-reboot-post")
         if res.rc != 0:
             self.alerts.send(
                 f"{week}-devbox-host_reboot_post_failed",
@@ -2602,10 +2965,8 @@ class WeeklyReboot:
         alerted = False
 
         # 1. 15-day staleness guard across all hosts (exempting skipped_unwired)
-        states: dict[str, Optional[dict[str, Any]]] = {}
         try:
-            for h in HOSTS:
-                states[h] = self.store.get_json_var(HOST_VARS[h])
+            states = self._check_staleness(now, week)
         except GitHubApiError as exc:
             self.alerts.send(
                 f"{week}-watch-{peer}-github_api_error",
@@ -2613,21 +2974,6 @@ class WeeklyReboot:
                 severity="error",
             )
             return 1
-
-        for h in HOSTS:
-            st = states.get(h)
-            if not st:
-                continue
-            if st.get("status") == "skipped_unwired":
-                continue
-            last_ok = st.get("last_ok_ts")
-            if isinstance(last_ok, (int, float)) and (now - float(last_ok)) > STALENESS_LIMIT_S:
-                days = int((now - float(last_ok)) / 86400)
-                self.alerts.send(
-                    f"{week}-{h}-stale_15d",
-                    f"{h} has not had a successful weekly reboot/noop in {days} days (last_ok_ts={int(last_ok)})",
-                    severity="warning",
-                )
 
         # 2. Watch peer for current week
         deadline_pre = self.clock.now() + WATCH_PRE_WAIT_S
@@ -2760,50 +3106,58 @@ def main_ctl(argv: list[str], orch: WeeklyReboot) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    prog = os.path.basename(sys.argv[0]) if sys.argv else "weekly-reboot"
-    cfg = Config.from_env()
-    runner = Runner()
-    clock = Clock()
-    http = HttpClient()
-    orch = WeeklyReboot(cfg, runner, clock, http)
+    def _handle_sigterm(signum: int, _frame: Any) -> None:
+        raise TerminatedError(f"received signal {signum}")
 
-    if prog == "weekly-reboot-ctl":
-        return main_ctl(raw_argv, orch)
-    if raw_argv and raw_argv[0] == "ctl":
-        return main_ctl(raw_argv[1:], orch)
+    prev_handler = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    try:
+        raw_argv = sys.argv[1:] if argv is None else list(argv)
+        prog = os.path.basename(sys.argv[0]) if sys.argv else "weekly-reboot"
+        cfg = Config.from_env()
+        runner = Runner()
+        clock = Clock()
+        http = HttpClient()
+        orch = WeeklyReboot(cfg, runner, clock, http)
 
-    ap = argparse.ArgumentParser(prog="weekly-reboot", description="Weekly NixOS switch & reboot orchestrator")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+        if prog == "weekly-reboot-ctl":
+            return main_ctl(raw_argv, orch)
+        if raw_argv and raw_argv[0] == "ctl":
+            return main_ctl(raw_argv[1:], orch)
 
-    sub.add_parser("pre-pin")
+        ap = argparse.ArgumentParser(prog="weekly-reboot", description="Weekly NixOS switch & reboot orchestrator")
+        sub = ap.add_subparsers(dest="cmd", required=True)
 
-    pb = sub.add_parser("pre-build")
-    pb.add_argument("--host", required=True, choices=HOSTS)
+        sub.add_parser("pre-pin")
 
-    rn = sub.add_parser("run")
-    rn.add_argument("--host", required=True, choices=HOSTS)
-    rn.add_argument("--dry-run", action="store_true")
-    rn.add_argument("--em-hook-enabled", action="store_true")
+        pb = sub.add_parser("pre-build")
+        pb.add_argument("--host", required=True, choices=HOSTS)
 
-    vf = sub.add_parser("verify")
-    vf.add_argument("--host", required=True, choices=("cloudbox", "devbox"))
+        rn = sub.add_parser("run")
+        rn.add_argument("--host", required=True, choices=HOSTS)
+        rn.add_argument("--dry-run", action="store_true")
+        rn.add_argument("--em-hook-enabled", action="store_true")
 
-    wp = sub.add_parser("watch-peer")
-    wp.add_argument("--peer", required=True, choices=("cloudbox", "devbox"))
+        vf = sub.add_parser("verify")
+        vf.add_argument("--host", required=True, choices=("cloudbox", "devbox"))
 
-    args = ap.parse_args(raw_argv)
-    if args.cmd == "pre-pin":
-        return orch.cmd_pre_pin()
-    if args.cmd == "pre-build":
-        return orch.cmd_pre_build(args.host)
-    if args.cmd == "run":
-        return orch.cmd_run(args.host, dry_run=args.dry_run, em_hook_enabled=args.em_hook_enabled)
-    if args.cmd == "verify":
-        return orch.cmd_verify(args.host)
-    if args.cmd == "watch-peer":
-        return orch.cmd_watch_peer(args.peer)
-    return 2
+        wp = sub.add_parser("watch-peer")
+        wp.add_argument("--peer", required=True, choices=("cloudbox", "devbox"))
+
+        args = ap.parse_args(raw_argv)
+        if args.cmd == "pre-pin":
+            return orch.cmd_pre_pin()
+        if args.cmd == "pre-build":
+            return orch.cmd_pre_build(args.host)
+        if args.cmd == "run":
+            return orch.cmd_run(args.host, dry_run=args.dry_run, em_hook_enabled=args.em_hook_enabled)
+        if args.cmd == "verify":
+            return orch.cmd_verify(args.host)
+        if args.cmd == "watch-peer":
+            return orch.cmd_watch_peer(args.peer)
+        return 2
+    finally:
+        signal.signal(signal.SIGTERM, prev_handler)
 
 
 if __name__ == "__main__":

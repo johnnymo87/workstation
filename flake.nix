@@ -1225,10 +1225,21 @@
             && allTimersDisabled db (builtins.attrNames dbTimers);
           "cloudbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
             builtins.elem "multi-user.target" cb.systemd.services.weekly-reboot-verify.wantedBy
-            && cb.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending.json";
+            && cb.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending-cloudbox.json";
           "devbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
             builtins.elem "multi-user.target" db.systemd.services.weekly-reboot-verify.wantedBy
-            && db.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending.json";
+            && db.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending-devbox.json";
+          "cloudbox: weekly-reboot TimeoutStartSec=90min and ExecStopPost clears lgtm hold" =
+            cb.systemd.services.weekly-reboot.serviceConfig.TimeoutStartSec == "90min"
+            && cb.systemd.services.weekly-reboot.serviceConfig ? ExecStopPost
+            && lib.hasInfix "weekly-reboot-lgtm-hold" (builtins.readFile cb.systemd.services.weekly-reboot.serviceConfig.ExecStopPost)
+            && lib.hasInfix "pending-cloudbox.json" (builtins.readFile cb.systemd.services.weekly-reboot.serviceConfig.ExecStopPost);
+          "devbox: weekly-reboot and weekly-reboot-gamebox TimeoutStartSec=90min" =
+            db.systemd.services.weekly-reboot.serviceConfig.TimeoutStartSec == "90min"
+            && db.systemd.services.weekly-reboot-gamebox.serviceConfig.TimeoutStartSec == "90min";
+          "cloudbox: lgtm-mono ConditionPathExists includes !/run/weekly-reboot-lgtm-hold" =
+            builtins.isList cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists
+            && builtins.elem "!/run/weekly-reboot-lgtm-hold" cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists;
           "devbox: weekly-reboot does NOT pass --em-hook-enabled while emHookEnabled=false" =
             !db.services.weeklyReboot.emHookEnabled
             && !(lib.hasInfix "--em-hook-enabled" db.systemd.services.weekly-reboot.serviceConfig.ExecStart);
@@ -2108,8 +2119,8 @@
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 39 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 39 weekly-reboot tests." >&2
+        grep -q '^Ran 53 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 53 weekly-reboot tests." >&2
           exit 1
         }
         grep -q '^OK' "$TMPDIR/out.txt" || {

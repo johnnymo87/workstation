@@ -88,6 +88,8 @@ class FakeRunner(wr.Runner):
         self.dev_locks_held: list[str] = []
         self.busy_locks: set[str] = set()
         self.handler: Optional[Callable[..., Optional[wr.RunResult]]] = None
+        self.unit_states: dict[str, str] = {}
+        self.dev_user_unit_results: dict[str, str] = {}
         self.active_units: set[str] = {
             "docker.service",
             "lgtm-mono.service",
@@ -165,19 +167,22 @@ class FakeRunner(wr.Runner):
             if argv[1:3] == ["is-active", "--quiet"]:
                 unit = argv[3]
                 return wr.RunResult(0 if unit in self.active_units else 3, "", "")
+            if argv[1:5] == ["show", "-p", "ActiveState", "--value"]:
+                unit = argv[5]
+                if unit in self.unit_states:
+                    return wr.RunResult(0, self.unit_states[unit] + "\n", "")
+                return wr.RunResult(0, ("active" if unit in self.active_units else "inactive") + "\n", "")
             if argv[1:3] == ["stop", "--no-block"]:
                 self.active_units.discard(argv[3])
+                self.unit_states.pop(argv[3], None)
                 return wr.RunResult(0, "", "")
             if argv[1:3] == ["start", "--no-block"]:
                 self.active_units.add(argv[3])
+                self.unit_states[argv[3]] = "active"
                 return wr.RunResult(0, "", "")
             if argv[1] == "start":
                 self.active_units.add(argv[2])
-                return wr.RunResult(0, "", "")
-            if argv[1:3] == ["mask", "--runtime"]:
-                self.active_units.discard(argv[3])
-                return wr.RunResult(0, "", "")
-            if argv[1:3] == ["unmask", "--runtime"]:
+                self.unit_states[argv[2]] = "active"
                 return wr.RunResult(0, "", "")
             if argv[1] == "--failed":
                 return wr.RunResult(0, self.failed_units, "")
@@ -185,8 +190,22 @@ class FakeRunner(wr.Runner):
                 return wr.RunResult(0, "NEXT LEFT UNIT\nTue 2027-01-05 weekly-reboot-run.timer", "")
 
         # dev user systemctl
-        if argv[:4] == ["runuser", "-u", "dev", "--"] and "systemctl" in argv and "--failed" in argv:
-            return wr.RunResult(0, self.dev_failed_user_units, "")
+        if argv[:4] == ["runuser", "-u", "dev", "--"] and "systemctl" in argv:
+            if "--failed" in argv:
+                return wr.RunResult(0, self.dev_failed_user_units, "")
+            if "show" in argv and "Result" in argv:
+                unit = argv[-1]
+                return wr.RunResult(0, self.dev_user_unit_results.get(unit, "success") + "\n", "")
+            if "stop" in argv or "reset-failed" in argv:
+                return wr.RunResult(0, "", "")
+
+        # runuser -u dev -- git mock
+        if argv[:5] == ["runuser", "-u", "dev", "--", "git"]:
+            if "log" in argv:
+                return wr.RunResult(0, "", "")
+            if "merge-base" in argv:
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
 
         # docker mock
         if argv[:2] == ["docker", "info"]:
@@ -359,6 +378,9 @@ class FakeRunner(wr.Runner):
     def get_env(self, name: str) -> Optional[str]:
         return self.env.get(name)
 
+    def which(self, cmd: str) -> Optional[str]:
+        return f"/run/current-system/sw/bin/{cmd}"
+
 
 def make_env(host: str = "cloudbox", now: float = TUE_0830_UTC):
     cfg = wr.Config(local_host=host)
@@ -370,8 +392,12 @@ def make_env(host: str = "cloudbox", now: float = TUE_0830_UTC):
     runner.set_text(cfg.boot_id_path, "boot-1")
     runner.links[cfg.booted_system_path] = OLD_GEN
     runner.links[cfg.current_system_path] = OLD_GEN
-    runner.links[cfg.target_link] = NEW_GEN
     week = wr.iso_week(now)
+    runner.links[cfg.target_link_for(host)] = NEW_GEN
+    runner.set_text(
+        cfg.target_meta_for(host),
+        json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}),
+    )
     runner.gh_vars[wr.VAR_TARGET] = json.dumps({"week": week, "rev": TEST_SHA, "ts": int(now)})
     # Default upstream green so cloudbox/devbox tests focus on the thing under test
     runner.gh_vars[wr.HOST_VARS["gamebox"]] = json.dumps(
@@ -521,13 +547,34 @@ class TestPrePinAndPreBuild(unittest.TestCase):
     def test_pre_build_creates_gc_root_and_refuses_bad_gen(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
         self.assertEqual(orch.cmd_pre_build("cloudbox"), 0)
-        self.assertEqual(runner.links[cfg.target_link], NEW_GEN)
+        self.assertEqual(runner.links[cfg.target_link_for("cloudbox")], NEW_GEN)
+        meta = json.loads(runner.read_file(cfg.target_meta_for("cloudbox")))
+        self.assertEqual(meta, {"week": "2026-W53", "rev": TEST_SHA, "path": NEW_GEN})
 
         # Mark NEW_GEN bad -> refuses
         runner.set_text(cfg.bad_gens_file, json.dumps([NEW_GEN]))
         self.assertEqual(orch.cmd_pre_build("cloudbox"), 1)
         self.assertEqual(host_state(runner, "cloudbox")["reason"], "known_bad_generation")
         self.assertEqual(len(http.requests), 1)
+
+    def test_pre_build_clears_stale_target_before_failing(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        runner.links[cfg.target_link_for("cloudbox")] = OLD_GEN
+        runner.set_text(
+            cfg.target_meta_for("cloudbox"),
+            json.dumps({"week": "2026-W52", "rev": "b" * 40, "path": OLD_GEN}),
+        )
+
+        def h(argv, env, inp):
+            if argv[:2] == ["nix", "build"]:
+                return wr.RunResult(1, "", "build boom")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_pre_build("cloudbox"), 1)
+        self.assertFalse(runner.exists(cfg.target_link_for("cloudbox")))
+        self.assertFalse(runner.exists(cfg.target_meta_for("cloudbox")))
+        self.assertEqual(host_state(runner, "cloudbox")["reason"], "pre_build_failed")
 
     def test_pre_build_gamebox_fetches_asset_locally_without_gh_token_over_ssh(self):
         cfg, runner, clock, http, orch = make_env("devbox")
@@ -574,6 +621,8 @@ class TestPrePinAndPreBuild(unittest.TestCase):
 
         def h(argv, env, inp):
             if argv[:5] == ["runuser", "-u", "dev", "--", "ssh"]:
+                if "sudo rm -f " in argv[-1]:
+                    return wr.RunResult(0, "", "")
                 if "nix path-info" in argv[-1]:
                     return wr.RunResult(1, "", "not found")
                 copied.append(argv)
@@ -591,38 +640,83 @@ class TestPrePinAndPreBuild(unittest.TestCase):
 
 
 class TestCloudboxLgtmMono(unittest.TestCase):
-    def test_lgtm_mono_drained_and_masked_through_switch(self):
+    def test_lgtm_mono_held_and_drained_through_switch_and_reboot_command(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
         events: list[str] = []
+        reboot_argv: list[str] = []
 
         def h(argv, env, inp):
             if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
+                # Hold flag MUST already exist before stop!
+                self.assertTrue(runner.exists(cfg.lgtm_hold_file))
                 events.append("stop")
-                runner.active_units.discard("lgtm-mono.service")
+                runner.unit_states["lgtm-mono.service"] = "deactivating"
                 return wr.RunResult(0, "", "")
-            if argv[:3] == ["systemctl", "mask", "--runtime"] and argv[3] == "lgtm-mono.service":
-                events.append("mask")
-                return wr.RunResult(0, "", "")
+            if argv[:5] == ["systemctl", "show", "-p", "ActiveState", "--value"] and argv[5] == "lgtm-mono.service":
+                # First poll sees deactivating, then inactive
+                st = runner.unit_states.get("lgtm-mono.service", "inactive")
+                if st == "deactivating":
+                    events.append("poll_deactivating")
+                    runner.unit_states["lgtm-mono.service"] = "inactive"
+                    return wr.RunResult(0, "deactivating\n", "")
+                return wr.RunResult(0, st + "\n", "")
             if argv[0].endswith("/bin/switch-to-configuration"):
+                self.assertTrue(runner.exists(cfg.lgtm_hold_file))
                 events.append("switch")
                 runner.links[cfg.current_system_path] = NEW_GEN
                 return wr.RunResult(0, "", "")
             if argv[0] == "systemd-run" and "--no-block" in argv:
+                reboot_argv.extend(argv)
                 events.append("reboot")
                 return wr.RunResult(0, "", "")
             return None
 
         runner.handler = h
         self.assertEqual(orch.cmd_run("cloudbox"), 0)
-        self.assertEqual(events, ["stop", "mask", "switch", "reboot"])
+        self.assertEqual(events, ["stop", "poll_deactivating", "switch", "reboot"])
+        # Blocker 1: systemd-run --no-block --on-active=3 <abs_systemctl> reboot
+        self.assertEqual(
+            reboot_argv,
+            ["systemd-run", "--no-block", "--on-active=3", "/run/current-system/sw/bin/systemctl", "reboot"],
+        )
+        # Hold file stays on disk for reboot (clears automatically on /run tmpfs reboot)
+        self.assertTrue(runner.exists(cfg.lgtm_hold_file))
         self.assertEqual(host_state(runner, "cloudbox")["status"], "rebooting")
-        self.assertFalse(runner.exists(cfg.target_link))
-        self.assertTrue(runner.exists(cfg.pending_file))
-        pending = json.loads(runner.read_file(cfg.pending_file))
+        self.assertFalse(runner.exists(cfg.target_link_for("cloudbox")))
+        self.assertFalse(runner.exists(cfg.target_meta_for("cloudbox")))
+        pending_file = cfg.pending_file_for("cloudbox")
+        self.assertTrue(runner.exists(pending_file))
+        pending = json.loads(runner.read_file(pending_file))
         self.assertEqual(
             pending["goose_snap_path"],
             os.path.join(cfg.state_dir, "snapshots", "goose-snap-2026-W53.json"),
         )
+
+    def test_reboot_launch_failure_unwinds_and_clears_pending(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        started = []
+
+        def h(argv, env, inp):
+            if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
+                runner.active_units.discard("lgtm-mono.service")
+                runner.unit_states["lgtm-mono.service"] = "inactive"
+                return wr.RunResult(0, "", "")
+            if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
+                started.append(True)
+                return wr.RunResult(0, "", "")
+            if argv[0] == "systemd-run" and "--no-block" in argv:
+                return wr.RunResult(1, "", "Failed to start transient timer")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 1)
+        self.assertFalse(runner.exists(cfg.pending_file_for("cloudbox")))
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
+        self.assertTrue(started)
+        st = host_state(runner, "cloudbox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("reboot_launch_failed", st["reason"])
+        self.assertEqual(len(alert_posts(http)), 1)
 
     def test_lgtm_drain_timeout_restarts_and_aborts(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
@@ -630,7 +724,8 @@ class TestCloudboxLgtmMono(unittest.TestCase):
 
         def h(argv, env, inp):
             if argv[:3] == ["systemctl", "stop", "--no-block"]:
-                # Keep lgtm-mono active to simulate drain hang
+                # Keep lgtm-mono deactivating to simulate drain hang
+                runner.unit_states["lgtm-mono.service"] = "deactivating"
                 return wr.RunResult(0, "", "")
             if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
                 restarted.append(True)
@@ -640,31 +735,35 @@ class TestCloudboxLgtmMono(unittest.TestCase):
         runner.handler = h
         self.assertEqual(orch.cmd_run("cloudbox"), 1)
         self.assertTrue(restarted)
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
         self.assertEqual(host_state(runner, "cloudbox")["reason"], "lgtm_drain_timeout")
         self.assertEqual(len(http.requests), 1)
 
-    def test_switch_failure_rolls_back_and_unmasks_lgtm(self):
+    def test_switch_failure_rolls_back_and_releases_lgtm_hold(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
-        unmasked = []
         started = []
         reboots = []
 
         def h(argv, env, inp):
-            if argv[:3] == ["systemctl", "unmask", "--runtime"]:
-                unmasked.append(argv[3])
+            if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
+                runner.active_units.discard("lgtm-mono.service")
+                runner.unit_states["lgtm-mono.service"] = "inactive"
+                return wr.RunResult(0, "", "")
             if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
                 started.append(True)
+                return wr.RunResult(0, "", "")
             if argv[0].startswith(NEW_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
                 return wr.RunResult(4, "", "unit failed")
             if argv[0].startswith(OLD_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
                 return wr.RunResult(0, "", "")
             if argv[0] == "systemd-run" and "--no-block" in argv:
                 reboots.append(True)
+                return wr.RunResult(0, "", "")
             return None
 
         runner.handler = h
         self.assertEqual(orch.cmd_run("cloudbox"), 1)
-        self.assertEqual(unmasked, ["lgtm-mono.service"])
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
         self.assertTrue(started)
         self.assertFalse(reboots)
         self.assertEqual(runner.links["/nix/var/nix/profiles/system"], OLD_GEN)
@@ -672,29 +771,164 @@ class TestCloudboxLgtmMono(unittest.TestCase):
 
     def test_lgtm_active_after_switch_triggers_rollback(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
-        unmasked = []
+        started = []
         reboots = []
 
         def h(argv, env, inp):
             if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
                 runner.active_units.discard("lgtm-mono.service")
+                runner.unit_states["lgtm-mono.service"] = "inactive"
                 return wr.RunResult(0, "", "")
-            if argv[:3] == ["systemctl", "unmask", "--runtime"]:
-                unmasked.append(argv[3])
+            if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
+                started.append(True)
+                return wr.RunResult(0, "", "")
             if argv[0].startswith(NEW_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
-                # Simulate lgtm-mono somehow coming back active during switch
-                runner.active_units.add("lgtm-mono.service")
+                # Simulate lgtm-mono somehow coming back activating during switch
+                runner.unit_states["lgtm-mono.service"] = "activating"
                 return wr.RunResult(0, "", "")
             if argv[0] == "systemd-run" and "--no-block" in argv:
                 reboots.append(True)
+                return wr.RunResult(0, "", "")
             return None
 
         runner.handler = h
         self.assertEqual(orch.cmd_run("cloudbox"), 1)
-        self.assertEqual(unmasked, ["lgtm-mono.service"])
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
+        self.assertTrue(started)
         self.assertFalse(reboots)
         self.assertEqual(runner.links["/nix/var/nix/profiles/system"], OLD_GEN)
         self.assertIn("lgtm-mono", host_state(runner, "cloudbox")["reason"])
+
+    def test_sigterm_mid_switch_unwinds_lgtm_and_releases_locks(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        started = []
+
+        def h(argv, env, inp):
+            if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
+                runner.active_units.discard("lgtm-mono.service")
+                runner.unit_states["lgtm-mono.service"] = "inactive"
+                return wr.RunResult(0, "", "")
+            if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
+                started.append(True)
+                return wr.RunResult(0, "", "")
+            if argv[0].startswith(NEW_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
+                raise wr.TerminatedError("received signal 15")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 143)
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
+        self.assertTrue(started)
+        self.assertEqual(runner.locks_held, [])
+        self.assertEqual(runner.dev_locks_held, [])
+        st = host_state(runner, "cloudbox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("TerminatedError", st["reason"])
+        self.assertEqual(len(alert_posts(http)), 1)
+
+    def test_reset_workspace_lock_uses_hold_dev_lock(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        dev_locked: list[str] = []
+        root_locked: list[str] = []
+        orig_hold_dev = runner.hold_dev_lock
+        orig_flock = runner.flock_acquire
+
+        def track_dev(path):
+            dev_locked.append(path)
+            return orig_hold_dev(path)
+
+        def track_flock(path, exclusive=True, nonblocking=True):
+            root_locked.append(path)
+            return orig_flock(path, exclusive, nonblocking)
+
+        runner.hold_dev_lock = track_dev
+        runner.flock_acquire = track_flock
+        self.assertEqual(orch.cmd_run("cloudbox"), 0)
+        self.assertIn(cfg.reset_lock, dev_locked)
+        self.assertIn(cfg.pull_lock, dev_locked)
+        self.assertNotIn(cfg.reset_lock, root_locked)
+        self.assertIn(cfg.cutover_lock, root_locked)
+
+    def test_preflight_git_errors_as_dev_fail_explicitly(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        runner.set_text(cfg.workstation_root, "")
+        runner.set_text(cfg.hm_deploy_rev_file, "c" * 40 + "\n")
+
+        def h_log_fail(argv, env, inp):
+            if argv[:5] == ["runuser", "-u", "dev", "--", "git"] and "log" in argv:
+                return wr.RunResult(128, "", "fatal: dubious ownership")
+            return None
+
+        runner.handler = h_log_fail
+        issues = orch._preflight_issues("cloudbox", TEST_SHA)
+        self.assertTrue(any("git log failed (rc=128)" in i and "dubious ownership" in i for i in issues))
+
+        def h_mb_1(argv, env, inp):
+            if argv[:5] == ["runuser", "-u", "dev", "--", "git"] and "merge-base" in argv:
+                return wr.RunResult(1, "", "")
+            return None
+
+        runner.handler = h_mb_1
+        issues = orch._preflight_issues("cloudbox", TEST_SHA)
+        self.assertTrue(any("not an ancestor of origin/main" in i for i in issues))
+
+        def h_mb_128(argv, env, inp):
+            if argv[:5] == ["runuser", "-u", "dev", "--", "git"] and "merge-base" in argv:
+                return wr.RunResult(128, "", "bad object")
+            return None
+
+        runner.handler = h_mb_128
+        issues = orch._preflight_issues("cloudbox", TEST_SHA)
+        self.assertTrue(any("git merge-base failed (rc=128)" in i and "bad object" in i for i in issues))
+
+    def test_stale_target_without_matching_meta_rebuilds_and_missing_var_fails_closed(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        # Stale meta from previous week -> run rebuilds
+        runner.set_text(
+            cfg.target_meta_for("cloudbox"),
+            json.dumps({"week": "2026-W52", "rev": TEST_SHA, "path": NEW_GEN}),
+        )
+        rebuilt = []
+
+        def h(argv, env, inp):
+            if argv[:2] == ["nix", "build"]:
+                rebuilt.append(argv)
+                runner.links[cfg.target_link_for("cloudbox")] = NEW_GEN
+                return wr.RunResult(0, "", "")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 0)
+        self.assertEqual(len(rebuilt), 1)
+
+        # Missing WEEKLY_REBOOT_TARGET fails closed even if target symlink exists
+        cfg2, runner2, clock2, http2, orch2 = make_env("cloudbox")
+        del runner2.gh_vars[wr.VAR_TARGET]
+        self.assertEqual(orch2.cmd_run("cloudbox"), 1)
+        self.assertEqual(host_state(runner2, "cloudbox")["reason"], "missing_target")
+        self.assertEqual(len(alert_posts(http2)), 1)
+
+    def test_soft_deadline_aborts_and_unwinds_lgtm(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        cfg.soft_deadline_s = 30
+        started = []
+
+        def h(argv, env, inp):
+            if argv[:3] == ["systemctl", "stop", "--no-block"] and argv[3] == "lgtm-mono.service":
+                runner.unit_states["lgtm-mono.service"] = "deactivating"
+                return wr.RunResult(0, "", "")
+            if argv[:3] == ["systemctl", "start", "--no-block"] and argv[3] == "lgtm-mono.service":
+                started.append(True)
+                return wr.RunResult(0, "", "")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 1)
+        self.assertTrue(started)
+        self.assertFalse(runner.exists(cfg.lgtm_hold_file))
+        self.assertEqual(host_state(runner, "cloudbox")["reason"], "lgtm_drain_timeout")
+        # Stopped at soft deadline (30s), NOT full 15 min (900s)!
+        self.assertLess(sum(clock.sleeps), 120)
 
 
 class TestDevboxHostRebootHook(unittest.TestCase):
@@ -722,9 +956,12 @@ class TestDevboxHostRebootHook(unittest.TestCase):
         cfg, runner, clock, http, orch = make_env("devbox")
         runner.executables.add(cfg.em_host_reboot_bin)
         calls: list[str] = []
+        run_argvs: list[list[str]] = []
+        runner.dev_user_unit_results["em-host-reboot-pre"] = "exit-code"
 
         def h(argv, env, inp):
             if argv[0] == "runuser" and cfg.em_host_reboot_bin in argv:
+                run_argvs.append(list(argv))
                 action = argv[-1]
                 calls.append(action)
                 if action == "pre":
@@ -735,6 +972,10 @@ class TestDevboxHostRebootHook(unittest.TestCase):
         runner.handler = h
         self.assertEqual(orch.cmd_run("devbox", em_hook_enabled=True), 0)
         self.assertEqual(calls, ["pre", "post"])
+        # Non-blocking 7: --pipe --quiet passed and --collect omitted so Result is readable
+        self.assertIn("--pipe", run_argvs[0])
+        self.assertIn("--quiet", run_argvs[0])
+        self.assertNotIn("--collect", run_argvs[0])
         st = host_state(runner, "devbox")
         self.assertEqual(st["status"], "skipped_game_stack")
         self.assertIn("live window active", st["reason"])
@@ -747,13 +988,15 @@ class TestDevboxHostRebootHook(unittest.TestCase):
         cfg, runner, clock, http, orch = make_env("devbox")
         runner.executables.add(cfg.em_host_reboot_bin)
         calls: list[str] = []
+        # Even if exit code is 1, Result=timeout classifies it as timeout/failed!
+        runner.dev_user_unit_results["em-host-reboot-pre"] = "timeout"
 
         def h(argv, env, inp):
             if argv[0] == "runuser" and cfg.em_host_reboot_bin in argv:
                 action = argv[-1]
                 calls.append(action)
                 if action == "pre":
-                    return wr.RunResult(124, "", "timed out")
+                    return wr.RunResult(1, "", "timed out")
                 return wr.RunResult(0, "", "")
             return None
 
@@ -761,7 +1004,44 @@ class TestDevboxHostRebootHook(unittest.TestCase):
         self.assertEqual(orch.cmd_run("devbox", em_hook_enabled=True), 1)
         self.assertEqual(calls, ["pre", "post"])
         self.assertEqual(host_state(runner, "devbox")["status"], "failed")
+        self.assertIn("host_reboot_pre_timeout", host_state(runner, "devbox")["reason"])
         self.assertEqual(len(http.requests), 1)
+
+    def test_podcast_wait_blocks_while_activating(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        polls = {"n": 0}
+
+        def h(argv, env, inp):
+            if argv[:5] == ["systemctl", "show", "-p", "ActiveState", "--value"] and argv[5] == "fp-digest.service":
+                polls["n"] += 1
+                if polls["n"] < 3:
+                    return wr.RunResult(0, "activating\n", "")
+                return wr.RunResult(0, "inactive\n", "")
+            return None
+
+        runner.handler = h
+        self.assertTrue(orch._wait_for_devbox_podcasts())
+        self.assertEqual(polls["n"], 3)
+        self.assertEqual(len(clock.sleeps), 2)
+
+    def test_devbox_sigterm_after_pre_calls_post(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        runner.executables.add(cfg.em_host_reboot_bin)
+        calls: list[str] = []
+
+        def h(argv, env, inp):
+            if argv[0] == "runuser" and cfg.em_host_reboot_bin in argv:
+                calls.append(argv[-1])
+                return wr.RunResult(0, "", "")
+            if argv[0].startswith(NEW_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
+                raise wr.TerminatedError("received signal 15")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("devbox", em_hook_enabled=True), 143)
+        self.assertEqual(calls, ["pre", "post"])
+        self.assertEqual(runner.locks_held, [])
+        self.assertEqual(runner.dev_locks_held, [])
 
     def test_pre_ok_switch_fails_rolls_back_and_calls_post(self):
         cfg, runner, clock, http, orch = make_env("devbox")
@@ -807,6 +1087,7 @@ class TestDevboxHostRebootHook(unittest.TestCase):
 class TestVerifyAndRollback(unittest.TestCase):
     def test_verify_stale_boot_id_alerts(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
+        pending_file = cfg.pending_file_for("cloudbox")
         pending = {
             "week": "2026-W53",
             "host": "cloudbox",
@@ -818,14 +1099,33 @@ class TestVerifyAndRollback(unittest.TestCase):
             "baseline_failed": [],
             "pre_hook_ran": False,
         }
-        runner.set_text(cfg.pending_file, json.dumps(pending))
+        runner.set_text(pending_file, json.dumps(pending))
         self.assertEqual(orch.cmd_verify("cloudbox"), 1)
-        self.assertFalse(runner.exists(cfg.pending_file))
+        self.assertFalse(runner.exists(pending_file))
         self.assertEqual(len(http.requests), 1)
         self.assertEqual(host_state(runner, "cloudbox")["reason"], "stale_pending")
 
+    def test_verify_rejects_mismatched_pending_host(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        pending_file = cfg.pending_file_for("cloudbox")
+        pending = {
+            "week": "2026-W53",
+            "host": "devbox",  # wrong host!
+            "rev": TEST_SHA,
+            "target_gen": NEW_GEN,
+            "prev_gen": OLD_GEN,
+            "reboot_ts": int(clock.t - 120),
+            "boot_id": "boot-0",
+            "baseline_failed": [],
+            "pre_hook_ran": False,
+        }
+        runner.set_text(pending_file, json.dumps(pending))
+        self.assertEqual(orch.cmd_verify("cloudbox"), 1)
+        self.assertEqual(len(alert_posts(http)), 1)
+
     def test_verify_stale_age_over_24h_alerts(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
+        pending_file = cfg.pending_file_for("cloudbox")
         runner.set_text(cfg.boot_id_path, "boot-2")
         pending = {
             "week": "2026-W53",
@@ -838,21 +1138,40 @@ class TestVerifyAndRollback(unittest.TestCase):
             "baseline_failed": [],
             "pre_hook_ran": False,
         }
-        runner.set_text(cfg.pending_file, json.dumps(pending))
+        runner.set_text(pending_file, json.dumps(pending))
         self.assertEqual(orch.cmd_verify("cloudbox"), 1)
-        self.assertFalse(runner.exists(cfg.pending_file))
+        self.assertFalse(runner.exists(pending_file))
         self.assertEqual(host_state(runner, "cloudbox")["reason"], "stale_pending")
         self.assertEqual(len(alert_posts(http)), 1)
 
-    def test_verify_boot_fallback_resets_profile_records_bad_gen_and_calls_post(self):
+    def test_verify_boot_fallback_resets_profile_records_bad_gen_and_runs_recovery(self):
         cfg, runner, clock, http, orch = make_env("devbox")
+        pending_file = cfg.pending_file_for("devbox")
+        inv_path = os.path.join(cfg.state_dir, "inventory-2026-W53.json")
+        snap_path = os.path.join(cfg.state_dir, "snapshots", "goose-snap-2026-W53.json")
         runner.executables.add(cfg.em_host_reboot_bin)
+        runner.set_text(
+            inv_path,
+            json.dumps(
+                {
+                    "persistent_docker_running": ["coffee-journal-selfhost-app-1"],
+                    "in_progress_ci_runs": [{"repo": "johnnymo87/eternal-machinery", "run_id": 202}],
+                }
+            ),
+        )
+        runner.set_text(snap_path, json.dumps({"sessions": []}))
+        runner.docker_running = []
+        runner.gh_run_status = {
+            ("johnnymo87/eternal-machinery", 202): {"status": "completed", "conclusion": "cancelled"},
+        }
         post_called = []
 
         def h(argv, env, inp):
             if argv[0] == "runuser" and cfg.em_host_reboot_bin in argv and argv[-1] == "post":
                 post_called.append(True)
                 return wr.RunResult(0, "", "")
+            if "merge-snapshot" in argv:
+                return wr.RunResult(2, "", "merge oops")
             return None
 
         runner.handler = h
@@ -864,10 +1183,12 @@ class TestVerifyAndRollback(unittest.TestCase):
             "prev_gen": OLD_GEN,
             "reboot_ts": int(clock.t - 120),
             "boot_id": "boot-0",
+            "inventory_path": inv_path,
+            "goose_snap_path": snap_path,
             "baseline_failed": [],
             "pre_hook_ran": True,
         }
-        runner.set_text(cfg.pending_file, json.dumps(pending))
+        runner.set_text(pending_file, json.dumps(pending))
         runner.set_text(cfg.boot_id_path, "boot-new")
         runner.links[cfg.booted_system_path] = OLD_GEN  # fell back!
 
@@ -875,11 +1196,87 @@ class TestVerifyAndRollback(unittest.TestCase):
         self.assertEqual(runner.links["/nix/var/nix/profiles/system"], OLD_GEN)
         self.assertIn(NEW_GEN, wr.load_bad_generations(runner, cfg.bad_gens_file))
         self.assertTrue(post_called)
+        # Non-blocking 9: docker, CI, and merge-snapshot all ran even on boot_fallback!
+        self.assertIn("coffee-journal-selfhost-app-1", runner.docker_running)
+        self.assertEqual(runner.gh_reruns, [("johnnymo87/eternal-machinery", 202, "full")])
         self.assertEqual(host_state(runner, "devbox")["reason"], "boot_fallback")
-        self.assertEqual(len(http.requests), 1)
+        # Two alerts: merge-snapshot failure warning + boot_fallback error
+        texts = [p["json_body"]["text"] for p in alert_posts(http)]
+        self.assertTrue(any("merge-snapshot failed" in t for t in texts))
+        self.assertTrue(any("boot fell back" in t for t in texts))
+
+    def test_verify_ok_write_retries_with_backoff_and_alerts_if_all_fail(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        pending_file = cfg.pending_file_for("cloudbox")
+        runner.set_text(cfg.boot_id_path, "boot-2")
+        runner.links[cfg.booted_system_path] = NEW_GEN
+        runner.set_text(
+            pending_file,
+            json.dumps(
+                {
+                    "week": "2026-W53",
+                    "host": "cloudbox",
+                    "rev": TEST_SHA,
+                    "target_gen": NEW_GEN,
+                    "prev_gen": OLD_GEN,
+                    "reboot_ts": int(clock.t - 120),
+                    "boot_id": "boot-1",
+                    "baseline_failed": [],
+                    "pre_hook_ran": False,
+                }
+            ),
+        )
+        attempts = {"n": 0}
+        orig_write = orch.store.write_host_state
+
+        def flaky_write(*args, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise wr.GitHubApiError("502 Bad Gateway")
+            return orig_write(*args, **kwargs)
+
+        orch.store.write_host_state = flaky_write
+        self.assertEqual(orch.cmd_verify("cloudbox"), 0)
+        self.assertEqual(attempts["n"], 3)
+        self.assertIn(5.0, clock.sleeps)
+        self.assertIn(15.0, clock.sleeps)
+        self.assertEqual(len(alert_posts(http)), 0)
+
+        # Now fail ALL 3 attempts -> local alert + return 1
+        cfg2, runner2, clock2, http2, orch2 = make_env("cloudbox")
+        runner2.set_text(cfg2.boot_id_path, "boot-2")
+        runner2.links[cfg2.booted_system_path] = NEW_GEN
+        runner2.set_text(
+            cfg2.pending_file_for("cloudbox"),
+            json.dumps(
+                {
+                    "week": "2026-W53",
+                    "host": "cloudbox",
+                    "rev": TEST_SHA,
+                    "target_gen": NEW_GEN,
+                    "prev_gen": OLD_GEN,
+                    "reboot_ts": int(clock2.t - 120),
+                    "boot_id": "boot-1",
+                    "baseline_failed": [],
+                    "pre_hook_ran": False,
+                }
+            ),
+        )
+        attempts2 = {"n": 0}
+
+        def always_fail(*args, **kwargs):
+            attempts2["n"] += 1
+            raise wr.GitHubApiError("still 502")
+
+        orch2.store.write_host_state = always_fail
+        self.assertEqual(orch2.cmd_verify("cloudbox"), 1)
+        self.assertEqual(attempts2["n"], 3)
+        self.assertEqual(len(alert_posts(http2)), 1)
+        self.assertIn("peer may page", alert_posts(http2)[0]["json_body"]["text"])
 
     def test_verify_happy_path_reconciles_persistent_docker_ci_and_goose_quietly(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
+        pending_file = cfg.pending_file_for("cloudbox")
         inv_path = os.path.join(cfg.state_dir, "inventory-2026-W53.json")
         snap_path = os.path.join(cfg.state_dir, "snapshots", "goose-snap-2026-W53.json")
         runner.set_text(
@@ -909,7 +1306,7 @@ class TestVerifyAndRollback(unittest.TestCase):
         runner.set_text(cfg.boot_id_path, "boot-2")
         runner.links[cfg.booted_system_path] = NEW_GEN
         runner.set_text(
-            cfg.pending_file,
+            pending_file,
             json.dumps(
                 {
                     "week": "2026-W53",
@@ -1027,16 +1424,40 @@ class TestPeerGatesAndWatch(unittest.TestCase):
         self.assertEqual(len(http.requests), 1)
         self.assertIn("gamebox", http.requests[0]["json_body"]["text"])
 
+    def test_staleness_guard_alerts_when_last_ok_ts_none_and_ts_old_and_runs_from_cloudbox(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        week = wr.iso_week(clock.t)
+        stale_ts = int(clock.t - 20 * 86400)
+        # gamebox is ok this week (so peer gate passes), with last_ok_ts=None and old ts
+        runner.gh_vars[wr.HOST_VARS["gamebox"]] = json.dumps(
+            {"week": week, "host": "gamebox", "status": "ok", "ts": stale_ts, "last_ok_ts": None}
+        )
+        # devbox is skipped_unwired with last_ok_ts=None and old ts -> exempt!
+        runner.gh_vars[wr.HOST_VARS["devbox"]] = json.dumps(
+            {"week": week, "host": "devbox", "status": "skipped_unwired", "ts": stale_ts, "last_ok_ts": None}
+        )
+        self.assertEqual(orch.cmd_run("cloudbox"), 0)
+        texts = [p["json_body"]["text"] for p in alert_posts(http)]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("gamebox", texts[0])
+        self.assertIn("last_ok_ts missing", texts[0])
+
 
 class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
     def test_noop_removes_gc_root_and_is_silent(self):
         cfg, runner, clock, http, orch = make_env("cloudbox")
+        week = wr.iso_week(clock.t)
         runner.links[cfg.booted_system_path] = NEW_GEN
         runner.links[cfg.current_system_path] = NEW_GEN
-        runner.links[cfg.target_link] = NEW_GEN
+        runner.links[cfg.target_link_for("cloudbox")] = NEW_GEN
+        runner.set_text(
+            cfg.target_meta_for("cloudbox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}),
+        )
         self.assertEqual(orch.cmd_run("cloudbox"), 0)
         self.assertEqual(host_state(runner, "cloudbox")["status"], "noop")
-        self.assertFalse(runner.exists(cfg.target_link))
+        self.assertFalse(runner.exists(cfg.target_link_for("cloudbox")))
+        self.assertFalse(runner.exists(cfg.target_meta_for("cloudbox")))
         self.assertEqual(len(http.requests), 0)
 
     def test_pause_and_skip_write_skipped_manual_silently(self):
@@ -1084,13 +1505,21 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
 
     def test_gamebox_ssh_driver_records_moonlight_and_verifies_boot(self):
         cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.t)
+        gb_link = cfg.target_link_for("gamebox")
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}),
+        )
         boot_calls = {"n": 0}
+        ssh_cmds: list[str] = []
 
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
-            if f"readlink -f {cfg.target_link}" in cmd:
+            ssh_cmds.append(cmd)
+            if f"readlink -f {gb_link}" in cmd:
                 return wr.RunResult(0, NEW_GEN + "\n", "")
             if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, (NEW_GEN if boot_calls["n"] >= 2 else OLD_GEN) + "\n", "")
@@ -1123,9 +1552,88 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         self.assertEqual(orch.cmd_run("gamebox"), 0)
         self.assertEqual(host_state(runner, "gamebox")["status"], "ok")
         self.assertEqual(len(http.requests), 0)
+        # Blocker 2c + 2d assertions: sudo before runuser -u gamer, and pgrep -f bin/...
+        self.assertTrue(any(c.startswith("sudo runuser -u gamer -- ") and "sunshine.service" in c for c in ssh_cmds))
+        self.assertTrue(any("pgrep -f bin/plasmashell" in c for c in ssh_cmds))
+        self.assertTrue(any("pgrep -f bin/kwin_wayland" in c for c in ssh_cmds))
         inv = json.loads(runner.read_file(os.path.join(cfg.state_dir, "inventory-2026-W53.json")))
         self.assertTrue(inv["moonlight_streaming"])
         self.assertTrue(inv["game_running"])
+
+    def test_gamebox_boot_fallback_reconciles_ci(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.t)
+        runner.gh_run_status = {
+            ("johnnymo87/eternal-machinery", 303): {"status": "completed", "conclusion": "cancelled"},
+        }
+        pending = {
+            "week": week,
+            "host": "gamebox",
+            "rev": TEST_SHA,
+            "prev_gen": OLD_GEN,
+            "target_gen": NEW_GEN,
+            "boot_id": "gb-boot-1",
+            "baseline_failed": [],
+        }
+        inv = {"in_progress_ci_runs": [{"repo": "johnnymo87/eternal-machinery", "run_id": 303}]}
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if "cat /proc/sys/kernel/random/boot_id" in cmd:
+                return wr.RunResult(0, "gb-boot-2\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, OLD_GEN + "\n", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch._finish_gamebox_reboot(pending, inv), 1)
+        self.assertEqual(runner.gh_reruns, [("johnnymo87/eternal-machinery", 303, "full")])
+        self.assertIn(NEW_GEN, wr.load_bad_generations(runner, cfg.bad_gens_file))
+        self.assertEqual(host_state(runner, "gamebox")["reason"], "boot_fallback")
+
+    def test_gamebox_ok_write_failure_retries_and_alerts(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.t)
+        pending = {
+            "week": week,
+            "host": "gamebox",
+            "rev": TEST_SHA,
+            "prev_gen": OLD_GEN,
+            "target_gen": NEW_GEN,
+            "boot_id": "gb-boot-1",
+            "baseline_failed": [],
+        }
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if "cat /proc/sys/kernel/random/boot_id" in cmd:
+                return wr.RunResult(0, "gb-boot-2\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, NEW_GEN + "\n", "")
+            if "last-booted" in cmd and "readlink" in cmd:
+                return wr.RunResult(0, NEW_GEN + "\n", "")
+            if "RuntimeWatchdogUSec" in cmd:
+                return wr.RunResult(0, "5min\n", "")
+            if "systemctl --failed" in cmd:
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        attempts = {"n": 0}
+
+        def always_fail(*args, **kwargs):
+            attempts["n"] += 1
+            raise wr.GitHubApiError("503 down")
+
+        orch.store.write_host_state = always_fail
+        self.assertEqual(orch._finish_gamebox_reboot(pending, {}), 1)
+        self.assertEqual(attempts["n"], 3)
+        self.assertEqual(len(alert_posts(http)), 1)
+        self.assertIn("peer may page", alert_posts(http)[0]["json_body"]["text"])
 
 
 if __name__ == "__main__":

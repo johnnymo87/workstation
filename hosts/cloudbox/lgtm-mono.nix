@@ -72,7 +72,10 @@ in
     # reviews short. A changed unit takes effect at the deploy tool's next restart.
     restartIfChanged = false;
     unitConfig = {
-      ConditionPathExists = "${serviceDir}/config/owned-repos.json";
+      ConditionPathExists = [
+        "${serviceDir}/config/owned-repos.json"
+        "!/run/weekly-reboot-lgtm-hold"
+      ];
       # Restart on failure, but a start that keeps failing (no image, network down) stops and
       # alerts instead of looping forever.
       StartLimitIntervalSec = 3600;

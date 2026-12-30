@@ -48,6 +48,7 @@ let
     , memoryMax ? null
     , wantedBy ? [ ]
     , conditionPathExists ? null
+    , execStopPost ? null
     }:
     {
       inherit description wantedBy;
@@ -69,6 +70,9 @@ let
         // lib.optionalAttrs (memoryMax != null) {
           MemoryMax = memoryMax;
           MemorySwapMax = "0";
+        }
+        // lib.optionalAttrs (execStopPost != null) {
+          ExecStopPost = execStopPost;
         };
     };
 
@@ -149,14 +153,14 @@ in
         weekly-reboot-gamebox = mkService {
           description = "Weekly reboot: switch, reboot, and verify gamebox over SSH";
           execStart = "${weeklyRebootPkg}/bin/weekly-reboot run --host gamebox";
-          timeoutStartSec = "60min";
+          timeoutStartSec = "90min";
           memoryMax = "8G";
         };
 
         weekly-reboot = mkService {
           description = "Weekly reboot: switch and reboot devbox";
           execStart = "${weeklyRebootPkg}/bin/weekly-reboot run --host devbox${lib.optionalString cfg.emHookEnabled " --em-hook-enabled"}";
-          timeoutStartSec = "60min";
+          timeoutStartSec = "90min";
           memoryMax = "8G";
         };
 
@@ -165,7 +169,7 @@ in
           execStart = "${weeklyRebootPkg}/bin/weekly-reboot verify --host devbox";
           timeoutStartSec = "20min";
           wantedBy = [ "multi-user.target" ];
-          conditionPathExists = "/var/lib/weekly-reboot/pending.json";
+          conditionPathExists = "/var/lib/weekly-reboot/pending-devbox.json";
         };
 
         weekly-reboot-watch-cloudbox = mkService {
@@ -226,8 +230,15 @@ in
         weekly-reboot = mkService {
           description = "Weekly reboot: switch and reboot cloudbox";
           execStart = "${weeklyRebootPkg}/bin/weekly-reboot run --host cloudbox";
-          timeoutStartSec = "60min";
+          timeoutStartSec = "90min";
           memoryMax = "8G";
+          execStopPost = pkgs.writeShellScript "weekly-reboot-cloudbox-stop-post" ''
+            set -u
+            if [ -e /run/weekly-reboot-lgtm-hold ] && [ ! -e /var/lib/weekly-reboot/pending-cloudbox.json ]; then
+              ${pkgs.coreutils}/bin/rm -f /run/weekly-reboot-lgtm-hold
+              ${pkgs.systemd}/bin/systemctl start --no-block lgtm-mono.service || true
+            fi
+          '';
         };
 
         weekly-reboot-verify = mkService {
@@ -235,7 +246,7 @@ in
           execStart = "${weeklyRebootPkg}/bin/weekly-reboot verify --host cloudbox";
           timeoutStartSec = "20min";
           wantedBy = [ "multi-user.target" ];
-          conditionPathExists = "/var/lib/weekly-reboot/pending.json";
+          conditionPathExists = "/var/lib/weekly-reboot/pending-cloudbox.json";
         };
       };
 
