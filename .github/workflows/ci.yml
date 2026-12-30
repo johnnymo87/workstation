@@ -62,7 +62,7 @@ jobs:
       # teamclaude's `src`), and of the ask-question and teamclaude packages.
       # nixos-* hold the release assets and teamclaude; home-dev and
       # home-cloudbox carry ask-question (and teamclaude, for home-dev); the
-      # three *-slice-* wiring/io checks build the ask-question package into
+      # four *-slice-* wiring/io checks build the ask-question package into
       # their closure. Re-derive it the same way when adding a check that
       # touches those packages.
       PRIVATE_CHECKS: "nixos-cloudbox nixos-devbox home-dev home-cloudbox bazel-slice-io bazel-slice-wiring goose-agent-slice-wiring lgtm-review-slice-wiring"
