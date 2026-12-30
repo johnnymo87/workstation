@@ -1,6 +1,6 @@
 # goose's tool-command slice, its wedge canary (bead workstation-6w7i.7) and
-# the resume of turns a goose-serve restart cut (workstation-6w7i.16), on both
-# NixOS hosts.
+# the resume of turns a goose-serve restart cut (workstation-6w7i.16), on the
+# three NixOS hosts.
 #
 # 1. goose-agent.slice: every goose tool command runs in its own transient
 #    user scope under this slice (pkgs/goose-tool-shell, built by the
@@ -14,15 +14,15 @@
 #    pkgs/goose-canary/goose_canary.py for why that stays a human's call.
 #
 # 3. goose-turn-resume: re-prompts goose turns a goose-serve restart cut.
-{ config, pkgs, lib, localPkgs, isDevbox, isCloudbox, ... }:
+{ config, pkgs, lib, localPkgs, isDevbox, isCloudbox, isGamebox, ... }:
 
 let
   ga = import ../../lib/goose-agent.nix;
-  hostName = if isCloudbox then "cloudbox" else "devbox";
+  hostName = if isCloudbox then "cloudbox" else if isGamebox then "gamebox" else "devbox";
   sizes = ga.hosts.${hostName};
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
 in
-lib.mkIf (isDevbox || isCloudbox) {
+lib.mkIf (isDevbox || isCloudbox || isGamebox) {
   systemd.user.slices.${ga.sliceName} = {
     Unit = {
       Description = "goose tool commands, each in its own capped scope, held outside goose-serve's cgroup";
