@@ -503,6 +503,19 @@ run_rc=0; GC_HOST=127.0.0.1 GC_PORT=1 run_gc "$tmpdir/refused.log" --apply
 [ "$run_rc" = 0 ] && pass "TCP connection refused: exits 0" || fail "TCP connection refused: exits 0" "rc=$run_rc" "$(cat "$tmpdir/refused.log")"
 assert_log "$tmpdir/refused.log" "unreachable" "TCP connection refused: counts as server down"
 
+# Server shutting down mid-run (e.g. during stack stop / host reboot) also counts as server down.
+cat >"$tmpdir/psql-shutting-down" <<'EOF'
+#!/bin/sh
+echo 'psql: error: connection to server at "127.0.0.1", port 5434 failed: FATAL:  the database system is shutting down' >&2
+exit 2
+EOF
+chmod +x "$tmpdir/psql-shutting-down"
+run_rc=0
+env EM_SCRATCH_DB_PSQL="$tmpdir/psql-shutting-down" EM_SCRATCH_DB_STATE="$state" \
+  "$script_src" --apply >"$tmpdir/shutdown.log" 2>&1 || run_rc=$?
+[ "$run_rc" = 0 ] && pass "server shutting down: exits 0" || fail "server shutting down: exits 0" "rc=$run_rc" "$(cat "$tmpdir/shutdown.log")"
+assert_log "$tmpdir/shutdown.log" "unreachable" "server shutting down: counts as server down"
+
 # Any other connection failure is NOT "server down": exit 1, loud.
 GC_USER=no_such_role run_gc "$tmpdir/auth.log" --apply
 [ "$run_rc" = 1 ] && pass "a missing role: exits 1" || fail "a missing role: exits 1" "rc=$run_rc" "$(cat "$tmpdir/auth.log")"

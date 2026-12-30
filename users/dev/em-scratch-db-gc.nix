@@ -72,9 +72,10 @@
 # any user tablespace exists the run keeps everything and says so (a database
 # in a tablespace has its files elsewhere, so its age cannot be read). A state
 # file that cannot be parsed is renamed to last-seen.json.corrupt-<epoch>, and
-# that run drops nothing. Only "connection refused" or a missing socket file
-# counts as the server being down (exit 0, one line); any other failure to
-# connect (authentication, missing role, too many clients) exits 1.
+# that run drops nothing. Only "connection refused", a missing socket file, or
+# "the database system is shutting down" / "starting up" counts as the server
+# being down (exit 0, one line); any other failure to connect (authentication,
+# missing role, too many clients) exits 1.
 #
 # THE SECOND INSTANCE, em-test-db-gc (eternal-machinery bead g0khi). Every
 # MIX_TEST_PARTITION leaves a database on the test-only Postgres, :5444
@@ -168,10 +169,13 @@ let
             self.full = full
 
         def server_down(self):
-            # Only "nothing is listening" counts. Authentication, a missing
-            # role or too many clients are failures a person must see.
+            # Only "nothing is listening" or server shutting down / starting up
+            # counts. Authentication, a missing role or too many clients are
+            # failures a person must see.
             return self.rc == 2 and ("Connection refused" in self.full
-                                     or "No such file or directory" in self.full)
+                                     or "No such file or directory" in self.full
+                                     or "the database system is shutting down" in self.full
+                                     or "the database system is starting up" in self.full)
 
 
     def first_line(text):
@@ -557,6 +561,10 @@ lib.mkIf isDevbox {
     };
     Service = {
       Type = "oneshot";
+      # Skip quietly (condition, not failure) when dev Postgres on 5434 is not
+      # accepting connections (stopped, stopping, or starting up — e.g. during
+      # weekly reboots or stack shutdowns).
+      ExecCondition = "${pkgs.postgresql_16}/bin/pg_isready -q -h 127.0.0.1 -p 5434";
       ExecStart = "%h/.local/bin/em-scratch-db-gc --apply";
       StandardOutput = "journal";
       StandardError = "journal";
