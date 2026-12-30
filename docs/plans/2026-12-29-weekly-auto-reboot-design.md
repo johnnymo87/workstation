@@ -24,7 +24,9 @@ Key constraints:
 - **eternal-machinery live game stack (devbox):** Agreed with `eternal-machinery` coordinator (`gse_c82dc1cc-cd47-50fd-a5a2-7860b54abc20`, bead `eternal-machinery-m1pip`):
   - Contract: `/home/dev/projects/eternal-machinery/bin/host-reboot pre` (exit 0 = stack cleanly down, safe to reboot; non-zero = skip & alert with its 1-line reason) and `bin/host-reboot post` (wakes window runner once `goose-serve` + `pigeon-daemon` are up; alert if non-zero).
   - Run as user `dev` via `runuser -u dev -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --wait --collect --unit=em-host-reboot-pre -p RuntimeMaxSec=20min -p MemoryMax=4G -p MemorySwapMax=0 --expand-environment=no ...` (using `RuntimeMaxSec`, NOT `TimeoutStartSec`, because `systemd-run` defaults to `Type=simple`).
-  - If `pre` succeeded — or timed out / was killed so stack state is unknown — and we then abort/roll back without rebooting, call `post` anyway.
+  - **Unconditional `post` after every `pre`:** `pre` may have partially stopped the stack or put characters to sleep before refusing, so always call `bin/host-reboot post` after every `pre` regardless of exit code, timeout, or kill (`post` is idempotent and exits 0 if `pre` changed nothing):
+    - `pre` exits 0 → proceed to switch/reboot; call `post` once `devbox` is healthy after reboot (or immediately if switch/health fails and we abort without rebooting).
+    - `pre` exits non-zero, times out, or is killed → do NOT reboot, call `post` right away, and alert with `pre`'s reason line (plus alert if `post` exits non-zero).
   - **Until `eternal-machinery-m1pip` is merged and enabled:** `devbox` skips its weekly reboot with status `skipped_unwired`, alerts Jonathan **once** (non-week-scoped dedup key `devbox-skipped_unwired`, not repeated every week), and does **not** block `cloudbox`.
 - **Network reachability:** `cloudbox` cannot SSH to `devbox` or `gamebox`. `devbox` can SSH to `gamebox` over Tailscale (passwordless sudo). Both `cloudbox` and `devbox` have `/run/secrets/github_api_token` with `repo` scope and 5,000 req/hr limit to read/write GitHub Actions repo variables on `johnnymo87/workstation`.
 
