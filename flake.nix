@@ -3052,7 +3052,7 @@
         nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnused devboxPkgs.gnugrep ];
       } (L.concatMapStrings (host: ''
         echo "== ${host}"
-        EXPECT_SLICE=${ga.sliceName} SHELL_BIN=${shellOf host} bash ${self}/pkgs/goose-tool-shell/test.sh
+        ${L.optionalString (host == "devbox") "EXPECT_DROPPED=GOOSE_SERVER__SECRET_KEY"} EXPECT_SLICE=${ga.sliceName} SHELL_BIN=${shellOf host} bash ${self}/pkgs/goose-tool-shell/test.sh
       '') [ "cloudbox" "devbox" ] + "touch $out\n");
 
       # Same guard as agent-slice-wiring, for goose (workstation-6w7i.7): the

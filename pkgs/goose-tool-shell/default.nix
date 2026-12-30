@@ -42,6 +42,9 @@
 , sliceName ? null
 , scopeMemoryMax ? "10G"
 , scopeMemorySwapMax ? "2G"
+  # Variables goose needs and tool commands do not, removed from each command's
+  # environment. goose reads its own copy at start, so this does not affect it.
+, dropEnv ? [ ]
 , systemd ? pkgs.systemd
 , shellGuard ? pkgs.callPackage ../goose-shell-guard { }
 }:
@@ -91,7 +94,7 @@ let
         fi
       fi
 
-      # RAISE ONLY, never lower: a caller that already asked to be killed
+      ${lib.optionalString (dropEnv != [ ]) "unset ${lib.escapeShellArgs dropEnv}\n"}# RAISE ONLY, never lower: a caller that already asked to be killed
       # first should stay that way. Never fatal and never noisy: any output
       # here would be prepended to every tool call's output.
       #
