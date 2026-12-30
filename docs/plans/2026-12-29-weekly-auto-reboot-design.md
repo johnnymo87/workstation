@@ -25,7 +25,7 @@ Key constraints:
   - Contract: `/home/dev/projects/eternal-machinery/bin/host-reboot pre` (exit 0 = stack cleanly down, safe to reboot; non-zero = skip & alert with its 1-line reason) and `bin/host-reboot post` (wakes window runner once `goose-serve` + `pigeon-daemon` are up; alert if non-zero).
   - Run as user `dev` via `runuser -u dev -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --wait --collect --unit=em-host-reboot-pre -p RuntimeMaxSec=20min -p MemoryMax=4G -p MemorySwapMax=0 --expand-environment=no ...` (using `RuntimeMaxSec`, NOT `TimeoutStartSec`, because `systemd-run` defaults to `Type=simple`).
   - If `pre` succeeded — or timed out / was killed so stack state is unknown — and we then abort/roll back without rebooting, call `post` anyway.
-  - **Until `eternal-machinery-m1pip` is merged and enabled:** `devbox` skips its weekly reboot with status `skipped_unwired`, alerts Jonathan, and does **not** block `cloudbox`.
+  - **Until `eternal-machinery-m1pip` is merged and enabled:** `devbox` skips its weekly reboot with status `skipped_unwired`, alerts Jonathan **once** (non-week-scoped dedup key `devbox-skipped_unwired`, not repeated every week), and does **not** block `cloudbox`.
 - **Network reachability:** `cloudbox` cannot SSH to `devbox` or `gamebox`. `devbox` can SSH to `gamebox` over Tailscale (passwordless sudo). Both `cloudbox` and `devbox` have `/run/secrets/github_api_token` with `repo` scope and 5,000 req/hr limit to read/write GitHub Actions repo variables on `johnnymo87/workstation`.
 
 ## 3. Schedule, Order, and Cross-Host Coordination
@@ -95,7 +95,7 @@ State transitions:
 - `devbox` runs `weekly-reboot-watch-cloudbox` at `09:35 UTC`:
   - Polls every 60s while `cloudbox` is `preparing`/`switching` (up to 40 min) or `rebooting` (until `now - rebooting.ts > 1800`, 30 min).
   - If `cloudbox` is stuck in `rebooting` > 30 min, or missing for the current week (when `gamebox` and `devbox` were green), `devbox` **alerts Jonathan** ("cloudbox did not return from weekly reboot" + GCP serial console / `gcloud compute instances reset cloudbox` recovery commands).
-  - **Silent-never-updates check:** both `cloudbox` and `devbox` alert if any host's `last_ok_ts` is older than 15 days (catches forgotten `WEEKLY_REBOOT_PAUSE`, disabled timers, or endless skips).
+  - **Silent-never-updates check:** both `cloudbox` and `devbox` alert if any host's `last_ok_ts` is older than 15 days (catches forgotten `WEEKLY_REBOOT_PAUSE`, disabled timers, or endless skips), exempting a host whose latest status is `skipped_unwired` (already alerted once while awaiting `eternal-machinery-m1pip`).
 - **Fail-closed on GitHub API outage:** if a host cannot read/write its repo variable, it does NOT reboot and alerts locally.
 
 ### 3.3 What Happens If Monday's `flake.lock` PR Has Not Merged
@@ -120,7 +120,7 @@ Generalize `hosts/gamebox/self-reboot.nix` into `modules/self-reboot.nix`, impor
 
 ### 4.2 Watchdog Differences (Honest Limits)
 - **`gamebox`:** Hardware `iTCO_wdt` (`intel_oc_wdt` blacklisted), `RuntimeWatchdogSec = "5min"` — covers total interrupts-off kernel freezes and PID 1 hangs (proven in VM in #1272).
-- **`cloudbox` & `devbox`:** Neither GCP C4a nor Hetzner CAX exposes a hardware watchdog (`/dev/watchdog*` absent; `sbsa_gwdt` built-in but unbound). We load `softdog` (`boot.kernelModules = [ "softdog" ]`) with `RuntimeWatchdogSec = "5min"` so PID 1 / userspace hangs trigger a reboot. **Honest limit:** `softdog` is a kernel timer and cannot reset a total interrupts-off kernel freeze; that failure mode is caught by the cross-host peer deadman alert with out-of-band reset commands.
+- **`cloudbox` & `devbox`:** Neither GCP C4a nor Hetzner CAX exposes a hardware watchdog (`/dev/watchdog*` absent; `sbsa_gwdt` built-in but unbound). We load `softdog` (`boot.kernelModules = [ "softdog" ]`) with `RuntimeWatchdogSec = "10min"` (pinged every 5 min, expires only after 10 min without a PID 1 ping) so PID 1 / userspace hangs trigger a reboot while remaining immune to hypervisor live-migration pauses (seconds, which could trip a 20–40s kernel lockup detector but not a 10-minute watchdog). **Honest limit:** `softdog` is a kernel timer (`CLOCK_MONOTONIC` hrtimer) and cannot reset a total interrupts-off kernel freeze; that failure mode is caught by the cross-host peer deadman alert with out-of-band reset commands.
 
 ## 5. Per-Host Execution Flow (Plain Scripts + Systemd Units)
 
@@ -202,7 +202,7 @@ Runs at boot (`WantedBy=multi-user.target`, `ConditionPathExists=/var/lib/weekly
 ## 6. Alerting Resilience
 
 `weekly-reboot` implements its own `alert(host, week, reason, text)` helper (not relying on `opencode-drift-alert`'s `exit 0` invariant):
-1. Deduplicates locally in `/var/lib/weekly-reboot/alerts/<week>-<host>-<reason>` (so each distinct failure alerts once, and repeat weeks alert fresh).
+1. Deduplicates locally in `/var/lib/weekly-reboot/alerts/<key>` where `<key>` is `<week>-<host>-<reason>` for per-week failures (each distinct failure alerts once per week) and `<host>-skipped_unwired` (non-week-scoped) for `devbox`'s `skipped_unwired` state so it alerts once when first encountered rather than every week.
 2. Primary: HTTP POST directly to `http://127.0.0.1:4731/alert` with Bearer token from `/run/secrets/pigeon_daemon_auth_token`, requiring HTTP 2xx.
 3. Fallback: if `:4731/alert` fails (connection refused, timeout, 401/5xx), HTTP POST directly to `/run/secrets/pigeon_slack_alarm_webhook` requiring HTTP 2xx.
 4. If both fail: write payload to `/var/lib/weekly-reboot/undelivered-alerts/` (retried on next run/boot) and return non-zero so the unit stays failed.
