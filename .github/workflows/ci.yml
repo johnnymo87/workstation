@@ -225,10 +225,10 @@ jobs:
             fi
           done <<<"$tree_paths"
           kept=()
-          for m in "${matches[@]}"; do
+          for m in ${matches[@]+"${matches[@]}"}; do  # bash 3.2 (macOS): an empty array is "unbound"
             [[ "$m" == *.drv ]] || kept+=("$m")
           done
-          matches=("${kept[@]}")
+          matches=(${kept[@]+"${kept[@]}"})
 
           if [ ${#matches[@]} -gt 0 ]; then
             echo "::error::Tripwire fired: private binaries or source trees found in Nix store before cache save!"
@@ -462,10 +462,10 @@ jobs:
             fi
           done <<<"$tree_paths"
           kept=()
-          for m in "${matches[@]}"; do
+          for m in ${matches[@]+"${matches[@]}"}; do  # bash 3.2 (macOS): an empty array is "unbound"
             [[ "$m" == *.drv ]] || kept+=("$m")
           done
-          matches=("${kept[@]}")
+          matches=(${kept[@]+"${kept[@]}"})
           if [ ${#matches[@]} -gt 0 ]; then
             echo "::error::Tripwire fired: private binaries or source trees found in Nix store!"
             printf '%s\n' "${matches[@]}"
