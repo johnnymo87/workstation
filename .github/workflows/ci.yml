@@ -207,6 +207,9 @@ jobs:
       #   - the exact storePath of each private source tree, evaluated from the
       #     flake (passthru.privateTrees). The tree's store name is just
       #     `source`, which says nothing, so only the full path identifies it.
+      # .drv files are skipped: evaluating this public flake writes them, and
+      # they hold only the build recipe that is already in this repo, never a
+      # private binary or tree. A built output or a seeded source still matches.
       - name: Verify no private binaries in store before cache save
         run: |
           set -euo pipefail
@@ -221,6 +224,11 @@ jobs:
               matches+=("$p")
             fi
           done <<<"$tree_paths"
+          kept=()
+          for m in "${matches[@]}"; do
+            [[ "$m" == *.drv ]] || kept+=("$m")
+          done
+          matches=("${kept[@]}")
 
           if [ ${#matches[@]} -gt 0 ]; then
             echo "::error::Tripwire fired: private binaries or source trees found in Nix store before cache save!"
@@ -453,6 +461,11 @@ jobs:
               matches+=("$p")
             fi
           done <<<"$tree_paths"
+          kept=()
+          for m in "${matches[@]}"; do
+            [[ "$m" == *.drv ]] || kept+=("$m")
+          done
+          matches=("${kept[@]}")
           if [ ${#matches[@]} -gt 0 ]; then
             echo "::error::Tripwire fired: private binaries or source trees found in Nix store!"
             printf '%s\n' "${matches[@]}"
