@@ -5,7 +5,7 @@
 # This file holds only what must be NixOS: the unit's place in the boot order and its lifecycle.
 # What the container gets (image, mounts, owned repos, env) is decided by
 # pkgs/lgtm-mono (share/lgtm-mono/run.sh), and the image by `lgtm-mono deploy`, so a deploy needs no switch.
-# Rollback: `lgtm-mono rollback` (previous image) or `lgtm-mono deploy --sha <older merged sha that already has container/Dockerfile>`.
+# Rollback: `lgtm-mono rollback` (previous image) or `lgtm-mono deploy --sha <older merged sha whose service directory already has container/Dockerfile>`.
 # Stop everything: `lgtm-mono-kill-switch stop --reason <text>`.
 #
 #   - Requires + After lgtm-mono-network.service: after a reboot its firewall rules (no host
@@ -119,7 +119,7 @@ in
       TimeoutStartSec = 60;
       ExecStart = alert {
         name = "lgtm-mono";
-        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha that already has container/Dockerfile>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
+        text = "lgtm-mono (the mono version of lgtm, in a container) failed and systemd gave up restarting it. Reviews have stopped. journalctl -u lgtm-mono. Rollback: lgtm-mono rollback [--allow-drop-request-orgs] (previous image; if requestOrgs is dropped, re-arm after rolling forward with 'lgtm-mono owned --write --request-orgs <orgs>') or lgtm-mono deploy --sha <older merged sha whose service directory already has container/Dockerfile>; stop everything: lgtm-mono-kill-switch stop --reason <text>.";
       };
     };
   };
