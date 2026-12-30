@@ -1097,12 +1097,12 @@
             && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
           homeSwitchSrc = lib.splitString "\n" (builtins.readFile ./pkgs/home-switch/default.nix);
         in {
-          "gamebox: cfp-prefetch is seeded remotely (a missing tree warns, not fails)" =
+          "gamebox: cfp-prefetch is seeded remotely (an unfetchable tree warns, not fails)" =
             gameboxCfg.services.cfp-prefetch.seededRemotely && lib.hasInfix flag (runScript gameboxCfg);
           "cloudbox+devbox: cfp-prefetch still fails loudly (no seededRemotely)" =
             !cfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript cfg))
             && !devboxCfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript devboxCfg));
-          "gamebox: privateTrees is teamclaude only (no ask-question, no credential there)" =
+          "gamebox: privateTrees is teamclaude only (no ask-question there)" =
             builtins.length gbTrees == 1 && lib.hasPrefix "teamclaude-src-" (builtins.head gbTrees);
           "pull-workstation (devbox, cloudbox): seeds from the checkout before the switch, failure non-fatal" =
             pullSeedsFirst "dev" && pullSeedsFirst "cloudbox";
@@ -2174,8 +2174,8 @@
         CFP_PREFETCH_BIN = "${devboxPkgs.callPackage ./pkgs/cfp-prefetch { }}/bin/cfp-prefetch";
       } ''
         bash ${self}/pkgs/cfp-prefetch/test.sh 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^ALL PASS (cfp-prefetch: 4 cases)' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: cfp-prefetch suite did not reach 'ALL PASS (cfp-prefetch: 4 cases)'." >&2
+        grep -q '^ALL PASS (cfp-prefetch: 6 cases)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cfp-prefetch suite did not reach 'ALL PASS (cfp-prefetch: 6 cases)'." >&2
           exit 1
         }
         touch $out
@@ -3130,7 +3130,9 @@
               lists = m: var:
                 L.sort L.lessThan (L.splitString "," (L.removePrefix "${var}=" (L.findFirst (L.hasPrefix "${var}=") "" env.${m})))
                 == L.remove m machines;
-            in builtins.all (m: lists m "PIGEON_SWARM_RELAY_ACCEPT_FROM" && lists m "PIGEON_REMOTE_LAUNCH_FROM") machines;
+            in builtins.all (m: lists m "PIGEON_SWARM_RELAY_ACCEPT_FROM" && lists m "PIGEON_REMOTE_LAUNCH_FROM"
+              && builtins.elem "PIGEON_SWARM_RELAY_SEND=1" env.${m}
+              && builtins.elem "PIGEON_REMOTE_LAUNCH_SEND=1" env.${m}) machines;
           "dev's secrets are owner-only" = builtins.all (s: s.mode == "0400") (builtins.attrValues devSecrets);
           "no shared pigeon key" = !(c.sops.secrets ? ccr_api_key);
         };

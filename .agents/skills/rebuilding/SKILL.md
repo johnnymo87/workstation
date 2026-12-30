@@ -238,9 +238,9 @@ The unattended paths run the seeder **from the flake they are about to build**
 attribute the new tree brings: `pull-workstation` (before its home-manager
 switch; a seeding failure is logged and does not stop a switch whose private
 paths are already valid, the build itself decides) and the `weekly-reboot`
-pre-build. gamebox has no GitHub credential and installs no ask-question: its
+pre-build. gamebox does not depend on its GitHub token here and installs no ask-question: its
 `cfp-prefetch` sets `services.cfp-prefetch.seededRemotely`, so an unseeded
-teamclaude tree there warns instead of failing the unit, and `weekly-reboot`
+teamclaude tree it cannot fetch warns instead of failing the unit, and `weekly-reboot`
 seeds it from devbox (a failure there is a warning alert, not a stopped fleet
 reboot; the release assets still stop it).
 

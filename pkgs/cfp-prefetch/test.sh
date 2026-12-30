@@ -53,6 +53,7 @@ run() {
   set +e
   out="$(env -i PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" \
     STUB_ASSETS="$assets" STUB_TREES="$tmp/trees.json" STUB_VALID="$valid" \
+    ${TOKEN:+GH_TOKEN="$TOKEN"} \
     "$BIN" --flake /stub "$@" 2>&1)"
   rc=$?
   set -e
@@ -86,8 +87,21 @@ if [ "$rc" -eq 0 ] && grep -q 'already seeded: /nix/store/1111111111111111111111
   pass "already-seeded asset and tree: skipped and pinned"
 else fail "expected skip and a GC root (rc=$rc): $out"; fi
 
+# A token that does not work (here: no network) must not fail a host that is
+# seeded from another one, and must still fail every other host.
+TOKEN=expired run "$tmp/no-assets.json" 0 --trees-seeded-remotely
+if [ "$rc" -eq 0 ] && grep -q 'download of teamclaude-src-0123 failed' <<<"$out" \
+   && grep -q 'WARNING: source tree teamclaude-src-0123 is not seeded' <<<"$out"; then
+  pass "unfetchable tree, bad token, --trees-seeded-remotely: warns, exits 0"
+else fail "expected a failed download, a warning and rc 0 (rc=$rc): $out"; fi
+
+TOKEN=expired run "$tmp/no-assets.json" 0
+if [ "$rc" -ne 0 ] && grep -q 'download of teamclaude-src-0123 failed' <<<"$out"; then
+  pass "unfetchable tree, bad token, no flag: fails loudly"
+else fail "expected a loud failure (rc=$rc): $out"; fi
+
 if [ "$fails" -ne 0 ]; then
   echo "$fails cfp-prefetch case(s) failed" >&2
   exit 1
 fi
-echo "ALL PASS (cfp-prefetch: 4 cases)"
+echo "ALL PASS (cfp-prefetch: 6 cases)"
