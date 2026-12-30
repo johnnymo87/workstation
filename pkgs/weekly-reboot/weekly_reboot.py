@@ -929,10 +929,16 @@ class GitHubVarStore:
         var_name = HOST_VARS[host]
         now = int(self.clock.now())
         last_ok_ts: Optional[int] = None
+        first_seen_ts: int = now
         if preserve_last_ok:
             prev = self.get_json_var(var_name)
-            if prev and isinstance(prev.get("last_ok_ts"), (int, float)):
-                last_ok_ts = int(prev["last_ok_ts"])
+            if prev:
+                if isinstance(prev.get("last_ok_ts"), (int, float)):
+                    last_ok_ts = int(prev["last_ok_ts"])
+                if isinstance(prev.get("first_seen_ts"), (int, float)):
+                    first_seen_ts = int(prev["first_seen_ts"])
+                elif isinstance(prev.get("ts"), (int, float)):
+                    first_seen_ts = int(prev["ts"])
         if status in ("ok", "noop"):
             last_ok_ts = now
         state: dict[str, Any] = {
@@ -944,6 +950,7 @@ class GitHubVarStore:
             "target_gen": target_gen,
             "booted_gen": booted_gen,
             "ts": now,
+            "first_seen_ts": first_seen_ts,
             "last_ok_ts": last_ok_ts,
             "reason": reason,
         }
@@ -1302,21 +1309,23 @@ class WeeklyReboot:
                         severity="warning",
                     )
             else:
-                ts = st.get("ts")
-                if isinstance(ts, (int, float)):
-                    age = now - float(ts)
+                first_seen = st.get("first_seen_ts")
+                if not isinstance(first_seen, (int, float)):
+                    first_seen = st.get("ts")
+                if isinstance(first_seen, (int, float)):
+                    age = now - float(first_seen)
                     if age > STALENESS_LIMIT_S:
                         days = int(age / 86400)
                         self.alerts.send(
                             f"{week}-{h}-stale_15d",
                             f"{h} has never recorded a successful weekly reboot/noop "
-                            f"(last_ok_ts missing, oldest ts {days} days ago)",
+                            f"(last_ok_ts missing, first seen {days} days ago)",
                             severity="warning",
                         )
                 else:
                     self.alerts.send(
                         f"{week}-{h}-stale_15d",
-                        f"{h} has no last_ok_ts or ts recorded in {HOST_VARS[h]}",
+                        f"{h} has no last_ok_ts or first_seen_ts recorded in {HOST_VARS[h]}",
                         severity="warning",
                     )
         return states
@@ -2285,6 +2294,7 @@ class WeeklyReboot:
         cutover_lh = None
         lgtm_held = False
         pre_hook_ran = False
+        profile_switched = False
         reboot_launched = False
         unwound = False
         wrote_terminal_state = False
@@ -2357,8 +2367,8 @@ class WeeklyReboot:
                     )
                     return 1
 
-                pre_res = self._call_devbox_host_reboot("pre", runtime_max="20min")
                 pre_hook_ran = True
+                pre_res = self._call_devbox_host_reboot("pre", runtime_max="20min")
                 if pre_res.rc != 0:
                     pre_reason = first_reason_line(pre_res.stdout, pre_res.stderr, f"rc={pre_res.rc}")
                     unit_result = self._dev_user_unit_result("em-host-reboot-pre")
@@ -2464,6 +2474,7 @@ class WeeklyReboot:
                 return 1
 
             # 10. Switch + 90s critical health check + auto-rollback
+            profile_switched = True
             if host == "gamebox":
                 set_res = self._ssh_cmd(
                     ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", target_gen],
@@ -2503,6 +2514,7 @@ class WeeklyReboot:
                         timeout=60.0,
                     )
                     self.runner.run([f"{current_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
+                profile_switched = False
                 self._remove_target_artifacts(host)
                 do_unwind()
                 detail = "; ".join(health_issues)
@@ -2526,6 +2538,7 @@ class WeeklyReboot:
                 )
                 return 1
 
+            profile_switched = False
             # 11. Final pre-reboot inventory & goose snapshot (immediately before reboot)
             inventory = self._capture_inventory(host)
             inventory_path = os.path.join(self.cfg.state_dir, f"inventory-{week}.json")
@@ -2590,7 +2603,14 @@ class WeeklyReboot:
                 # cloudbox / devbox: detached timer-based reboot in 3s so this unit exits cleanly
                 systemctl_bin = self.runner.which("systemctl") or "/run/current-system/sw/bin/systemctl"
                 reb_res = self.runner.run(
-                    ["systemd-run", "--no-block", "--on-active=3", systemctl_bin, "reboot"],
+                    [
+                        "systemd-run",
+                        "--no-block",
+                        "--on-active=3",
+                        "--timer-property=AccuracySec=100ms",
+                        systemctl_bin,
+                        "reboot",
+                    ],
                     timeout=15.0,
                 )
                 if reb_res.rc != 0:
@@ -2621,6 +2641,20 @@ class WeeklyReboot:
                 return 0
         except BaseException as exc:
             if not reboot_launched:
+                if profile_switched and current_gen:
+                    try:
+                        if host == "gamebox":
+                            self._ssh_cmd(
+                                ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
+                                timeout=60.0,
+                            )
+                        else:
+                            self.runner.run(
+                                ["nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
+                                timeout=60.0,
+                            )
+                    except Exception:
+                        pass
                 if pending_written:
                     try:
                         self.runner.remove(pending_file)
@@ -2669,6 +2703,22 @@ class WeeklyReboot:
             self.runner.remove(self.cfg.lgtm_hold_file)
             self.runner.run(["systemctl", "start", "--no-block", "lgtm-mono.service"], timeout=15.0)
         if host == "devbox" and pre_hook_ran:
+            # Ensure an in-flight pre unit is stopped before running post so they never overlap.
+            self.runner.run(
+                [
+                    "runuser",
+                    "-u",
+                    "dev",
+                    "--",
+                    "env",
+                    "XDG_RUNTIME_DIR=/run/user/1000",
+                    "systemctl",
+                    "--user",
+                    "stop",
+                    "em-host-reboot-pre",
+                ],
+                timeout=30.0,
+            )
             post_res = self._call_devbox_host_reboot("post", runtime_max="10min")
             self._dev_user_unit_reset_failed("em-host-reboot-post")
             if post_res.rc != 0:

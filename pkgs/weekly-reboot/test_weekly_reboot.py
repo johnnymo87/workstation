@@ -674,10 +674,17 @@ class TestCloudboxLgtmMono(unittest.TestCase):
         runner.handler = h
         self.assertEqual(orch.cmd_run("cloudbox"), 0)
         self.assertEqual(events, ["stop", "poll_deactivating", "switch", "reboot"])
-        # Blocker 1: systemd-run --no-block --on-active=3 <abs_systemctl> reboot
+        # Blocker 1: systemd-run --no-block --on-active=3 --timer-property=AccuracySec=100ms <abs_systemctl> reboot
         self.assertEqual(
             reboot_argv,
-            ["systemd-run", "--no-block", "--on-active=3", "/run/current-system/sw/bin/systemctl", "reboot"],
+            [
+                "systemd-run",
+                "--no-block",
+                "--on-active=3",
+                "--timer-property=AccuracySec=100ms",
+                "/run/current-system/sw/bin/systemctl",
+                "reboot",
+            ],
         )
         # Hold file stays on disk for reboot (clears automatically on /run tmpfs reboot)
         self.assertTrue(runner.exists(cfg.lgtm_hold_file))
@@ -821,6 +828,12 @@ class TestCloudboxLgtmMono(unittest.TestCase):
         self.assertTrue(started)
         self.assertEqual(runner.locks_held, [])
         self.assertEqual(runner.dev_locks_held, [])
+        # System profile is reset back to OLD_GEN on mid-switch SIGTERM
+        profile_sets = [
+            c["argv"] for c in runner.commands
+            if c["argv"][:4] == ["nix-env", "-p", cfg.system_profile_path, "--set"]
+        ]
+        self.assertEqual(profile_sets[-1][-1], OLD_GEN)
         st = host_state(runner, "cloudbox")
         self.assertEqual(st["status"], "failed")
         self.assertIn("TerminatedError", st["reason"])
@@ -1040,6 +1053,29 @@ class TestDevboxHostRebootHook(unittest.TestCase):
         runner.handler = h
         self.assertEqual(orch.cmd_run("devbox", em_hook_enabled=True), 143)
         self.assertEqual(calls, ["pre", "post"])
+        self.assertEqual(runner.locks_held, [])
+        self.assertEqual(runner.dev_locks_held, [])
+
+    def test_devbox_sigterm_during_pre_stops_pre_and_calls_post(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        runner.executables.add(cfg.em_host_reboot_bin)
+        events: list[str] = []
+
+        def h(argv, env, inp):
+            if argv[0] == "runuser" and cfg.em_host_reboot_bin in argv:
+                mode = argv[-1]
+                events.append(mode)
+                if mode == "pre":
+                    raise wr.TerminatedError("received signal 15 during pre")
+                return wr.RunResult(0, "", "")
+            if argv[0] == "runuser" and "stop" in argv and "em-host-reboot-pre" in argv:
+                events.append("stop_pre")
+                return wr.RunResult(0, "", "")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("devbox", em_hook_enabled=True), 143)
+        self.assertEqual(events, ["stop_pre", "pre", "stop_pre", "post"])
         self.assertEqual(runner.locks_held, [])
         self.assertEqual(runner.dev_locks_held, [])
 
@@ -1441,6 +1477,28 @@ class TestPeerGatesAndWatch(unittest.TestCase):
         self.assertEqual(len(texts), 1)
         self.assertIn("gamebox", texts[0])
         self.assertIn("last_ok_ts missing", texts[0])
+
+    def test_staleness_guard_uses_first_seen_ts_across_repeated_writes(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        # Initial failed write sets first_seen_ts = t0
+        t0 = int(clock.t)
+        orch.store.write_host_state("cloudbox", "2026-W50", "failed", reason="fail1")
+        # Advance 20 days and write again -> ts refreshes, first_seen_ts stays t0!
+        clock.t = float(t0 + 20 * 86400)
+        week = wr.iso_week(clock.t)
+        st = orch.store.write_host_state("cloudbox", week, "failed", reason="fail2")
+        self.assertEqual(st["first_seen_ts"], t0)
+        self.assertIsNone(st["last_ok_ts"])
+        # Watch peer triggers staleness alert because first_seen_ts is 20 days old
+        runner.gh_vars[wr.HOST_VARS["gamebox"]] = json.dumps(
+            {"week": week, "host": "gamebox", "status": "ok", "ts": int(clock.t), "last_ok_ts": int(clock.t)}
+        )
+        runner.gh_vars[wr.HOST_VARS["devbox"]] = json.dumps(
+            {"week": week, "host": "devbox", "status": "ok", "ts": int(clock.t), "last_ok_ts": int(clock.t)}
+        )
+        orch.cmd_watch_peer("cloudbox")
+        texts = [p["json_body"]["text"] for p in alert_posts(http)]
+        self.assertTrue(any("cloudbox" in t and "first seen 20 days ago" in t for t in texts), texts)
 
 
 class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
