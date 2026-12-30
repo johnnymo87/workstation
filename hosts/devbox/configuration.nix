@@ -524,7 +524,7 @@ in
         # SHARED_KEY_REFUSED_MACHINES (per-machine keys). Rollback: delete both
         # lines and rebuild; queued relays then come back to their senders as
         # delivery.failed (never_collected), nothing is lost silently.
-        "PIGEON_SWARM_RELAY_ACCEPT_FROM=cloudbox,macbook"
+        "PIGEON_SWARM_RELAY_ACCEPT_FROM=cloudbox,macbook,gamebox"
         "PIGEON_SWARM_RELAY_SEND=1"
         # Remote launch (pigeon-k0qn.18). FROM: machines whose agents may start a
         # fresh session HERE, with any prompt in any directory (pigeon's swarm_launch
@@ -534,6 +534,9 @@ in
         # launched session reports back by swarm. Every launch posts a notice to
         # #alerts from this machine. Rollback: delete both lines and rebuild;
         # launches queued for this machine return to their requesters as never_collected.
+        # gamebox is left out until Jonathan decides (workstation-qay9.4): cloudbox and
+        # macbook accept launches from devbox and there is no hop limit, so a launch
+        # from gamebox to here would also reach a shell on those work machines.
         "PIGEON_REMOTE_LAUNCH_FROM=cloudbox,macbook"
         "PIGEON_REMOTE_LAUNCH_SEND=1"
       ];
