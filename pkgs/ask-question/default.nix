@@ -18,7 +18,20 @@
 # bun, no outputHash to refresh. See
 # docs/plans/2026-06-22-durable-bun-fod-design.md (workstation-g9fe).
 #
-# To bump the source: change `rev` + refresh `src.hash`.
+# The source repo is private. The fetch below is NOT authenticated, so the
+# unpacked tree is pre-seeded into the store out of band, exactly as the cfp
+# release assets are (pkgs/cfp-prefetch, pkgs/cfp-prefetch-darwin, ci.yml,
+# pkgs/weekly-reboot). `passthru.privateTree` is the entry those seeders read,
+# derived from `src` so it cannot drift from the pin. An unseeded build fails
+# with a 404 from api.github.com.
+#
+# To bump the source: change `rev` + refresh `src.hash`. With the repo private
+# the public archive URL 404s; hash the same tree the seeders add (needs a
+# token with contents:read on the repo):
+#   d=$(mktemp -d)
+#   gh api repos/johnnymo87/chatgpt-relay/tarball/<rev> | tar xz -C "$d" --strip-components=1
+#   nix hash path --type sha256 --sri "$d"     # = the new src.hash
+#
 # To bump undici: edit deps/package.json, then regenerate the lockfile with
 #   (cd pkgs/ask-question/deps && npm install --package-lock-only --ignore-scripts)
 # and commit deps/package-lock.json. No hash edits.
@@ -87,7 +100,16 @@ stdenvNoCC.mkDerivation {
 
   # Expose the deps stage so pkgs/ask-question/test.sh can assert the
   # durability invariants (no bun, no outputHash) directly.
-  passthru = { inherit nodeModules; };
+  passthru = {
+    inherit nodeModules;
+    # One entry per private source tree, in the shape the seeders consume
+    # (see pkgs/claude-failover-proxy `privateTrees`). Derived from `src`.
+    privateTree = {
+      name = "ask-question-src-${src.rev}";
+      inherit (src) owner repo rev outputHash;
+      storePath = "${src}";
+    };
+  };
 
   meta = with lib; {
     description = "chatgpt-relay client CLI: send prompts to ask-question-server at 127.0.0.1:3033";

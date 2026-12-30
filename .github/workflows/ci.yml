@@ -33,15 +33,39 @@ jobs:
       # Also embedded in the cache key so caches from different installer/DB schemas
       # cannot mix across bumps.
       NIX_INSTALLER_TAG: "v3.24.5"
+      # Cache generation, embedded in every cache key. Bump it to abandon every
+      # earlier cache: restore-prefixes-first-match would otherwise keep
+      # restoring the newest older entry. It was bumped to g2 when the unpacked
+      # source trees of private repos (ask-question, teamclaude) started being
+      # seeded into the store: runs before that point may have saved caches
+      # holding those paths or packages built from them, and a restored copy
+      # would trip the "no private paths before cache save" tripwire on every
+      # run. The purge prefix below deliberately does NOT carry the generation,
+      # so the abandoned caches age out through the normal purge.
+      NIX_CACHE_GEN: "g2"
       # Flake checks whose transitive closure contains private binaries
-      # (claude-failover-proxy, cfp-shaper). Space-separated.
+      # (claude-failover-proxy, cfp-shaper) or private source trees
+      # (ask-question, teamclaude -- or a package built from them).
+      # Space-separated.
       #
-      # RULE: Any check whose closure includes private release assets must be
-      # listed here. Public checks are built and the Actions Nix-store cache is
-      # saved BEFORE any private asset enters the store. Private checks are only
+      # RULE: Any check whose closure includes private release assets or
+      # private source trees must be listed here. Public checks are built and
+      # the Actions Nix-store cache is saved BEFORE any private asset or tree
+      # enters the store. Private checks are only
       # built afterward, guaranteeing that private binaries are never stored in
       # GitHub Actions caches on this public repository.
-      PRIVATE_CHECKS: "nixos-cloudbox nixos-devbox"
+      #
+      # How the list was established (not guessed): for every attribute of
+      # .#checks.aarch64-linux, `nix-store -qR` of its drvPath was searched for
+      # the drvs of the private release assets (claude-failover-proxy,
+      # cfp-shaper), of the private source trees (ask-question's and
+      # teamclaude's `src`), and of the ask-question and teamclaude packages.
+      # nixos-* hold the release assets and teamclaude; home-dev and
+      # home-cloudbox carry ask-question (and teamclaude, for home-dev); the
+      # four *-slice-* wiring/io checks build the ask-question package into
+      # their closure. Re-derive it the same way when adding a check that
+      # touches those packages.
+      PRIVATE_CHECKS: "nixos-cloudbox nixos-devbox home-dev home-cloudbox bazel-slice-io bazel-slice-wiring goose-agent-slice-wiring lgtm-review-slice-wiring"
     # Kept generous deliberately. Two layers now cut the cost -- the devenv
     # substituter and the Nix-store cache below -- but a cache MISS (first run on
     # a new key with no prefix match, or after a purge) still pays the full cold
@@ -101,8 +125,8 @@ jobs:
       - name: Restore the Nix store cache
         uses: nix-community/cache-nix-action/restore@v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_CACHE_GEN }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_CACHE_GEN }}-${{ env.NIX_INSTALLER_TAG }}-
 
       - name: Secret and SOPS-encryption guard
         run: |
@@ -121,7 +145,7 @@ jobs:
       # Every check in .#checks.<system> except those listed in $PRIVATE_CHECKS is
       # built here with an indirect gcroot under /tmp/ci-gcroots/<name>. This
       # realizes all public check closures and pins them so the pre-save cache GC
-      # preserves them. Checks with private dependencies (nixos-cloudbox, nixos-devbox) are
+      # preserves them. Checks with private dependencies ($PRIVATE_CHECKS) are
       # skipped here and built only after the cache has been saved.
       - name: Build public checks
         run: |
@@ -168,23 +192,50 @@ jobs:
           ls -l /tmp/ci-gcroots/
 
       # Pre-save tripwire:
-      # Assert that no private binaries exist in /nix/store before saving the
-      # cache. If a public check silently grew a private dependency, this fails
-      # closed and aborts the job before the save step runs.
+      # Assert that no private binaries or source trees exist in /nix/store
+      # before saving the cache. If a public check silently grew a private
+      # dependency, this fails closed and aborts the job before the save step
+      # runs.
+      #
+      # What is matched, and why each pattern cannot hit a public path:
+      #   - *-claude-failover-proxy-* and *-cfp-shaper-*: the release assets.
+      #   - *-teamclaude-[0-9]* and *-ask-question-[0-9]*: the packages built
+      #     from private source trees (their names carry a version). The digit
+      #     is deliberate: `*-teamclaude-*` would also match the public
+      #     teamclaude-healthy-tests check, and `*-ask-question*` the public
+      #     deps stage ask-question-node-modules.
+      #   - the exact storePath of each private source tree, evaluated from the
+      #     flake (passthru.privateTrees). The tree's store name is just
+      #     `source`, which says nothing, so only the full path identifies it.
+      # .drv files are skipped: evaluating this public flake writes them, and
+      # they hold only the build recipe that is already in this repo, never a
+      # private binary or tree. A built output or a seeded source still matches.
       - name: Verify no private binaries in store before cache save
         run: |
           set -euo pipefail
 
+          tree_paths=$(nix eval --json '.#claude-failover-proxy.passthru.privateTrees' | jq -r '.[].storePath')
+
           shopt -s nullglob
-          matches=(/nix/store/*-claude-failover-proxy-* /nix/store/*-cfp-shaper-*)
+          matches=(/nix/store/*-claude-failover-proxy-* /nix/store/*-cfp-shaper-* /nix/store/*-teamclaude-[0-9]* /nix/store/*-ask-question-[0-9]*)
           shopt -u nullglob
+          while IFS= read -r p; do
+            if [ -n "$p" ] && [ -e "$p" ]; then
+              matches+=("$p")
+            fi
+          done <<<"$tree_paths"
+          kept=()
+          for m in ${matches[@]+"${matches[@]}"}; do  # bash 3.2 (macOS): an empty array is "unbound"
+            [[ "$m" == *.drv ]] || kept+=("$m")
+          done
+          matches=(${kept[@]+"${kept[@]}"})
 
           if [ ${#matches[@]} -gt 0 ]; then
-            echo "::error::Tripwire fired: private binaries found in Nix store before cache save!"
+            echo "::error::Tripwire fired: private binaries or source trees found in Nix store before cache save!"
             printf '%s\n' "${matches[@]}"
             exit 1
           fi
-          echo "Store is clean: no private binaries found."
+          echo "Store is clean: no private binaries or source trees found."
 
       # Save the Nix store cache on main.
       #
@@ -199,24 +250,37 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: nix-community/cache-nix-action/save@v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_CACHE_GEN }}-${{ env.NIX_INSTALLER_TAG }}-${{ hashFiles('flake.lock', '**/*.nix') }}
           gc-max-store-size-linux: 7000000000
           purge: true
           purge-prefixes: nix-${{ runner.os }}-
           purge-created: 604800
           purge-primary-key: never
 
-      # Pre-seed private FOD sources for nixos-cloudbox and nixos-devbox.
+      # Pre-seed private FOD sources for the private checks (PRIVATE_CHECKS).
       #
       # Now that the store cache has been saved, we can safely introduce private
-      # release assets. In CI, we use the CFP_READ_TOKEN secret to download the
-      # assets via the GitHub API and add them to the Nix store as fixed-output
+      # sources. In CI, we use the CFP_READ_TOKEN secret to download them via
+      # the GitHub API and add them to the Nix store as fixed-output
       # derivations. Once added, Nix sees the FODs as already realised and does
-      # not attempt an unauthenticated fetch.
+      # not attempt an unauthenticated fetch. Two kinds:
+      #   - release assets (passthru.privateSources): flat files;
+      #   - source trees of private repos (passthru.privateTrees: ask-question,
+      #     teamclaude): the tarball of the pinned rev, unpacked with the top
+      #     directory stripped and added with
+      #       nix store add --mode nar --name source <dir>
+      #     which lands on exactly the path fetchFromGitHub's recursive output
+      #     hash names. The path is compared and a mismatch fails the job.
+      # CFP_READ_TOKEN needs contents:read on claude-failover-proxy,
+      # chatgpt-relay and teamclaude-private.
       #
       # Fork PRs do not have access to repository secrets; fail loudly with a
       # clear message rather than a confusing 404.
-      - name: Pre-seed private release assets
+      #
+      # This step MUST stay before "Run nix flake check" and before
+      # pkgs/ask-question/test.sh below: both build packages whose source is
+      # one of these trees.
+      - name: Pre-seed private release assets and source trees
         env:
           GH_TOKEN: ${{ secrets.CFP_READ_TOKEN }}
         run: |
@@ -224,11 +288,12 @@ jobs:
 
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::CFP_READ_TOKEN secret is empty or unset."
-            echo "Fork PRs do not receive repository secrets and cannot pre-seed private assets for private checks (nixos-cloudbox, nixos-devbox)."
+            echo "Fork PRs do not receive repository secrets and cannot pre-seed private sources for private checks (${PRIVATE_CHECKS})."
             exit 1
           fi
 
           sources=$(nix eval --json '.#claude-failover-proxy.passthru.privateSources')
+          trees=$(nix eval --json '.#claude-failover-proxy.passthru.privateTrees')
           tmpdir=$(mktemp -d)
           trap 'rm -rf "$tmpdir"' EXIT
 
@@ -253,6 +318,33 @@ jobs:
             fi
             echo "Successfully pre-seeded $name -> $actual_path"
           done < <(echo "$sources" | jq -c '.[]')
+
+          while IFS= read -r tree; do
+            [ -z "$tree" ] && continue
+            name=$(jq -r '.name' <<<"$tree")
+            owner=$(jq -r '.owner' <<<"$tree")
+            repo=$(jq -r '.repo' <<<"$tree")
+            rev=$(jq -r '.rev' <<<"$tree")
+            expected_path=$(jq -r '.storePath' <<<"$tree")
+
+            echo "Fetching private source tree $name ($owner/$repo@$rev)..."
+            mkdir -p "$tmpdir/$name"
+            gh api "repos/$owner/$repo/tarball/$rev" > "$tmpdir/$name.tar.gz"
+            tar xzf "$tmpdir/$name.tar.gz" -C "$tmpdir/$name" --strip-components=1
+            rm -f "$tmpdir/$name.tar.gz"
+
+            actual_path=$(nix store add --mode nar --name source "$tmpdir/$name")
+            rm -rf "${tmpdir:?}/$name"
+
+            echo "  Expected: $expected_path"
+            echo "  Actual:   $actual_path"
+
+            if [ "$actual_path" != "$expected_path" ]; then
+              echo "::error::Pre-seeded store path mismatch for $name: expected $expected_path, got $actual_path"
+              exit 1
+            fi
+            echo "Successfully pre-seeded $name -> $actual_path"
+          done < <(jq -c '.[]' <<<"$trees")
 
       # --print-build-logs is not cosmetic. Without it a failing derivation
       # prints only "For full logs, run: nix log /nix/store/...drv", and that
@@ -319,7 +411,9 @@ jobs:
   # deliberately DOES NOT save to the GitHub Actions Nix store cache:
   #   - Linux's `check` job already uses ~7 GB of the 10 GB repo cache quota.
   #   - `checks.aarch64-darwin` (`home-mac`, `darwin-system`) includes private
-  #     claude-failover-proxy assets and is NOT built here.
+  #     claude-failover-proxy assets and private source trees and is NOT built
+  #     here. Neither is any package that builds from a private source tree
+  #     (ask-question, teamclaude): this job has no token to seed them.
   darwin-packages:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -343,23 +437,38 @@ jobs:
             gws
             gclpr
             terraform
-            ask-question
           )
+          # ask-question is deliberately NOT built here: its source is a
+          # private repo, seeded into the store with a token this job does not
+          # have (the check job does it with CFP_READ_TOKEN).
           targets=()
           for p in "${pkgs[@]}"; do
             targets+=(".#packages.aarch64-darwin.${p}")
           done
           nix build --no-link --print-build-logs --keep-going "${targets[@]}"
 
+      # Same patterns as the tripwire in the check job (see the comment there
+      # for why the version digit in the package globs matters).
       - name: Verify no private binaries entered store
         run: |
           set -euo pipefail
+          tree_paths=$(nix eval --json '.#claude-failover-proxy.passthru.privateTrees' | jq -r '.[].storePath')
           shopt -s nullglob
-          matches=(/nix/store/*-claude-failover-proxy-* /nix/store/*-cfp-shaper-*)
+          matches=(/nix/store/*-claude-failover-proxy-* /nix/store/*-cfp-shaper-* /nix/store/*-teamclaude-[0-9]* /nix/store/*-ask-question-[0-9]*)
           shopt -u nullglob
+          while IFS= read -r p; do
+            if [ -n "$p" ] && [ -e "$p" ]; then
+              matches+=("$p")
+            fi
+          done <<<"$tree_paths"
+          kept=()
+          for m in ${matches[@]+"${matches[@]}"}; do  # bash 3.2 (macOS): an empty array is "unbound"
+            [[ "$m" == *.drv ]] || kept+=("$m")
+          done
+          matches=(${kept[@]+"${kept[@]}"})
           if [ ${#matches[@]} -gt 0 ]; then
-            echo "::error::Tripwire fired: private binaries found in Nix store!"
+            echo "::error::Tripwire fired: private binaries or source trees found in Nix store!"
             printf '%s\n' "${matches[@]}"
             exit 1
           fi
-          echo "Store is clean: no private binaries found."
+          echo "Store is clean: no private binaries or source trees found."

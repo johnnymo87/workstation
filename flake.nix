@@ -139,7 +139,6 @@
       # CLI and the activation script it drives cannot skew. See
       # pkgs/home-switch/default.nix.
       home-switch = p.callPackage ./pkgs/home-switch {
-        cfp-prefetch-darwin = p.callPackage ./pkgs/cfp-prefetch-darwin { };
         home-manager = home-manager.packages.${system}.home-manager;
       };
       # Exposed so pull-workstation on cloudbox/devbox can run the exact
@@ -283,11 +282,13 @@
     #     fine on this leg -- see bazelrc-disk-cache-tests.)
     #
     #   (nixos-cloudbox and nixos-devbox pull in `claude-failover-proxy` / `cfp-shaper`
-    #     from a private repo; they are built in CI by save-before-private ordering:
-    #     public checks are built and the Actions store cache is saved BEFORE any
-    #     private asset enters the store. Checks with private closures are isolated
-    #     via PRIVATE_CHECKS so private binaries are never saved into the public
-    #     repository's Actions cache.)
+    #     from a private repo, and home-dev / home-cloudbox (and a few wiring
+    #     checks) build ask-question / teamclaude from private source trees; they
+    #     are built in CI by save-before-private ordering: public checks are
+    #     built and the Actions store cache is saved BEFORE any private asset or
+    #     source tree enters the store. Checks with private closures are isolated
+    #     via PRIVATE_CHECKS so private binaries and sources are never saved into
+    #     the public repository's Actions cache.)
     checks.${devboxSystem} = {
       home-dev = self.homeConfigurations.dev.activationPackage;
       home-cloudbox = self.homeConfigurations.cloudbox.activationPackage;
@@ -1075,7 +1076,40 @@
           # AGENTS.md flake-check section documents for local runs.
           "gamebox: nix-daemon carries no credential (em-ci runners reach it)" = daemonClean gameboxCfg;
           "gamebox: cfp-prefetch seeds the private assets instead" = gameboxCfg.systemd.timers ? cfp-prefetch;
-        };
+        }
+        // (let
+          # Source-tree seeding (private repos behind ask-question/teamclaude).
+          # The script text (a writeShellScript attr), not a build of it: gamebox's
+          # would need an x86_64 build of cfp-prefetch.
+          runScript = c: c.systemd.services.cfp-prefetch.serviceConfig.ExecStart.text;
+          flag = "--trees-seeded-remotely";
+          gbTrees = map (t: t.name) self.packages.x86_64-linux.cfp-shaper.passthru.privateTrees;
+          homeSeedLines = n: lib.splitString "\n"
+            self.homeConfigurations.${n}.config.home.file.".local/bin/pull-workstation".text;
+          # The seeder must come from the checkout being switched, run before
+          # the switch, and its failure must not abort the switch.
+          pullSeedsFirst = n: let
+            ls = homeSeedLines n;
+            seedIdx = lib.lists.findFirstIndex
+              (l: builtins.match " *if ! [^ ]*/bin/timeout 10m [^ ]*/bin/nix run \"\\$repo#cfp-prefetch\" -- --flake \"\\$repo\"; then" l != null) null ls;
+            switchIdx = lib.lists.findFirstIndex (l: lib.hasInfix "#home-manager\" -- switch" l) null ls;
+          in seedIdx != null && switchIdx != null && seedIdx < switchIdx
+            && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
+          homeSwitchSrc = lib.splitString "\n" (builtins.readFile ./pkgs/home-switch/default.nix);
+        in {
+          "gamebox: cfp-prefetch is seeded remotely (a missing tree warns, not fails)" =
+            gameboxCfg.services.cfp-prefetch.seededRemotely && lib.hasInfix flag (runScript gameboxCfg);
+          "cloudbox+devbox: cfp-prefetch still fails loudly (no seededRemotely)" =
+            !cfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript cfg))
+            && !devboxCfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript devboxCfg));
+          "gamebox: privateTrees is teamclaude only (no ask-question, no credential there)" =
+            builtins.length gbTrees == 1 && lib.hasPrefix "teamclaude-src-" (builtins.head gbTrees);
+          "pull-workstation (devbox, cloudbox): seeds from the checkout before the switch, failure non-fatal" =
+            pullSeedsFirst "dev" && pullSeedsFirst "cloudbox";
+          "home-switch: seeds with cfp-prefetch-darwin from the flake being deployed" =
+            builtins.any (l: builtins.match " *if ! nix run \"\\$flake#cfp-prefetch-darwin\" -- --flake \"\\$flake\"; then" l != null) homeSwitchSrc
+            && !(builtins.any (l: builtins.match " *if ! cfp-prefetch-darwin .*" l != null) homeSwitchSrc);
+        });
         failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
       in
         assert lib.assertMsg (failed == [ ]) "ci-runners-wiring failed: ${lib.concatStringsSep "; " failed}";
@@ -2119,12 +2153,29 @@
         nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
       } ''
         python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q '^Ran 57 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 57 weekly-reboot tests." >&2
+        grep -q '^Ran 66 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 66 weekly-reboot tests." >&2
           exit 1
         }
         grep -q '^OK' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: weekly-reboot suite did not pass with OK." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # cfp-prefetch behaviour against a stubbed nix: an unseeded source tree
+      # with no credential fails by default, warns (exit 0) under
+      # --trees-seeded-remotely (gamebox), and a release asset still fails.
+      # Count pinned: the cases assert failures, which pass trivially if the
+      # script stops running them.
+      cfp-prefetch-tests = devboxPkgs.runCommand "cfp-prefetch-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+        CFP_PREFETCH_BIN = "${devboxPkgs.callPackage ./pkgs/cfp-prefetch { }}/bin/cfp-prefetch";
+      } ''
+        bash ${self}/pkgs/cfp-prefetch/test.sh 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^ALL PASS (cfp-prefetch: 4 cases)' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cfp-prefetch suite did not reach 'ALL PASS (cfp-prefetch: 4 cases)'." >&2
           exit 1
         }
         touch $out

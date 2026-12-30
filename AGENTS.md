@@ -176,9 +176,10 @@ workstation/
 After `nixos-anywhere`:
 1. Copy age key: `scp /path/to/key devbox:/persist/sops-age-key.txt`
 2. Clone workstation: `git clone ... ~/projects/workstation`
-3. Apply system: `sudo nixos-rebuild switch --flake .#devbox`
-4. Apply home: `nix run home-manager -- switch --flake .#dev`
-5. Projects auto-clone on next login (or run `~/.local/bin/ensure-projects`)
+3. Seed the private assets and source trees first (needs a GitHub token; otherwise the build 404s): `nix run .#cfp-prefetch -- --flake .`
+4. Apply system: `sudo nixos-rebuild switch --flake .#devbox`
+5. Apply home: `nix run home-manager -- switch --flake .#dev`
+6. Projects auto-clone on next login (or run `~/.local/bin/ensure-projects`)
 
 ## Fresh Cloudbox Setup
 
@@ -237,11 +238,16 @@ wrong," and only varying the invocation separates them. See
 [Attributing Causes](https://github.com/johnnymo87/workstation/blob/main/assets/agents/skills/attributing-causes/SKILL.md)
 on interrogating the instrument.
 
-**A 404 from api.github.com fetching `claude-failover-proxy-<ver>-linux-arm64`
-or `cfp-shaper-<ver>-linux-arm64`** is not the network or a broken repo. Those
-are private release assets, and no nix-daemon here carries a GitHub token (em-ci
-runner containers can reach it). Seed them as yourself and retry:
-`nix run .#cfp-prefetch -- --flake .` (see the rebuilding skill).
+**A 404 fetching `claude-failover-proxy-<ver>-linux-arm64`,
+`cfp-shaper-<ver>-linux-arm64` (api.github.com), or a `.../archive/<rev>.tar.gz`
+of `chatgpt-relay` or `teamclaude-private` (the `source` of `ask-question` or
+`teamclaude`)** is not the network or a broken repo. Those are private release
+assets and private source trees, and no nix-daemon here carries a GitHub token
+(em-ci runner containers can reach it). Seed them as yourself and retry:
+`nix run .#cfp-prefetch -- --flake .` (see the rebuilding skill). The token
+(`/run/secrets/github_api_token`, `GH_TOKEN`, or the Keychain
+`github-api-token` on the Mac) needs `contents:read` on `claude-failover-proxy`,
+`chatgpt-relay` and `teamclaude-private`.
 
 **Evaluating gamebox on aarch64 (devbox/cloudbox).** Gamebox's `devenvPkg`
 (x86_64) is an import-from-derivation of an x86_64-only drv (`cabal2nix-cachix`,
