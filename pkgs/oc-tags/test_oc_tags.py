@@ -442,11 +442,11 @@ def _fixture_db(path, cap_row: bool = False):
     )
     sessions = [
         # id,        parent,   directory,                                       title
-        ("root_a", None, "/home/dev/projects/mono", "FBM OOS webhook investigation"),
+        ("root_a", None, "/home/dev/projects/mono", "Webhook investigation"),
         ("kid_a", "root_a", "/home/dev/projects/mono", "subagent"),
         ("root_b", None, "/home/dev/projects/mono/.worktrees/w3-pr2", "w3 pr2"),
         # dangling parent: parent row does not exist
-        ("orphan", "deleted_parent", "/home/dev/projects/salmon", "orphan"),
+        ("orphan", "deleted_parent", "/home/dev/projects/some-service", "orphan"),
         ("tmp_s", None, "/tmp/yt0p-verify", "throwaway"),
         # non-Claude work, kept in its own session so provider-filter tests do
         # not perturb the Claude-only expectations above
@@ -1954,11 +1954,11 @@ def _ledger_row(**kw):
     row = {
         "v": 1,
         "kind": "review",
-        "key": "review:lgr-food-truck_mono-7-aaaaaa:t1-1111",
+        "key": "review:lgr-org_mono-7-aaaaaa:t1-1111",
         "at": "2026-09-08T13:00:00.000Z",
-        "repo": "food-truck/mono",
+        "repo": "org/mono",
         "pr": 7,
-        "session": "lgr-food-truck_mono-7-aaaaaa",
+        "session": "lgr-org_mono-7-aaaaaa",
         "turnId": "t1-1111",
         "model": "claude-opus-5-5",
         "inputTokens": 1000,
@@ -2021,16 +2021,16 @@ class TestLgtmGooseLedger(unittest.TestCase):
     def test_review_and_gather_rows_join_lgtm_runs_alongside_opencode_reviews(self):
         self.write(
             _ledger_row(),
-            _ledger_row(key="review:lgr-food-truck_mono-7-aaaaaa:t2-2222", turnId="t2-2222", costUsd=0.75),
-            _ledger_row(kind="gather", key="gather:food_truck_mono-7-1-abc", session=None, turnId=None,
+            _ledger_row(key="review:lgr-org_mono-7-aaaaaa:t2-2222", turnId="t2-2222", costUsd=0.75),
+            _ledger_row(kind="gather", key="gather:org_mono-7-1-abc", session=None, turnId=None,
                         cacheReadTokens=10, cacheWriteTokens=5, costUsd=0.5),
         )
         agg = self.agg()
         self.assertAlmostEqual(agg.totals["lgtm-runs"], 1.25 + 0.75 + 0.5)
         self.assertEqual(agg.sources["lgtm-runs"], "manual")
-        self.assertAlmostEqual(agg.root_totals["lgtm-goose:lgr-food-truck_mono-7-aaaaaa"], 2.0)
-        self.assertAlmostEqual(agg.root_totals["lgtm-goose:gather:food-truck/mono#7"], 0.5)
-        self.assertEqual(agg.root_meta["lgtm-goose:gather:food-truck/mono#7"]["title"], "food-truck/mono#7 (goose gather)")
+        self.assertAlmostEqual(agg.root_totals["lgtm-goose:lgr-org_mono-7-aaaaaa"], 2.0)
+        self.assertAlmostEqual(agg.root_totals["lgtm-goose:gather:org/mono#7"], 0.5)
+        self.assertEqual(agg.root_meta["lgtm-goose:gather:org/mono#7"]["title"], "org/mono#7 (goose gather)")
         self.assertEqual(agg.series["lgtm-runs"], {"2026-09-08": 2.5})
 
     def test_dedupes_on_key_first_row_wins(self):
@@ -2071,7 +2071,7 @@ class TestLgtmGooseLedger(unittest.TestCase):
         self.assertIn("1 row(s) not counted", agg.warnings[0])
 
     def test_which_agrees_with_the_chart_for_ledger_roots(self):
-        root = "lgtm-goose:lgr-food-truck_mono-7-aaaaaa"
+        root = "lgtm-goose:lgr-org_mono-7-aaaaaa"
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             oc_tags.main(["which", root, "--tags-db", self.tags_db, "--db", self.opencode_db])
@@ -2093,7 +2093,7 @@ class TestLgtmGooseLedger(unittest.TestCase):
 
     def test_tags_db_overrides_the_default_tag(self):
         self.write(_ledger_row())
-        agg = self.agg(session_tags={"lgtm-goose:lgr-food-truck_mono-7-aaaaaa": "goose-pilot"})
+        agg = self.agg(session_tags={"lgtm-goose:lgr-org_mono-7-aaaaaa": "goose-pilot"})
         self.assertAlmostEqual(agg.totals["goose-pilot"], 1.25)
         self.assertEqual(agg.sources["goose-pilot"], "manual")
 
@@ -2117,7 +2117,7 @@ class TestLgtmGooseLedger(unittest.TestCase):
         agg = self.agg(session_tags={})
         self.assertEqual(agg.unpriced, {"mystery-model": {"messages": 1, "tokens": 1100}})
         # (700*4 + 500*20 + 200*0.2 + 100*5)/1e6
-        self.assertAlmostEqual(agg.root_totals["lgtm-goose:gather:food-truck/mono#7"], 0.01334)
+        self.assertAlmostEqual(agg.root_totals["lgtm-goose:gather:org/mono#7"], 0.01334)
 
     def test_goose_serve_spend_is_unchanged_by_the_ledger(self):
         base = oc_tags.aggregate(
@@ -2726,7 +2726,7 @@ class TestCfpBackend(unittest.TestCase):
         self.write(self.route("r1", "20260908_3"), self.usage("r1", 2.5, ts=t))
         agg = self.load("max")
         self.assertEqual(agg.totals, {"lgtm-runs": 2.5})
-        self.assertEqual(agg.root_totals, {"lgtm-goose:lgr-food-truck_mono-7-aaaaaa": 2.5})
+        self.assertEqual(agg.root_totals, {"lgtm-goose:lgr-org_mono-7-aaaaaa": 2.5})
 
     def test_goose_serve_match_wins_when_its_ledger_has_a_row_near(self):
         # same lgtm row exists, but goose-serve itself logged this request
@@ -2921,10 +2921,10 @@ class TestCfpSessionResolver(unittest.TestCase):
         claim = res.goose_claim("20260908_3", t)
         self.assertIsNotNone(claim)
         root, tag, source, title = claim
-        self.assertEqual(root, "lgtm-goose:lgr-food-truck_mono-7-aaaaaa")
+        self.assertEqual(root, "lgtm-goose:lgr-org_mono-7-aaaaaa")
         self.assertEqual(tag, "lgtm-runs")
         self.assertEqual(source, "manual")
-        self.assertEqual(title, "food-truck/mono#7 (goose review)")
+        self.assertEqual(title, "org/mono#7 (goose review)")
 
     def test_goose_claim_sid_not_in_goose_serve_claimed_by_lgtm(self):
         at = datetime.datetime.fromtimestamp(self.T / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -2933,7 +2933,7 @@ class TestCfpSessionResolver(unittest.TestCase):
         claim = res.goose_claim("20260908_9", self.T)
         self.assertIsNotNone(claim)
         root, tag, source, title = claim
-        self.assertEqual(root, "lgtm-goose:lgr-food-truck_mono-7-aaaaaa")
+        self.assertEqual(root, "lgtm-goose:lgr-org_mono-7-aaaaaa")
         self.assertEqual(tag, "lgtm-runs")
         self.assertEqual(source, "manual")
 
@@ -2999,7 +2999,7 @@ class TestCfpSessionResolver(unittest.TestCase):
         resolved = res.resolve("20260908_3", t)
         self.assertEqual(
             resolved,
-            ("lgtm-goose:lgr-food-truck_mono-7-aaaaaa", "lgtm-runs", "manual", "food-truck/mono#7 (goose review)", None)
+            ("lgtm-goose:lgr-org_mono-7-aaaaaa", "lgtm-runs", "manual", "org/mono#7 (goose review)", None)
         )
 
     def test_resolve_unknown_goose(self):

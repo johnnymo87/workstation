@@ -1336,7 +1336,7 @@ Check:
   #
   # The library set below is the Electron/Chromium runtime closure required by
   # the prebuilt npm Cypress binary (bundled Electron) so it can run headless
-  # browser e2e tests on NixOS (e.g. internal-frontends Cypress suites).
+  # browser e2e tests on NixOS (e.g. a frontend repo's Cypress suites).
   # Without it the prebuilt binary dies with
   #   "error while loading shared libraries: libglib-2.0.so.0 ..."
   # (glib is just the first of the full Electron runtime set).

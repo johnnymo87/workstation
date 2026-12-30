@@ -39,7 +39,7 @@ Each of these has happened. `SKILL.md` sections are cited by name.
 - **Re-requesting lgtm where it comes back by itself** (you pushed and
   `reviewDecision` is `REVIEW_REQUIRED`), **or not re-requesting it where it
   cannot** (`reviewDecision` empty or `CHANGES_REQUESTED`, or you replied
-  without pushing). `js-repo#208` sat green and answered for days on the
+  without pushing). A frontend PR sat green and answered for days on the
   second; check `reviewDecision` and re-request when tier 0b cannot see you.
 - **Re-requesting after an APPROVED.** Approval survives pushes for inline-only
   fixes.
@@ -51,7 +51,7 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   accept, push back or escalate (`receiving-code-review`).
 - **Ending the turn on a PR nobody is pending on.** Green, every thread
   resolved, zero requested reviewers, no approval: a stalled PR that looks
-  finished (`monorepo#4476`, 2026-09-02). See `SKILL.md`, "Is anyone on the
+  finished (a monorepo PR, 2026-09-02). See `SKILL.md`, "Is anyone on the
   hook?".
 
 ## State you did not check
@@ -60,7 +60,7 @@ Each of these has happened. `SKILL.md` sections are cited by name.
   a while ago. Run one `gh pr view` (plus the threads query in `threads.md` when
   answering threads) before acting.
 - **Trusting a command's output instead of the resulting state.**
-  `git push -q ... | tail -3` once swallowed a failed push (#4179, 2026-08-09:
+  `git push -q ... | tail -3` once swallowed a failed push (2026-08-09:
   the branch was checked out in another worktree, the commit landed on a
   detached HEAD, and `git push origin <branch>` had nothing to push). The reply
   round that followed would have cited a commit that was never on the remote.

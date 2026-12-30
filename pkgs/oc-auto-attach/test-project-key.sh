@@ -265,11 +265,11 @@ assert_eq "foo"         "$(window_name "/tmp/foo")"                          "wi
 # Stall-watch coordinators (workstation-f8qg). Each one runs in its own
 # coord-sessions/<tag>-<ms> dir; collapsing them to the coord-sessions root puts
 # them all in ONE "coordinators" window, one nvim, a tab each, instead of a
-# window per coordinator. The root is fixed (eng-agent-platform
-# stallwatch/config.py STATE_DIR).
+# window per coordinator. The root is fixed (stall-watch's
+# config STATE_DIR).
 coord_root="$HOME/.local/state/stall-watch/coord-sessions"
-assert_eq "$coord_root"  "$(project_key "$coord_root/oms-baf-contract-1792617933815")" "project_key: coordinator dir -> coord-sessions root"
-assert_eq "coordinators" "$(window_name "$coord_root/oms-baf-contract-1792617933815")" "window_name: coordinator dir -> coordinators"
+assert_eq "$coord_root"  "$(project_key "$coord_root/example-program-1792617933815")" "project_key: coordinator dir -> coord-sessions root"
+assert_eq "coordinators" "$(window_name "$coord_root/example-program-1792617933815")" "window_name: coordinator dir -> coordinators"
 assert_eq "$coord_root"  "$(project_key "$coord_root")"                                "project_key: coord-sessions root itself"
 # Anchored on the slash: a sibling that merely shares the prefix is not a coordinator.
 assert_eq "${coord_root}-old/x" "$(project_key "${coord_root}-old/x")"                 "project_key: coord-sessions-<suffix> sibling stays verbatim"

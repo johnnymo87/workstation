@@ -59,7 +59,7 @@ Current env vars managed this way:
 
 Some tools mandate env var names that themselves encode the vendor host —
 e.g., Bundler's `BUNDLE_<HOST_UPPER_WITH_DOTS_AS_DOUBLE_UNDERSCORES>` for
-private gem source credentials. The literal name `BUNDLE_FURY__FRESHREALM__COM`
+private gem source credentials. Writing that name out literally with the real host
 in source leaks the host even when the value is in a secret store.
 
 Solution: store the host as a separate secret too, then compose the env var
@@ -146,29 +146,44 @@ References with no documentation value -- delete or reword.
 
 Before committing, run these checks:
 
+The real names, ids and domains to look for are themselves org-identifying, so
+they never appear in this repo. They live one per line, as extended regexes, in
+a private file on each host: `~/.config/scrub/patterns`. **If that file is
+missing or empty, stop and ask the human for it** -- do not improvise a pattern list from
+memory and do not conclude the tree is clean.
+
 ```bash
-# Primary patterns (company names + product/org slugs)
-rg -i "wonder|freshrealm|food-truck|blueapron" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
-rg "cops-[0-9]" -i --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
+# Org names, product/org slugs, ticket keys, ids, email domains: all in the
+# private pattern file, nothing inline.
+# An empty file matches nothing and looks like a clean tree, hence the test.
+# --hidden because rg skips .agents/, .github/ and .plans/ without it.
+if [ -s ~/.config/scrub/patterns ]; then
+  rg --hidden -i -f ~/.config/scrub/patterns --glob '!.git' --glob '!**/issues.jsonl'
+else
+  echo "scrub patterns missing or empty: STOP" >&2
+fi
 
 # Container registries + AKS cluster identifiers (infra hosts/names encode org).
 # Generic patterns on purpose -- do NOT paste the private namespace/deployment
 # strings here; those live only in skill INTERNAL.md companions (Confluence).
-rg -i "azurecr\.io|akscluster" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
-
-# IDs and domains
-rg "70497edc|712020:|3963715585|3963191313" --glob '!.git/*' --glob '!**/issues.jsonl'
-
-# Email patterns (check for company / vendor domains)
-rg "@(wonder|freshrealm|company-name)\." --glob '!.git/*' --glob '!**/issues.jsonl'
+rg --hidden -i "azurecr\.io|akscluster" --glob '!.git' --glob '!**/issues.jsonl' --glob '!**/scrubbing-company-references/SKILL.md'
 
 # GCS bucket leaks (bucket names often encode the GCP project)
-rg "storage\.googleapis\.com/[a-z0-9-]+|gs://" --glob '!docs/plans/*' --glob '!.git/*' --glob '!**/issues.jsonl'
+rg "storage\.googleapis\.com/[a-z0-9-]+|gs://" --hidden --glob '!.git' --glob '!**/issues.jsonl' --glob '!**/scrubbing-company-references/SKILL.md'
 ```
 
-All should return zero matches (excluding plan docs, which may reference the
-scrubbing effort itself, and `.beads/issues.jsonl`, which preserves issue
-history that may legitimately mention these as past context).
+Read every match. The first command should return none. The other two may show
+public download URLs (for example in `overlays/`), which are fine; a private
+registry, cluster or bucket is not. `.beads/issues.jsonl` is left out because it
+preserves issue history. Plans under
+`docs/plans/` are public too and get no exemption.
+
+Two more rules, because the scan only covers files:
+
+- Do not name the employer in commit messages, PR titles or descriptions, or
+  beads. Use the generic placeholders from the table above.
+- A plan that holds employer specifics or spend figures belongs in the private
+  `workstation-notes` repo, not in `docs/plans/`.
 
 ## Adding New Org Config
 

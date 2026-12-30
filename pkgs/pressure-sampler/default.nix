@@ -355,7 +355,7 @@ writeShellApplication {
 
       # ---- app.slice units (bead workstation-o5s1.16) ----------------------
       # app.slice is not one population. On 2026-09-26 it held ten unrelated
-      # units -- postgres (cops-pg14), codex-lb, gnome-keyring, bcserve3,
+      # units -- postgres (work-pg14), codex-lb, gnome-keyring, bcserve3,
       # opencode-llm-audit, ... -- and read memory.swap.peak
       # 6.56 GB. A user-slice row saying "app.slice swapped 6.56 GB" just
       # repeats the attribution question one level down, so each DIRECT child

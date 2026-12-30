@@ -431,8 +431,8 @@ mkcg "$umgr10" 1
 a10="$umgr10/app.slice"
 mkcg "$a10" 3683627008
 mkcg "$a10/codex-lb.service" 311000000
-mkcg "$a10/cops-pg14.service" 922000000
-printf '1234567890' > "$a10/cops-pg14.service/memory.swap.peak"
+mkcg "$a10/work-pg14.service" 922000000
+printf '1234567890' > "$a10/work-pg14.service/memory.swap.peak"
 # A unit nobody named in this file, with a systemd-escaped name. Discovery must
 # pick it up and the detail must carry the name verbatim.
 mkcg "$a10/app-octest\\x2dserve.slice" 5000
@@ -448,18 +448,18 @@ if [ -z "$tsv10" ]; then
   bad "no v3 output in app.slice scenario"
 else
   au10=$(awk -F'\t' '$2=="app-unit"{print $3}' "$tsv10" | sort | tr '\n' ' ')
-  want10='app-octest\x2dserve.slice app-tmux.slice codex-lb.service cops-pg14.service dbus.socket '
+  want10='app-octest\x2dserve.slice app-tmux.slice codex-lb.service dbus.socket work-pg14.service '
   if [ "$au10" = "$want10" ]; then
     ok "one app-unit row per direct child of app.slice, named verbatim"
   else
     bad "app-unit rows wrong" "got:  '$au10'" "want: '$want10'"
   fi
   got="$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++){if($i=="mem_current")c=i;if($i=="swap_peak")s=i};next}
-                     $2=="app-unit" && $3=="cops-pg14.service"{print $c"|"$s}' "$tsv10")"
+                     $2=="app-unit" && $3=="work-pg14.service"{print $c"|"$s}' "$tsv10")"
   if [ "$got" = "922000000|1234567890" ]; then
     ok "app-unit row reads its OWN unit's cgroup (mem + swap_peak)"
   else
-    bad "app-unit row for cops-pg14.service reads the wrong cgroup" "got: '$got' want 922000000|1234567890"
+    bad "app-unit row for work-pg14.service reads the wrong cgroup" "got: '$got' want 922000000|1234567890"
   fi
   # DIRECT CHILDREN ONLY, pinned as a negative for the same reason as the
   # user-slice rows: app-unit rows are a breakdown OF the app.slice user-slice
