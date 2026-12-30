@@ -230,6 +230,13 @@ let
   '';
 in
 lib.mkIf isDarwin {
+  # `honk chat --new` registers the session it creates with the local pigeon
+  # daemon so the Slack channel is created immediately ("channel first",
+  # matching home.cloudbox.nix and home.devbox.nix; bead honk-9qf.65).
+  # No HONK_PIGEON_TOKEN_FILE: this Mac's pigeon-daemon runs without
+  # PIGEON_DAEMON_AUTH_TOKEN.
+  home.sessionVariables.HONK_PIGEON_URL = "http://127.0.0.1:4731";
+
   home.file = {
     # Darwin common.conf - empty (no special options needed locally)
     ".gnupg/common.conf".text = "";
