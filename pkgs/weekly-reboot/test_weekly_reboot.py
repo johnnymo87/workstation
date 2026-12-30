@@ -1728,6 +1728,13 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         cfg, runner, clock, http, orch = make_env("devbox")
         cfg.alert_prefix = "[TEST — ignore] "
         week = wr.iso_week(clock.now())
+        # Plant a real queued undelivered alert and confirm the prefixed test run
+        # does NOT drain it, does NOT write a dedup marker, and does NOT queue on failure.
+        real_queue_path = os.path.join(cfg.undelivered_dir, "real-alert.json")
+        runner.set_text(
+            real_queue_path,
+            json.dumps({"key": "real-alert", "text": "REAL failure", "severity": "error", "ts": int(clock.now())}),
+        )
         runner.gh_vars[wr.HOST_VARS["cloudbox"]] = json.dumps({
             "week": week,
             "host": "cloudbox",
@@ -1736,10 +1743,16 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             "first_seen_ts": int(clock.now()) - 2000,
             "last_ok_ts": int(clock.now()) - 2000,
         })
-        self.assertEqual(orch.cmd_watch_peer("cloudbox"), 1)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = orch.cmd_watch_peer("cloudbox")
+        self.assertEqual(rc, 1)
         posts = alert_posts(http)
         self.assertEqual(len(posts), 1)
         self.assertTrue(posts[0]["json_body"]["text"].startswith("[TEST — ignore] [devbox] cloudbox did not return"))
+        self.assertIn("delivered=True", buf.getvalue())
+        self.assertTrue(runner.exists(real_queue_path))
+        self.assertEqual(runner.listdir(cfg.alerts_dir), [])
 
 
 if __name__ == "__main__":

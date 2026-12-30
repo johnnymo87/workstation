@@ -670,11 +670,18 @@ class AlertManager:
         return False
 
     def send(self, key: str, text: str, severity: str = "warning") -> bool:
+        sev = normalize_severity(severity)
+        # Prefixed (test) alerts exercise the real delivery path without
+        # touching production dedup markers or the undelivered retry queue.
+        if self.cfg.alert_prefix:
+            ok = self._deliver(text, sev)
+            print(f"[alert-prefix] key={key} delivered={ok}")
+            return ok
+
         marker = self._marker_path(key)
         if self.runner.exists(marker):
             return True
 
-        sev = normalize_severity(severity)
         if self._deliver(text, sev):
             self.runner.write_file_atomic(
                 marker,
@@ -699,6 +706,8 @@ class AlertManager:
         return False
 
     def retry_undelivered(self) -> tuple[int, int]:
+        if self.cfg.alert_prefix:
+            return 0, 0
         delivered = 0
         remaining = 0
         for name in self.runner.listdir(self.cfg.undelivered_dir):
