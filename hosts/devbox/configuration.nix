@@ -22,6 +22,22 @@ let
     inherit (gooseAgent) sliceName;
     inherit (gooseAgent.hosts.devbox) scopeMemoryMax scopeMemorySwapMax;
   };
+  # Credentials goose hides in tool output (docs/runbooks/goose-secret-mask.md).
+  gooseSecretMaskList = pkgs.writeText "goose-secret-mask-list" (import ../../lib/goose-secret-mask-list.nix {
+    inherit lib;
+    inherit (config.sops) secrets;
+    user = "dev";
+    canary = "/etc/goose/mask-canary";
+    identifiers = [
+      "ccr_worker_url"
+      "cloudflare_queue_id"
+      "gws_alt_client_id"
+      "gws_alt_project_id"
+      "gws_default_client_id"
+      "gws_default_project_id"
+      "r2_account_id"
+    ];
+  });
   cfp-shaper = (pkgs.callPackage ../../pkgs/claude-failover-proxy { }).shaper;
 
   # lgtm author-side shepherd for devbox-owned repos (lgtm-5ksr.5). Retired in
@@ -738,6 +754,11 @@ in
         # commands run in this cgroup as before. Like the floor, this reaches
         # goose at its next restart (environment), nightly at the latest.
         "GOOSE_SHELL=${goose-tool-shell}/bin/bash"
+
+        # Hide known credential values in tool output. A goose without the
+        # secret_mask patch ignores this. To turn it off without a build:
+        # docs/runbooks/goose-secret-mask.md.
+        "GOOSE_SECRET_MASK_LIST=${gooseSecretMaskList}"
       ];
       # Tool commands no longer live in this cgroup, so stopping the unit no
       # longer kills them; without this they would outlive goose and the turn
@@ -1060,6 +1081,10 @@ Check:
       ''}";
     };
   };
+
+  # Not a secret: a made-up value on goose's mask list, so that `cat` of this
+  # file in a goose session shows whether masking works.
+  environment.etc."goose/mask-canary".text = builtins.hashString "sha256" "goose mask canary";
 
   # Daily 3 AM workspace reset (cloudbox parity). reset-workspace SIGKILLs all
   # nvims and restarts background services. devbox nvim is disposable, so the
