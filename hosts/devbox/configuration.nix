@@ -1977,7 +1977,7 @@ Check:
     enable = true;
     timersEnable = true;
     role = "devbox";
-    emHookEnabled = false;
+    emHookEnabled = true;
   };
 
   # NOTE: Home-manager runs standalone, not as NixOS module
