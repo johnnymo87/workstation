@@ -2,7 +2,7 @@
 
 - **Bead:** `workstation-aty9.10`
 - **Date:** 2026-12-29
-- **Status:** v2 — settled after Opus adversarial review (`20261230_13`); will incorporate any lessons from the 2026-12-30 manual reboots (`workstation-aty9.9`, `workstation-gbreboot`) before SDD implementation starts.
+- **Status:** v3 — updated 2026-12-30 with operational lessons from the 2026-12-30 manual reboots (`workstation-aty9.9`, `workstation-gbreboot`); ready for SDD implementation.
 
 ## 1. Goal
 
@@ -194,7 +194,7 @@ Runs at boot (`WantedBy=multi-user.target`, `ConditionPathExists=/var/lib/weekly
      - `devbox`: `cfp-shaper` (`:3457`), `teamclaude` (`:3456`), `docker.service` + `coffee-journal-selfhost-{app,db}-1`, `goose-serve`, `pigeon-daemon`, `em-ci-failover.timer`, `em-ci-pending-restart.timer`, `container@em-ci-1..3`.
      - `gamebox` (verified by `devbox` over SSH, including 3-min check for `systemd-bless-boot` + `last-booted`): `sshd`, `tailscaled`, `NetworkManager`, `display-manager`, `container@em-ci-1..3`, `nvidia-smi`, `plasmashell`, `kwin_wayland`, `gamer`'s `sunshine` user unit, `RuntimeWatchdogUSec=5min`, `systemd-bless-boot` active, `last-booted == /run/booted-system`.
 5. **Reconcile & nudge (single-sender, never twice):**
-   - **Docker:** start any container recorded in `inventory` (excluding `lgtm-mono`) that is still stopped after 60s.
+   - **Docker:** verify expected persistent containers are running (`cloudbox`: `dev-gateway-1`, `dev-redis-1`, `dev-postgres-1`, plus `lgtm-mono` via systemd; `devbox`: `coffee-journal-selfhost-app-1`, `coffee-journal-selfhost-db-1`) and start any of those that were running before reboot and are still stopped after 60s. Do **not** blindly `docker start` arbitrary ephemeral test/run containers (`lgtm-bench-test-*`, `dw-run-*`) seen in `docker ps` before reboot (lesson from 2026-12-30 `workstation-aty9.9`).
    - **CI jobs:** for each recorded `run_id`, query GitHub Actions; ONLY if `status == "completed"` and `conclusion in ("failure", "cancelled")`, call `gh run rerun <id> --repo <repo> --failed` (or full rerun if `cancelled`).
    - **`devbox` game stack:** once `goose-serve` and `pigeon-daemon` are active, call `bin/host-reboot post` as `dev` via `systemd-run --user` (memory-capped); alert if non-zero.
    - **Goose sessions (single sender):** run `turn-cut-notice merge-snapshot --snapshot "$GOOSE_SNAP" --at "$REBOOT_TS"` **as user `dev`**, which acquires `_StateLock` on `~/.local/state/goose-turn-resume/state.json` and merges the pre-reboot running sessions into `pending` (skipping stall-watch coordinators and any session with `sent >= at`). `goose-turn-resume.timer` then handles all dedup, pacing (max 8/pass), and loop-guarding — zero chance of double-nudging or root-owned lock files!
