@@ -201,6 +201,7 @@
       cdp-focus-proxy = p.callPackage ./pkgs/cdp-focus-proxy { };
       reset-workspace = p.callPackage ./pkgs/reset-workspace { };
       turn-cut-notice = p.callPackage ./pkgs/turn-cut-notice { };
+      weekly-reboot = p.callPackage ./pkgs/weekly-reboot { };
       inherit ro-shell;
       slack-mcp-server = p.callPackage ./pkgs/slack-mcp-server { };
       whatsapp-mcp = p.callPackage ./pkgs/whatsapp-mcp { };
@@ -1983,6 +1984,22 @@
         grep -q '^OK' "$TMPDIR/out.txt" || { echo "GATE FAILURE: suite not OK." >&2; exit 1; }
         grep -qE '^Ran ([4-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: fewer than 40 tests ran; the suite was gutted." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # workstation-aty9.10: weekly-reboot orchestrator unit tests.
+      weekly-reboot = devboxPkgs.runCommand "weekly-reboot-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+      } ''
+        python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^Ran 39 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 39 weekly-reboot tests." >&2
+          exit 1
+        }
+        grep -q '^OK' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: weekly-reboot suite did not pass with OK." >&2
           exit 1
         }
         touch $out
