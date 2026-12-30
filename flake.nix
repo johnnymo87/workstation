@@ -2605,7 +2605,7 @@
         ro = lp.ro-shell;
       in
         devboxPkgs.runCommand "ro-shell-tests" {
-          nativeBuildInputs = [ (devboxPkgs.python3.withPackages (ps: [ ps.mcp ])) devboxPkgs.git devboxPkgs.gnugrep ];
+          nativeBuildInputs = [ (devboxPkgs.python3.withPackages (ps: [ ps.mcp ])) devboxPkgs.git devboxPkgs.gnugrep devboxPkgs.util-linux devboxPkgs.procps ];
           RO_SHELL_BIN = "${ro}/bin/ro-shell";
           RO_SHELL_SHIM_DIR = "${ro}/libexec/ro-shell/bin";
           RO_SHELL_REAL_GIT = "${devboxPkgs.git}/bin/git";
@@ -2615,7 +2615,7 @@
           cd ${self}
           python3 pkgs/ro-shell/test_ro_shell.py 2>&1 | tee "$TMPDIR/ro.txt"
           grep -q '^OK' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: ro-shell suite did not pass." >&2; exit 1; }
-          grep -q '^Ran 39 tests' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: expected 39 tests." >&2; exit 1; }
+          grep -q '^Ran 56 tests' "$TMPDIR/ro.txt" || { echo "GATE FAILURE: expected 56 tests." >&2; exit 1; }
           grep -q 'skipped' "$TMPDIR/ro.txt" && { echo "GATE FAILURE: a test was skipped." >&2; exit 1; }
           touch $out
         '';
