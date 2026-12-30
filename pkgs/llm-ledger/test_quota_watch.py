@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import gzip
 import io
@@ -27,7 +28,15 @@ _PKG_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_PKG_DIR))
 sys.path.insert(0, str(_PKG_DIR.parent / "oc-tags"))
 
+# The org config secret is read at run time; tests supply made-up values.
+_ORG_CONFIG_DIR = tempfile.TemporaryDirectory(prefix="llm-ledger-test-org-")
+_ORG_CONFIG_PATH = os.path.join(_ORG_CONFIG_DIR.name, "org_config")
+with open(_ORG_CONFIG_PATH, "w", encoding="utf-8") as _f:
+    json.dump({"mono_repo": "example-org/mono", "enterprise_seat_domains": ["@seat.example.com"]}, _f)
+os.environ["WORKSTATION_ORG_CONFIG"] = _ORG_CONFIG_PATH
+
 import llm_ledger
+import org_config
 import quota_watch
 from quota_watch import (
     CAP,
@@ -3336,27 +3345,27 @@ class TestEnterpriseSeatNoDoubleSubtract(unittest.TestCase):
                     "INSERT INTO teamclaude_usage (line_hash, ts, host, account, model, session_id, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
                     "VALUES (?, ?, 'cloudbox', ?, 'claude-opus-5-5', 's1', 100, 200, 0, 0, 0, ?)",
                     [
-                        ("h1", t0 + 1000, "jmohrbacher@wonder.com", 50.0),
-                        ("h2", t0 + 2000, "johnnymo872@gmail.com", 30.0),
+                        ("h1", t0 + 1000, "alice@seat.example.com", 50.0),
+                        ("h2", t0 + 2000, "bob@example.com", 30.0),
                     ],
                 )
                 conn.executemany(
                     "INSERT INTO teamclaude_hourly (hour, host, account, model, n, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
                     "VALUES (?, 'cloudbox', ?, 'claude-opus-5-5', 1, 100, 200, 0, 0, 0, ?)",
                     [
-                        (t0, "jmohrbacher@wonder.com", 50.0),
-                        (t0, "johnnymo872@gmail.com", 30.0),
+                        (t0, "alice@seat.example.com", 50.0),
+                        (t0, "bob@example.com", 30.0),
                     ],
                 )
                 conn.commit()
 
-                # Before reclassification: jmohrbacher is included in buckets so it gets subtracted
+                # Before reclassification: alice is included in buckets so it gets subtracted
                 b_before = quota_watch.load_teamclaude_account_buckets(conn, t0 - 1000, host="cloudbox")
-                self.assertIn("jmohrbacher", b_before)
+                self.assertIn("alice", b_before)
                 _, _, tc_before, _ = quota_watch.load_fleet_max_units(conn, t0 - 1000, host="cloudbox")
-                self.assertIn("jmohrbacher", tc_before)
+                self.assertIn("alice", tc_before)
 
-                # After reclassification: ingest_state has enterprise_seat_reclassified_ts -> skip jmohrbacher
+                # After reclassification: ingest_state has enterprise_seat_reclassified_ts -> skip alice
                 conn.execute(
                     "INSERT OR REPLACE INTO ingest_state (key, value) VALUES ('enterprise_seat_reclassified_ts', ?)",
                     (str(t0 + 1000),),
@@ -3364,13 +3373,115 @@ class TestEnterpriseSeatNoDoubleSubtract(unittest.TestCase):
                 conn.commit()
 
                 b_after = quota_watch.load_teamclaude_account_buckets(conn, t0 - 1000, host="cloudbox")
-                self.assertNotIn("jmohrbacher", b_after)
-                self.assertIn("johnnymo872", b_after)
+                self.assertNotIn("alice", b_after)
+                self.assertIn("bob", b_after)
                 _, _, tc_after, _ = quota_watch.load_fleet_max_units(conn, t0 - 1000, host="cloudbox")
-                self.assertNotIn("jmohrbacher", tc_after)
-                self.assertIn("johnnymo872", tc_after)
+                self.assertNotIn("alice", tc_after)
+                self.assertIn("bob", tc_after)
             finally:
                 conn.close()
+
+
+class TestEnterpriseSeatOrgConfig(unittest.TestCase):
+    """quota-watch reads the seat domains from the org config only where seat rows were reclassified."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = os.path.join(self.tmp.name, "org_config")
+        patcher = mock.patch.dict(os.environ, {"WORKSTATION_ORG_CONFIG": self.cfg})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        org_config.reset_cache()
+        self.addCleanup(org_config.reset_cache)
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        os.makedirs(self.state_dir)
+        self.alert_log = os.path.join(self.tmp.name, "alerts.jsonl")
+        self.stub = os.path.join(self.tmp.name, "stub.py")
+        with open(self.stub, "w") as f:
+            f.write(_python_stub(self.alert_log))
+        os.chmod(self.stub, 0o755)
+
+    def _write(self, obj):
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+        org_config.reset_cache()
+
+    def _blind_db(self, reclassified):
+        """A ledger whose samples are 70 min old: a live run would send the blind alert and return 0."""
+        db_path = os.path.join(self.tmp.name, "ledger.db")
+        conn = sqlite3.connect(db_path)
+        conn.executescript(llm_ledger.SCHEMA_SQL)
+        t0 = 1700000000000
+        conn.execute(
+            "INSERT INTO quota_samples (ts, account, u7d, r7d) VALUES (?, 'acct1', 0.5, ?)",
+            (t0 - 70 * 60 * 1000, t0 + 86400 * 1000),
+        )
+        conn.execute(
+            "INSERT INTO requests (request_id, ts, host, attr_key, backend, cost_usd) "
+            "VALUES ('r1', ?, 'myhost', 'k', 'max', 1.0)",
+            (t0 - 5 * 60 * 1000,),
+        )
+        if reclassified:
+            conn.execute(
+                "INSERT INTO ingest_state (key, value) VALUES ('enterprise_seat_reclassified_ts', '1')"
+            )
+        conn.commit()
+        conn.close()
+        return db_path, t0
+
+    def test_is_seat_account_uses_config_case_insensitively(self):
+        self._write({"enterprise_seat_domains": ["@Seat.Example.com"]})
+        self.assertTrue(quota_watch._is_enterprise_seat_account("Alice@SEAT.example.com "))
+        self.assertFalse(quota_watch._is_enterprise_seat_account("alice@example.com"))
+        self.assertFalse(quota_watch._is_enterprise_seat_account(None))
+
+    def test_empty_list_means_no_seat(self):
+        self._write({"enterprise_seat_domains": []})
+        self.assertFalse(quota_watch._is_enterprise_seat_account("alice@seat.example.com"))
+
+    def test_run_live_fails_before_alerts_or_run_record_when_secret_missing(self):
+        db_path, t0 = self._blind_db(reclassified=True)
+        with self.assertRaises(org_config.OrgConfigError) as cm:
+            run_live(db_path, self.state_dir, alert_cmd=self.stub, now=t0, host="myhost")
+        self.assertIn("enterprise_seat_domains", str(cm.exception))
+        self.assertIn(self.cfg, str(cm.exception))
+        self.assertFalse(os.path.exists(self.alert_log), "an alert was sent before the failure")
+        self.assertEqual(os.listdir(self.state_dir), [])
+        conn = sqlite3.connect(db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM quota_watch_runs").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+    def test_run_live_without_reclassified_rows_does_not_need_the_secret(self):
+        """devbox/Mac ledgers never reclassified seat rows: no secret, no failure."""
+        db_path, t0 = self._blind_db(reclassified=False)
+        rc = run_live(db_path, self.state_dir, alert_cmd=self.stub, now=t0, host="myhost")
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.alert_log))  # the blind alert still goes out
+
+    def test_run_live_with_secret_and_reclassified_rows_runs(self):
+        self._write({"enterprise_seat_domains": ["@seat.example.com"]})
+        db_path, t0 = self._blind_db(reclassified=True)
+        rc = run_live(db_path, self.state_dir, alert_cmd=self.stub, now=t0, host="myhost")
+        self.assertEqual(rc, 0)
+
+    def test_quota_watch_cli_exits_nonzero_when_secret_missing(self):
+        db_path, t0 = self._blind_db(reclassified=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch("time.time", return_value=t0 / 1000.0):
+            rc = llm_ledger.main(["quota-watch", "--db", db_path, "--state-dir", self.state_dir,
+                                  "--alert-cmd", self.stub, "--host", "myhost"])
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(err.getvalue().startswith("llm-ledger: "), err.getvalue())
+        self.assertIn("enterprise_seat_domains", err.getvalue())
+        self.assertIn(self.cfg, err.getvalue())
+        self.assertFalse(os.path.exists(self.alert_log))
+
+    def test_outlook_keeps_unknown_fallback_without_the_secret(self):
+        res = quota_watch.outlook(os.path.join(self.tmp.name, "missing.db"))
+        self.assertEqual(res["verdict"], "unknown")
 
 
 if __name__ == "__main__":

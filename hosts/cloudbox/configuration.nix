@@ -461,6 +461,17 @@ in
         group = "dev";
         mode = "0400";
       };
+      # Settings for lgtm-mono, llm-ledger and goose-upgrade-probe (repo, tree
+      # path, package feed, Slack channel, seat domains) as one JSON object, read
+      # at run time. It has its own file in workstation-secrets: pull that
+      # checkout before switching, and never remove or re-key the file while it is
+      # declared here (sops-nix installs no secret at all if one fails).
+      org_config = {
+        sopsFile = "/var/lib/workstation-secrets/org-config.yaml";
+        owner = "dev";
+        group = "dev";
+        mode = "0400";
+      };
       # Shared secret between goose-serve and the pigeon daemon's goose runner:
       # goose's GOOSE_SERVER__SECRET_KEY on one side, pigeon's
       # PIGEON_GOOSE_ACP_TOKEN on the other. They must never disagree, because

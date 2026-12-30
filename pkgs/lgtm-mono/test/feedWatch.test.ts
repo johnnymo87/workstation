@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import {
   applyLatch,
   daysUntil,
   decideTarget,
+  defaultTargets,
   EXPIRY_CONFIG_REPAGE_MS,
   parseIsoDateUtc,
   parseNetrc,
@@ -29,7 +30,7 @@ function makeTarget(overrides: Partial<FeedTarget> = {}): FeedTarget {
     format: "netrc",
     credPath: "/tmp/nonexistent-netrc",
     expiryPath: "/tmp/nonexistent-expiry.json",
-    probeUrl: "https://pkgs.dev.azure.com/foodtruckinc/Wonder/_packaging/maven-local/maven/v1/x/maven-metadata.xml",
+    probeUrl: "https://pkgs.dev.azure.com/example/Example/_packaging/maven-local/maven/v1/x/maven-metadata.xml",
     optional: false,
     skipWhenKillSwitch: true,
     renewalHint: "Renew in ADO and update netrc + expiry.json.",
@@ -43,12 +44,12 @@ describe("parseNetrc", () => {
       # comment line
       machine other.example.com login a password b
       machine PKGS.DEV.AZURE.COM
-        login wonder-bot
+        login seat-bot
         password super-secret-val
       machine trailing.example.com login c password d
     `;
     expect(parseNetrc(content, "pkgs.dev.azure.com")).toEqual({
-      login: "wonder-bot",
+      login: "seat-bot",
       password: "super-secret-val",
     });
   });
@@ -382,5 +383,101 @@ describe("runOnce", () => {
     expect(sent).toHaveLength(2);
     const parsed2 = JSON.parse(readFileSync(stateFile, "utf8"));
     expect(parsed2.targets["lgtm-mono"].pagedAt).toBe(at(60_000).toISOString());
+  });
+});
+
+describe("defaultTargets and the feed URL from the org config", () => {
+  const feed = "https://pkgs.dev.azure.com/example/Example/_packaging/maven-local/maven/v1/x/maven-metadata.xml";
+  const saved: Record<string, string | undefined> = {};
+  let dir: string;
+  let orgConfig: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "feed-watch-org-"));
+    orgConfig = join(dir, "org_config");
+    for (const k of ["WORKSTATION_ORG_CONFIG", "LGTM_FEED_PROBE_URL"]) saved[k] = process.env[k];
+    delete process.env.LGTM_FEED_PROBE_URL;
+    process.env.WORKSTATION_ORG_CONFIG = orgConfig;
+  });
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("reads lgtm_feed_url from the org config when LGTM_FEED_PROBE_URL is unset", () => {
+    writeFileSync(orgConfig, JSON.stringify({ lgtm_feed_url: feed }));
+    const targets = defaultTargets(dir);
+    expect(targets.map((t) => t.probeUrl)).toEqual([feed, feed]);
+    expect(targets.every((t) => t.probeUrlError === undefined)).toBe(true);
+  });
+
+  it("lets LGTM_FEED_PROBE_URL win, without reading the org config", () => {
+    process.env.LGTM_FEED_PROBE_URL = "https://pkgs.dev.azure.com/other/Other/_packaging/f/maven/v1/y/maven-metadata.xml";
+    const targets = defaultTargets(dir); // org config file does not exist
+    expect(targets.map((t) => t.probeUrl)).toEqual([process.env.LGTM_FEED_PROBE_URL, process.env.LGTM_FEED_PROBE_URL]);
+    expect(targets.every((t) => t.probeUrlError === undefined)).toBe(true);
+  });
+
+  it("does not throw when the org config is missing: the targets carry the error", () => {
+    const targets = defaultTargets(dir);
+    expect(targets).toHaveLength(2);
+    for (const t of targets) {
+      expect(t.probeUrl).toBe("");
+      expect(t.probeUrlError).toContain("lgtm_feed_url");
+      expect(t.probeUrlError).toContain(orgConfig);
+    }
+  });
+
+  it("probeFeedTarget reports probe_failed naming lgtm_feed_url and the path, after the kill-switch and optional-credential skips", async () => {
+    const cred = join(dir, "netrc");
+    writeFileSync(cred, "machine pkgs.dev.azure.com login u password p\n");
+    const [mono, substrate] = defaultTargets(dir);
+    let fetched = false;
+    const fetchFn = async () => {
+      fetched = true;
+      return { status: 200 };
+    };
+
+    const res = await probeFeedTarget({ ...mono, credPath: cred }, { serviceDir: dir, fetchFn });
+    expect(res.kind).toBe("probe_failed");
+    expect(res.detail).toContain("lgtm_feed_url");
+    expect(res.detail).toContain(orgConfig);
+    expect(fetched).toBe(false);
+
+    // kill switch on: still skipped
+    writeFileSync(join(dir, "kill-switch.json"), "{}");
+    expect((await probeFeedTarget({ ...mono, credPath: cred }, { serviceDir: dir, fetchFn })).kind).toBe("skip");
+
+    // optional target without a credential: still skipped
+    const optional = await probeFeedTarget({ ...substrate, credPath: join(dir, "absent") }, { serviceDir: dir, fetchFn });
+    expect(optional.kind).toBe("skip");
+  });
+
+  it("pages through runOnce on the second consecutive run when the secret is missing, and the text names the key", async () => {
+    const cred = join(dir, "netrc");
+    writeFileSync(cred, "machine pkgs.dev.azure.com login u password p\n");
+    const expiry = join(dir, "expiry.json");
+    writeFileSync(expiry, JSON.stringify({ expiresOn: "2027-06-01" }));
+    const stateFile = join(dir, "mono-feed-watch.json");
+    const [mono] = defaultTargets(dir);
+    const target = { ...mono, credPath: cred, expiryPath: expiry };
+    const sent: Array<{ text: string; severity: string }> = [];
+    const deliver = async (text: string, severity: "error" | "warning" | "info") => {
+      sent.push({ text, severity });
+      return true;
+    };
+    const fetchFn = async () => ({ status: 200 });
+
+    expect(await runOnce({ targets: [target], serviceDir: dir, stateFile, now: t0, fetchFn, deliver })).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    expect(await runOnce({ targets: [target], serviceDir: dir, stateFile, now: at(60_000), fetchFn, deliver })).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].severity).toBe("warning");
+    expect(sent[0].text).toContain("probe failed 2 consecutive times");
+    expect(sent[0].text).toContain("lgtm_feed_url");
+    expect(sent[0].text).toContain(orgConfig);
   });
 });

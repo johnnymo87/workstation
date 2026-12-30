@@ -15,7 +15,7 @@
 #   - credentials: the reviewer PATs (read-only), a copy of the #lgtm Slack bot token, and the
 #     directory holding the host-minted one-hour Vertex token. No refresh token, no /run/secrets.
 #     Plus, read-only, the netrc with a Packaging-Read Azure DevOps PAT: mono's bazel fetches
-#     private Maven artifacts (wonder-protos) from that feed, and BuildBuddy's remote downloader
+#     private Maven artifacts from that feed, and BuildBuddy's remote downloader
 #     does not pass credentials, so without it every mono impact query is partial (exit 3).
 #     Gradle dependency resolution (`lgtm-gradlew`) reads the same netrc for private Maven feeds.
 set -euo pipefail
@@ -28,7 +28,10 @@ LANES_DIR="$HOME/projects/eng-agent-platform/lanes"
 LANE_STATE_DIR="$HOME/.local/state/lane-maven-renovate"
 FEED_DIR="${LGTM_MONO_FEED_DIR:-$HOME/.config/lgtm/mono-feed}"
 SLACK_SECRET="${LGTM_MONO_SLACK_SECRET:-/run/secrets/lgtm_slack_bot_token}"
-SLACK_CHANNEL="${LGTM_MONO_SLACK_CHANNEL:-C0CGT0TDDPY}"
+# The org config secret (JSON) supplies the Slack channel and the mono repo; read below, after the
+# kill-switch check, so that a stop never needs it.
+ORG_CONFIG="${WORKSTATION_ORG_CONFIG:-/run/secrets/org_config}"
+GCP_PROJECT_SECRET="${LGTM_MONO_GCP_PROJECT_SECRET:-/run/secrets/google_cloud_project}"
 GOOSE_LINK="${LGTM_MONO_GOOSE_LINK:-/var/lib/goose/current}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -83,6 +86,23 @@ nix-store --add-root "$gcroot" --indirect --realise "$goose_out" >/dev/null
 mapfile -t closure < <(nix-store -qR "$goose_out")
 
 # --- secrets the container may hold ---------------------------------------------------------
+# A string key of the org config, printed; fails (printing nothing) if the file or the key is bad.
+org_key() { jq -er --arg k "$1" '.[$k] | strings | select(length > 0)' "$ORG_CONFIG" 2>/dev/null; }
+SLACK_CHANNEL="${LGTM_MONO_SLACK_CHANNEL:-}"
+if [[ -z "$SLACK_CHANNEL" ]]; then
+  SLACK_CHANNEL="$(org_key lgtm_slack_channel)" \
+    || die "org config $ORG_CONFIG is missing, unreadable or invalid, or lacks a string lgtm_slack_channel (or set LGTM_MONO_SLACK_CHANNEL)"
+fi
+MONO_REPO="$(org_key mono_repo)" \
+  || die "org config $ORG_CONFIG is missing, unreadable or invalid, or lacks a string mono_repo"
+[[ "$MONO_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "mono_repo in $ORG_CONFIG must look like <owner>/<repo>"
+GCP_PROJECT="${LGTM_MONO_GCP_PROJECT:-}"
+if [[ -z "$GCP_PROJECT" ]]; then
+  [[ -f "$GCP_PROJECT_SECRET" && -r "$GCP_PROJECT_SECRET" ]] \
+    || die "GCP project file $GCP_PROJECT_SECRET is not readable (or set LGTM_MONO_GCP_PROJECT)"
+  GCP_PROJECT="$(tr -d '[:space:]' <"$GCP_PROJECT_SECRET")"
+  [[ -n "$GCP_PROJECT" ]] || die "GCP project file $GCP_PROJECT_SECRET is empty (or set LGTM_MONO_GCP_PROJECT)"
+fi
 umask 077
 mkdir -p "$SERVICE_DIR/run/slack" "$SERVICE_DIR/vertex"
 if [[ -r "$SLACK_SECRET" ]]; then
@@ -132,10 +152,10 @@ done
 feed=false
 if [[ -r "$FEED_DIR/netrc" ]]; then
   feed=true
-elif [[ " ${repos[*]:-} " == *" food-truck/mono "* ]]; then
-  die "food-truck/mono is owned but $FEED_DIR/netrc is not readable; mono's bazel impact queries need the package feed"
+elif [[ " ${repos[*]:-} " == *" $MONO_REPO "* ]]; then
+  die "the mono repo (mono_repo in the org config) is owned but $FEED_DIR/netrc is not readable; mono's bazel impact queries need the package feed"
 else
-  echo "lgtm-mono run: no $FEED_DIR/netrc; fine while food-truck/mono is not owned" >&2
+  echo "lgtm-mono run: no $FEED_DIR/netrc; fine while the mono repo is not owned" >&2
 fi
 
 # --- docker run ------------------------------------------------------------------------------
@@ -167,7 +187,7 @@ args=(
   --stop-timeout 2400
   --label lgtm-mono=1
   -e LGTM_OWNED_REPOS=/run/lgtm-mono/config/owned-repos.json
-  -e GOOGLE_CLOUD_PROJECT="${LGTM_MONO_GCP_PROJECT:-wonder-sandbox}"
+  -e GOOGLE_CLOUD_PROJECT="$GCP_PROJECT"
   -e GOOGLE_CLOUD_LOCATION="${LGTM_MONO_GCP_LOCATION:-global}"
   -e LGTM_GOOSE_MODEL="${LGTM_MONO_MODEL:-claude-opus-5-6}"
   -e LGTM_GOOSE_BIN="$goose_out/bin/goose"

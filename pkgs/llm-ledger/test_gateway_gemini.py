@@ -13,6 +13,13 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+# The org config secret is read at run time; tests supply made-up values.
+_ORG_CONFIG_DIR = tempfile.TemporaryDirectory(prefix="llm-ledger-test-org-")
+_ORG_CONFIG_PATH = os.path.join(_ORG_CONFIG_DIR.name, "org_config")
+with open(_ORG_CONFIG_PATH, "w", encoding="utf-8") as _f:
+    json.dump({"mono_repo": "example-org/mono", "enterprise_seat_domains": ["@seat.example.com"]}, _f)
+os.environ["WORKSTATION_ORG_CONFIG"] = _ORG_CONFIG_PATH
+
 import llm_ledger
 
 # 2026-11-24 17:37:40Z = 12:37:40 ET

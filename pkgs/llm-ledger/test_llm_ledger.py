@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import gzip
+import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -23,8 +26,16 @@ _PKG_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_PKG_DIR))
 sys.path.insert(0, str(_PKG_DIR.parent / "oc-tags"))
 
+# The org config secret is read at run time; tests supply made-up values.
+_ORG_CONFIG_DIR = tempfile.TemporaryDirectory(prefix="llm-ledger-test-org-")
+_ORG_CONFIG_PATH = os.path.join(_ORG_CONFIG_DIR.name, "org_config")
+with open(_ORG_CONFIG_PATH, "w", encoding="utf-8") as _f:
+    json.dump({"mono_repo": "example-org/mono", "enterprise_seat_domains": ["@seat.example.com"]}, _f)
+os.environ["WORKSTATION_ORG_CONFIG"] = _ORG_CONFIG_PATH
+
 import llm_ledger  # noqa: E402
 import oc_tags     # noqa: E402
+import org_config  # noqa: E402
 
 
 class TestLlmLedger(unittest.TestCase):
@@ -1117,7 +1128,7 @@ class TestLlmLedger(unittest.TestCase):
             "ts": "2026-07-26T22:00:00-04:00",
             "healthy": 3,
             "roster": 3,
-            "current": "johnnymo872@gmail.com",
+            "current": "bob@example.com",
             "accounts": [
                 {
                     "n": "jonathan.mohrbacher",
@@ -1136,7 +1147,7 @@ class TestLlmLedger(unittest.TestCase):
             "canary_healthy": 5,
             "canary_serving": 5,
             "roster": 6,
-            "current": "johnnymo873@gmail.com",
+            "current": "carol@example.com",
             "fwh": 24,
             "accounts": [
                 {
@@ -1280,7 +1291,7 @@ class TestLlmLedger(unittest.TestCase):
             "ts": "2026-07-26T22:45:00-04:00",
             "healthy": 3,
             "roster": 3,
-            "current": "johnnymo872@gmail.com",
+            "current": "bob@example.com",
             "accounts": [
                 {
                     "n": "jonathan.mohrbacher",
@@ -4391,13 +4402,13 @@ class TestRemoteProgramHourly(unittest.TestCase):
         # => zero synthetic residual (does not leak 1h cache-write pricing delta into fleet:devbox).
         with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
-                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "account": "johnnymo872@gmail.com",
+                "host": "devbox", "hour_utc": "2026-11-23T11:00Z", "account": "bob@example.com",
                 "backend": "max", "model": "claude-opus-5-5",
                 "requests": 12, "input": 2400, "output": 1200, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
                 "cost_usd": 30.0,
             }) + "\n")
             fh.write(json.dumps({
-                "host": "devbox", "hour_utc": "2026-11-23T12:00Z", "account": "johnnymo872@gmail.com",
+                "host": "devbox", "hour_utc": "2026-11-23T12:00Z", "account": "bob@example.com",
                 "backend": "max", "model": "claude-opus-5-5",
                 "requests": 10, "input": 2000, "output": 1000, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 5000,
                 "cost_usd": 25.0,
@@ -4435,7 +4446,7 @@ class TestRemoteProgramHourly(unittest.TestCase):
     def test_import_remote_reclassifies_enterprise_seat_and_prices(self):
         with open(os.path.join(self.repo_dir, "devbox", "2026-W48.jsonl"), "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
-                "host": "devbox", "hour_utc": "2026-11-23T10:00Z", "account": "jmohrbacher@wonder.com",
+                "host": "devbox", "hour_utc": "2026-11-23T10:00Z", "account": "alice@seat.example.com",
                 "backend": "max", "model": "claude-opus-5-5",
                 "requests": 1, "input": 1_000_000, "output": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
             }) + "\n")
@@ -4446,7 +4457,7 @@ class TestRemoteProgramHourly(unittest.TestCase):
             self.assertEqual(rh[0], "enterprise-seat")
             self.assertGreater(rh[1], 0.0)
             acct = conn.execute("SELECT account FROM fleet_account_hourly").fetchone()
-            self.assertEqual(acct, ("jmohrbacher",))
+            self.assertEqual(acct, ("alice",))
         finally:
             conn.close()
 
@@ -4454,7 +4465,7 @@ class TestRemoteProgramHourly(unittest.TestCase):
         conn = llm_ledger.open_ledger_db(self.db_path)
         try:
             h = llm_ledger.parse_iso_ts("2026-12-10T10:00Z")
-            # Request 1: served by jmohrbacher@wonder.com (model has @default suffix)
+            # Request 1: served by alice@seat.example.com (model has @default suffix)
             # Request 2: served by personal gmail account (stays max)
             # Request 3: served by personal gmail account with IDENTICAL token shape to Request 1
             #            within the 5-minute overlap window — must NOT be stolen on second run!
@@ -4471,11 +4482,11 @@ class TestRemoteProgramHourly(unittest.TestCase):
                 "INSERT INTO teamclaude_usage (line_hash, ts, host, account, model, session_id, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
                 "VALUES (?, ?, 'cloudbox', ?, 'claude-opus-5-5', ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    ("h1", h + 12_000, "jmohrbacher@wonder.com", "ses_ent", 10, 200, 5000, 400, 600, 1.50),
-                    # Keep-warm poke on wonder.com with no matching request in requests
-                    ("h_kw", h + 15_000, "jmohrbacher@wonder.com", None, 2, 0, 10000, 0, 0, 0.01),
-                    ("h2", h + 22_000, "johnnymo872@gmail.com", "ses_pers", 10, 300, 6000, 2000, 0, 2.50),
-                    ("h3", h + 26_000, "johnnymo874@gmail.com", "ses_pers2", 10, 200, 5000, 1000, 0, 1.50),
+                    ("h1", h + 12_000, "alice@seat.example.com", "ses_ent", 10, 200, 5000, 400, 600, 1.50),
+                    # Keep-warm poke on seat.example.com with no matching request in requests
+                    ("h_kw", h + 15_000, "alice@seat.example.com", None, 2, 0, 10000, 0, 0, 0.01),
+                    ("h2", h + 22_000, "bob@example.com", "ses_pers", 10, 300, 6000, 2000, 0, 2.50),
+                    ("h3", h + 26_000, "dave@example.com", "ses_pers2", 10, 200, 5000, 1000, 0, 1.50),
                 ],
             )
             conn.commit()
@@ -4506,6 +4517,274 @@ class TestRemoteProgramHourly(unittest.TestCase):
             self.assertEqual(backends2, {"r1": "enterprise-seat", "r2": "max", "r3": "max"})
         finally:
             conn.close()
+
+
+class TestOrgConfig(unittest.TestCase):
+    """The org config secret: read lazily, loud when wrong, checked before any write."""
+
+    SEAT = "alice@seat.example.com"
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="llm-ledger-orgcfg-")
+        self.addCleanup(self.tmpdir.cleanup)
+        self.cfg = os.path.join(self.tmpdir.name, "org_config")
+        patcher = mock.patch.dict(os.environ, {"WORKSTATION_ORG_CONFIG": self.cfg})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        org_config.reset_cache()
+        self.addCleanup(org_config.reset_cache)
+
+    def _write(self, obj):
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            f.write(obj if isinstance(obj, str) else json.dumps(obj))
+        org_config.reset_cache()
+
+    def _run_main(self, argv):
+        err = io.StringIO()
+        out = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            rc = llm_ledger.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def _assert_names_key_and_path(self, msg, key="enterprise_seat_domains"):
+        self.assertIn(key, msg)
+        self.assertIn(self.cfg, msg)
+
+    # --- the module ---
+
+    def test_import_has_no_side_effect(self):
+        """Importing llm_ledger/quota_watch must never read the secret (hosts and tests without it import them)."""
+        missing = os.path.join(self.tmpdir.name, "never-read")
+        code = (
+            "import sys, os\n"
+            "touched = []\n"
+            "def hook(event, args):\n"
+            "    if event == 'open' and str(args[0]) == os.environ['WORKSTATION_ORG_CONFIG']:\n"
+            "        touched.append(args[0])\n"
+            "sys.addaudithook(hook)\n"
+            "import llm_ledger, quota_watch, org_config\n"
+            "assert not touched, touched\n"
+            "assert org_config._cache == {}\n"
+        )
+        env = dict(os.environ, WORKSTATION_ORG_CONFIG=missing,
+                   PYTHONPATH=os.pathsep.join([str(_PKG_DIR), str(_PKG_DIR.parent / "oc-tags")]))
+        res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_default_path_when_env_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WORKSTATION_ORG_CONFIG")
+            self.assertEqual(org_config.config_path(), "/run/secrets/org_config")
+
+    def test_missing_file_is_loud_and_names_key_and_path(self):
+        with self.assertRaises(org_config.OrgConfigError) as cm:
+            org_config.enterprise_seat_domains()
+        self._assert_names_key_and_path(str(cm.exception))
+
+    def test_invalid_json_is_loud_and_does_not_echo_content(self):
+        self._write('{"enterprise_seat_domains": ["@leaky-sentinel.example.com"')
+        with self.assertRaises(org_config.OrgConfigError) as cm:
+            org_config.enterprise_seat_domains()
+        self._assert_names_key_and_path(str(cm.exception))
+        self.assertNotIn("leaky-sentinel", str(cm.exception))
+
+    def test_non_object_is_loud(self):
+        self._write(["@leaky-sentinel.example.com"])
+        with self.assertRaises(org_config.OrgConfigError) as cm:
+            org_config.enterprise_seat_domains()
+        self._assert_names_key_and_path(str(cm.exception))
+        self.assertNotIn("leaky-sentinel", str(cm.exception))
+
+    def test_missing_key_is_loud(self):
+        self._write({"mono_repo": "example-org/mono"})
+        with self.assertRaises(org_config.OrgConfigError) as cm:
+            org_config.enterprise_seat_domains()
+        self._assert_names_key_and_path(str(cm.exception))
+        self.assertNotIn("example-org", str(cm.exception))
+
+    def test_ill_typed_values_are_loud_and_do_not_echo_content(self):
+        for bad in ("@leaky-sentinel.example.com", {"a": "@leaky-sentinel.example.com"}, 7, None,
+                    [7], [None], ["@seat.example.com", ["@leaky-sentinel.example.com"]]):
+            with self.subTest(bad=bad):
+                self._write({"enterprise_seat_domains": bad})
+                with self.assertRaises(org_config.OrgConfigError) as cm:
+                    org_config.enterprise_seat_domains()
+                self._assert_names_key_and_path(str(cm.exception))
+                self.assertNotIn("leaky-sentinel", str(cm.exception))
+
+    def test_entry_without_at_or_only_at_is_rejected(self):
+        for bad in ("leaky-sentinel.example.com", "@", "", " @seat.example.com"):
+            with self.subTest(bad=bad):
+                self._write({"enterprise_seat_domains": ["@ok.example.com", bad]})
+                with self.assertRaises(org_config.OrgConfigError) as cm:
+                    org_config.enterprise_seat_domains()
+                self._assert_names_key_and_path(str(cm.exception))
+                self.assertNotIn("leaky-sentinel", str(cm.exception))
+
+    def test_result_is_lowercased_tuple(self):
+        self._write({"enterprise_seat_domains": ["@Seat.Example.COM", "@Other-Org.example.com"]})
+        self.assertEqual(
+            org_config.enterprise_seat_domains(), ("@seat.example.com", "@other-org.example.com")
+        )
+
+    def test_explicit_empty_list_is_valid_and_means_no_seat(self):
+        self._write({"enterprise_seat_domains": []})
+        self.assertEqual(org_config.enterprise_seat_domains(), ())
+        self.assertFalse(llm_ledger.is_enterprise_seat_account(self.SEAT))
+
+    def test_cache_is_per_process_and_resettable(self):
+        self._write({"enterprise_seat_domains": ["@seat.example.com"]})
+        self.assertEqual(org_config.enterprise_seat_domains(), ("@seat.example.com",))
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            json.dump({"enterprise_seat_domains": ["@other-org.example.com"]}, f)
+        self.assertEqual(org_config.enterprise_seat_domains(), ("@seat.example.com",))
+        org_config.reset_cache()
+        self.assertEqual(org_config.enterprise_seat_domains(), ("@other-org.example.com",))
+
+    # --- matching ---
+
+    def test_account_match_is_case_insensitive_suffix_including_at(self):
+        self._write({"enterprise_seat_domains": ["@Seat.Example.com"]})
+        self.assertTrue(llm_ledger.is_enterprise_seat_account("Alice@SEAT.example.COM"))
+        self.assertTrue(llm_ledger.is_enterprise_seat_account("  alice@seat.example.com "))
+        # the "@" is part of the suffix: a longer domain that merely ends the same way is not a seat
+        self.assertFalse(llm_ledger.is_enterprise_seat_account("alice@notseat.example.com"))
+        self.assertFalse(llm_ledger.is_enterprise_seat_account("alice@seat.example.com.evil.test"))
+        self.assertFalse(llm_ledger.is_enterprise_seat_account(None))
+
+    def _seed_seat_rows(self, conn, accounts):
+        h = llm_ledger.parse_iso_ts("2026-12-10T10:00Z")
+        conn.execute(
+            "INSERT INTO requests (request_id, ts, host, session_id, attr_key, backend, model, input, output, cache_read, cache_write, cost_usd, status, duration_ms) "
+            "VALUES ('r1', ?, 'cloudbox', 's', 's', 'max', 'claude-opus-5-5', 10, 200, 5000, 1000, 1.5, 200, 1000)",
+            (h + 10_000,),
+        )
+        for i, acct in enumerate(accounts):
+            conn.execute(
+                "INSERT INTO teamclaude_usage (line_hash, ts, host, account, model, session_id, input, output, cache_read, cache_write_5m, cache_write_1h, cost_usd) "
+                "VALUES (?, ?, 'cloudbox', ?, 'claude-opus-5-5', 's', 10, 200, 5000, 400, 600, 1.5)",
+                (f"h{i}", h + 12_000 + i, acct),
+            )
+        conn.commit()
+        llm_ledger.step_hourly_rollup(conn, {h})
+
+    def test_reclassify_matches_mixed_case_account_and_domain(self):
+        self._write({"enterprise_seat_domains": ["@Seat.Example.com"]})
+        conn = llm_ledger.open_ledger_db(os.path.join(self.tmpdir.name, "ledger.db"))
+        try:
+            self._seed_seat_rows(conn, ["Alice@SEAT.Example.COM"])
+            count, touched = llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
+            self.assertEqual(count, 1)
+            self.assertEqual(len(touched), 1)
+        finally:
+            conn.close()
+
+    def test_reclassify_like_metacharacters_in_domain_are_literal(self):
+        """'_' and '%' in a configured domain must not act as SQL wildcards."""
+        self._write({"enterprise_seat_domains": ["@a_b.example.com"]})
+        conn = llm_ledger.open_ledger_db(os.path.join(self.tmpdir.name, "ledger.db"))
+        try:
+            self._seed_seat_rows(conn, ["x@aXb.example.com"])
+            self.assertEqual(llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox"), (0, set()))
+            conn.execute("UPDATE teamclaude_usage SET account = 'x@a_b.example.com'")
+            conn.commit()
+            count, _ = llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
+            self.assertEqual(count, 1)
+        finally:
+            conn.close()
+
+    def test_reclassify_with_empty_list_returns_nothing_without_bad_sql(self):
+        self._write({"enterprise_seat_domains": []})
+        conn = llm_ledger.open_ledger_db(os.path.join(self.tmpdir.name, "ledger.db"))
+        try:
+            self._seed_seat_rows(conn, [self.SEAT])
+            self.assertEqual(llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox"), (0, set()))
+            self.assertEqual(
+                conn.execute("SELECT backend FROM requests").fetchall(), [("max",)]
+            )
+        finally:
+            conn.close()
+
+    def test_reclassify_with_missing_config_is_loud(self):
+        conn = llm_ledger.open_ledger_db(os.path.join(self.tmpdir.name, "ledger.db"))
+        try:
+            with self.assertRaises(org_config.OrgConfigError):
+                llm_ledger.step_reclassify_enterprise_seat(conn, "cloudbox")
+        finally:
+            conn.close()
+
+    # --- run / import-remote: nothing is written when the config is unusable ---
+
+    def _assert_nothing_written(self, db_dir):
+        self.assertFalse(os.path.exists(db_dir), f"{db_dir} was created")
+
+    def test_run_cli_fails_before_any_write(self):
+        db_dir = os.path.join(self.tmpdir.name, "var-lib-ledger")
+        rc, out, err = self._run_main(["run", "--db", os.path.join(db_dir, "ledger.db"),
+                                       "--events", os.path.join(self.tmpdir.name, "none.jsonl")])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertTrue(err.startswith("llm-ledger: "), err)
+        self._assert_names_key_and_path(err)
+        self._assert_nothing_written(db_dir)
+
+    def test_run_cli_bad_config_also_writes_nothing_in_an_existing_dir(self):
+        self._write('{"enterprise_seat_domains": "nope"}')
+        db_dir = os.path.join(self.tmpdir.name, "ledger-dir")
+        os.makedirs(db_dir)
+        rc, _out, err = self._run_main(["run", "--db", os.path.join(db_dir, "ledger.db")])
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(err.startswith("llm-ledger: "), err)
+        self.assertEqual(os.listdir(db_dir), [])
+
+    def test_run_ingest_function_fails_before_any_write(self):
+        db_dir = os.path.join(self.tmpdir.name, "var-lib-ledger")
+        with self.assertRaises(org_config.OrgConfigError):
+            llm_ledger.run_ingest(db_path=os.path.join(db_dir, "ledger.db"))
+        self._assert_nothing_written(db_dir)
+
+    def test_run_ingest_checks_config_even_when_lock_is_held(self):
+        """The check precedes the lock, so a held lock cannot turn a bad config into a quiet no-op."""
+        db_path = os.path.join(self.tmpdir.name, "ledger.db")
+        with llm_ledger.LedgerLock(db_path):
+            with self.assertRaises(org_config.OrgConfigError):
+                llm_ledger.run_ingest(db_path=db_path, take_lock=True)
+        self.assertFalse(os.path.exists(db_path))
+
+    def test_import_remote_cli_fails_before_any_write(self):
+        repo = os.path.join(self.tmpdir.name, "repo")
+        os.makedirs(repo)
+        db_dir = os.path.join(self.tmpdir.name, "var-lib-ledger")
+        rc, _out, err = self._run_main(["import-remote", "--repo", repo,
+                                        "--db", os.path.join(db_dir, "ledger.db")])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertTrue(err.startswith("llm-ledger: "), err)
+        self._assert_names_key_and_path(err)
+        self._assert_nothing_written(db_dir)
+
+    def test_import_remote_function_fails_before_any_write(self):
+        repo = os.path.join(self.tmpdir.name, "repo")
+        os.makedirs(repo)
+        db_dir = os.path.join(self.tmpdir.name, "var-lib-ledger")
+        with self.assertRaises(org_config.OrgConfigError):
+            llm_ledger.import_remote(db_path=os.path.join(db_dir, "ledger.db"), repo_dir=repo,
+                                     local_host="cloudbox")
+        self._assert_nothing_written(db_dir)
+
+    def test_other_subcommands_work_without_the_secret(self):
+        """devbox and the Mac install this package with no secret."""
+        db = os.path.join(self.tmpdir.name, "ledger.db")
+        llm_ledger.open_ledger_db(db).close()
+        rc, _out, err = self._run_main(["rebuild-hourly", "--db", db])
+        self.assertEqual(rc, 0, err)
+        events = os.path.join(self.tmpdir.name, "events.jsonl")
+        Path(events).write_text("")
+        rc, _out, err = self._run_main(["import-events", events, "--db", db,
+                                        "--goose-db", os.path.join(self.tmpdir.name, "g.db"),
+                                        "--tags-db", os.path.join(self.tmpdir.name, "t.db")])
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(self.cfg, err)
 
 
 if __name__ == "__main__":

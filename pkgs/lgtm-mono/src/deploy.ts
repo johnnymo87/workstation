@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { resolveMonoServiceDir } from "./paths.js";
 import { log as defaultLog } from "./log.js";
 import { readDeployLock, type LockInfo } from "./lock.js";
+import { getLgtmTree, getMonoRepo } from "./orgConfig.js";
 
 export interface DeployedRecord {
   sha: string;
@@ -76,6 +77,8 @@ export interface MonoServiceEnv {
   healthCheckTimeoutSec?: number;
   healthCheckPollIntervalMs?: number;
   healthCheckStableWindowSec?: number;
+  /** Org config file to read mono_repo and lgtm_tree from (deploy only); default WORKSTATION_ORG_CONFIG, then /run/secrets/org_config. */
+  orgConfigPath?: string;
 }
 
 export async function runCmd(
@@ -340,6 +343,11 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   const log = options.env?.log ?? defaultLog;
   const env = options.env;
 
+  // 0. The repo and tree come from the org config, before anything touches disk or the network.
+  const orgOpts = { path: env?.orgConfigPath };
+  const monoRepo = getMonoRepo(orgOpts);
+  const lgtmTree = getLgtmTree(orgOpts);
+
   // 1. Bare repo trust anchor
   const bareRepo = join(serviceDir, "mono.git");
   if (!existsSync(bareRepo)) {
@@ -354,7 +362,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   ensureDir0700(bareRepo);
 
   const configs: [string, string][] = [
-    ["remote.origin.url", "https://github.com/food-truck/mono.git"],
+    ["remote.origin.url", `https://github.com/${monoRepo}.git`],
     ["remote.origin.promisor", "true"],
     ["remote.origin.partialclonefilter", "blob:none"],
   ];
@@ -370,7 +378,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   if (options.sha) {
     sha = options.sha.trim();
   } else {
-    const ghRes = await runCmd(env, "gh", ["api", "repos/food-truck/mono/commits/main", "--jq", ".sha"]);
+    const ghRes = await runCmd(env, "gh", ["api", `repos/${monoRepo}/commits/main`, "--jq", ".sha"]);
     if (ghRes.exitCode !== 0) {
       throw new Error(`Failed to resolve mono main commit via gh: ${ghRes.stderr.trim()}`);
     }
@@ -382,7 +390,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   }
 
   // Merged check
-  const cmpRes = await runCmd(env, "gh", ["api", `repos/food-truck/mono/compare/${sha}...main`, "--jq", ".status"]);
+  const cmpRes = await runCmd(env, "gh", ["api", `repos/${monoRepo}/compare/${sha}...main`, "--jq", ".status"]);
   if (cmpRes.exitCode !== 0) {
     throw new Error(`Failed to check compare status for sha ${sha}: ${cmpRes.stderr.trim()}`);
   }
@@ -403,7 +411,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
     throw new Error(`git rev-parse verification failed for sha ${sha}`);
   }
 
-  // 4. Export wonder/ai/lgtm
+  // 4. Export the lgtm tree (lgtm_tree from the org config)
   const sha12 = sha.slice(0, 12).toLowerCase();
   const rand = randomBytes(4).toString("hex");
   const buildDir = join(serviceDir, "build", `${sha12}.${rand}`);
@@ -412,17 +420,18 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
   try {
     const exportRes = await runCmd(env, "bash", [
       "-c",
-      'set -o pipefail; GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive "$2" wonder/ai/lgtm | tar -x -C "$3"',
+      'set -o pipefail; GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$1" -c core.hooksPath=/dev/null -c protocol.file.allow=never archive "$2" "$3" | tar -x -C "$4"',
       "_",
       bareRepo,
       sha,
+      lgtmTree,
       buildDir,
     ]);
     if (exportRes.exitCode !== 0) {
-      throw new Error(`Failed to export wonder/ai/lgtm at sha ${sha}: ${exportRes.stderr.trim()}`);
+      throw new Error(`Failed to export the lgtm_tree path at sha ${sha}: ${exportRes.stderr.trim()}`);
     }
 
-    const treeDir = join(buildDir, "wonder", "ai", "lgtm");
+    const treeDir = join(buildDir, ...lgtmTree.split("/"));
 
     // 5. Inspect port-test image & run container build + test
     const inspectPt = await runCmd(env, "docker", ["image", "inspect", "lgtm-port-test:26.12.1-git"]);
@@ -499,7 +508,7 @@ export async function deploySubcommand(options: DeploySubcommandOptions): Promis
     const containerDockerfile = join(treeDir, "container", "Dockerfile");
     if (!existsSync(containerDockerfile)) {
       throw new Error(
-        `mono ${sha} predates container/ (food-truck/mono#6375); to go back to the retained previous image use 'lgtm-mono rollback'`,
+        `mono ${sha} predates container/; to go back to the retained previous image use 'lgtm-mono rollback'`,
       );
     }
 
