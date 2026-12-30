@@ -258,7 +258,7 @@ class GenTest(unittest.TestCase):
         return json.loads(raw)
 
     def test_role_thinking_effort(self):
-        # Per T6 benchmark (docs/plans/2026-12-20-sdd-helium-benchmark.md):
+        # Per T6 benchmark (2026-12-20-sdd-helium-benchmark.md, private workstation-notes repo):
         # spec-reviewer on gcp_vertex_ai (gemini-helium) gets low thinking effort;
         # implementer, code-reviewer, oracle, adversarial-reviewer (and twins) get high.
         # On anthropic (devbox), all roles keep high (R5 scope fence).

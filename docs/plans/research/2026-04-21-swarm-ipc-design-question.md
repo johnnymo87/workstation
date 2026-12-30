@@ -35,10 +35,10 @@ We work in a 5-session swarm:
 
 - 1 coordinator session (in `~/projects/mono`)
 - 4 worker sessions, each in its own git worktree
-  (`~/projects/mono/.worktrees/COPS-6107`,
-  `~/projects/protos/.worktrees/COPS-6107`,
-  `~/projects/internal-frontends/.worktrees/COPS-6107`,
-  `~/projects/data_recipe/.worktrees/COPS-6107`)
+  (`~/projects/mono/.worktrees/PROJ-1234`,
+  `~/projects/protos/.worktrees/PROJ-1234`,
+  `~/projects/frontend-app/.worktrees/PROJ-1234`,
+  `~/projects/data-repo/.worktrees/PROJ-1234`)
 
 All 5 sessions run inside ONE `opencode serve` process on a single
 NixOS box (port 4096, loopback only).
@@ -442,7 +442,7 @@ swarm is future work.
 
 8. **What's the smallest viable G we can ship in a day**? We want a
    working swarm-IPC channel for our current swarm work
-   (COPS-6107) ASAP. What's the MVP feature set vs nice-to-have?
+   (PROJ-1234) ASAP. What's the MVP feature set vs nice-to-have?
 
 ## What we know vs. what we're uncertain about
 

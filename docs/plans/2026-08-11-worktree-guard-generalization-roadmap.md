@@ -44,9 +44,9 @@ under `~/projects`, 2026-08-11:
 |---|---|---|---|
 | `mono` | **11** | 0 | hook installed |
 | `workstation` | 0 | **1** (`af6307c`, same day) | no |
-| `meridian` | 0 | **1** (17 days) | no |
+| `repo-a` | 0 | **1** (17 days) | no |
 | `opencode-cached` | 0 | **1** (17 days) | no |
-| `k8s-gitops` | 0 | **1** (**140 days**) | no |
+| `repo-b` | 0 | **1** (**140 days**) | no |
 | `pigeon` | 0 | 0 (post-rescue) | no |
 
 Two things this table says that nothing else does. **The guarded repo is the
@@ -191,8 +191,8 @@ the right thing on the host:
   succeeds. Do not accept "home-manager switched" as evidence.
 - **`.9`** — **satisfied 2026-08-11.** `systemctl --user start trunk-drift-detector`
   → `scanned 65 primary root(s): 7 drifting (dd-trace-java dependabot-core
-  k8s-gitops meridian opencode opencode-cached salmon-of-knowledge), 9 with
-  unpushed WIP on a feature branch (not paged), 0 error(s)`. `k8s-gitops` named;
+  repo-b repo-a opencode opencode-cached salmon-of-knowledge), 9 with
+  unpushed WIP on a feature branch (not paged), 0 error(s)`. `repo-b` named;
   mono silent *and its line says why* (`untracked=10 dirty=0`). All 7
   `~/.local/state/trunk-drift/alert.*.state` files exist, and
   `opencode-drift-alert` writes those only after an HTTP 2xx — so
@@ -215,7 +215,7 @@ each step.
 - **Never `reset`/`stash`/`clean`/auto-quarantine in a shared root.** It has
   already destroyed a peer session's uncommitted database. Detect and report.
 - **`core.hooksPath` is winner-take-all.** Enrolling a repo that has real hooks
-  silently disables them (`culinary-operations-server` has 11).
+  silently disables them (`legacy-server` has 11).
 - **Signalling only through systemd failure state assumes something looks.**
   That is `workstation-yb4b`, still open; `.9` must not inherit it.
 - **Assert which path ran, not just the exit code.** A stub `exit 0` satisfied
@@ -276,7 +276,7 @@ Added by step 2 (2026-08-11):
 Full reasoning in the design doc §5. Summary, so nobody re-proposes them:
 
 - **A global `core.hooksPath`** — would silently disable
-  `culinary-operations-server`'s 11 overcommit hooks and `lgtm`'s `post-merge`,
+  `legacy-server`'s 11 overcommit hooks and `lgtm`'s `post-merge`,
   and fight `opencode`'s husky. Explicit enrollment instead.
 - **A branch-name check** — wrong invariant in both directions. Key on
   primary-worktree identity.

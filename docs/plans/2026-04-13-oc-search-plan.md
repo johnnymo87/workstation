@@ -23,7 +23,7 @@ nix run home-manager -- switch --flake .#dev
 
 **Test the script (after applying):**
 ```bash
-oc-search DATA-4297
+oc-search PROJ-5678
 ```
 
 ---
@@ -62,7 +62,7 @@ Insert the following block after the `home.file.".gclpr/key.pub"` block (around 
         echo "  -h, --help           Show this help"
         echo ""
         echo "Examples:"
-        echo "  oc-search DATA-4297"
+        echo "  oc-search PROJ-5678"
         echo "  oc-search --types tool,text 'gh pr create'"
         echo "  oc-search --all 'rules_oci'"
         exit 0
@@ -173,7 +173,7 @@ Expected: Successful switch, no errors.
 
 Run:
 ```bash
-oc-search DATA-4297
+oc-search PROJ-5678
 ```
 Expected: At least one result showing session `eager-moon` with directory containing `mono`.
 
@@ -181,7 +181,7 @@ Expected: At least one result showing session `eager-moon` with directory contai
 
 Run:
 ```bash
-oc-search --types tool,text DATA-4297
+oc-search --types tool,text PROJ-5678
 ```
 Expected: Same or more results than default (tool-only) search.
 
@@ -189,7 +189,7 @@ Expected: Same or more results than default (tool-only) search.
 
 Run:
 ```bash
-oc-search --all DATA-4297
+oc-search --all PROJ-5678
 ```
 Expected: Same or more results than `--types tool,text`.
 
@@ -239,7 +239,7 @@ Search session transcripts with `oc-search`. Run `oc-search --help` for all opti
 
 ```bash
 # Which session created a Jira ticket?
-oc-search DATA-4297
+oc-search PROJ-5678
 
 # Which session opened a PR?
 oc-search 'gh pr create'
@@ -344,7 +344,7 @@ git commit -m "feat: register searching-sessions skill for cross-platform deploy
 
 Run:
 ```bash
-time oc-search DATA-4297
+time oc-search PROJ-5678
 ```
 Expected: Results in under 10 seconds. Record actual time.
 
@@ -352,7 +352,7 @@ Expected: Results in under 10 seconds. Record actual time.
 
 Run:
 ```bash
-time oc-search --all DATA-4297
+time oc-search --all PROJ-5678
 ```
 Expected: Results in under 15 seconds. Record actual time.
 

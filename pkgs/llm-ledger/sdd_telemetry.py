@@ -2,7 +2,7 @@
 
 Reads goose `sessions.db` and llm-ledger `ledger.db` strictly read-only (?mode=ro)
 and computes weekly ISO-8601 UTC SDD metrics matching Part 2 and R4 of
-docs/plans/2026-12-18-sdd-helium-and-adoption-design.md.
+2026-12-18-sdd-helium-and-adoption-design.md (private workstation-notes repo).
 """
 from __future__ import annotations
 

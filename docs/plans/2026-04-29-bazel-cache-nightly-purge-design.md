@@ -20,7 +20,7 @@ observed today:
 - `~/.cache/bazel/_bazel_dev/b6a5be48...` — 22 GB — workspace:
   `mono/.worktrees/netty-bom-alignment` (still exists)
 - `~/.cache/bazel/_bazel_dev/b973b3c0...` — 9.6 GB — workspace:
-  `mono/.worktrees/p44-retag-bug` (still exists)
+  `mono/.worktrees/some-fix` (still exists)
 
 In total, ~57 GB of `~/.cache/bazel`, plus ~10 GB of the shared
 `~/bazel-diskcache`, plus ~2.7 GB of `~/bazel-cache/repository` are

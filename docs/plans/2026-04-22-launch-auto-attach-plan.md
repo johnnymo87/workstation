@@ -550,7 +550,7 @@ Expected: stderr shows `matched existing pane %N` and `socket=/tmp/nvim-N.sock`.
 
 Test the create-window fallback by launching a session in a project you don't have open:
 ```bash
-opencode-launch ~/projects/internal-frontends "echo hello"   # pick any project without a nvim window
+opencode-launch ~/projects/frontend-app "echo hello"   # pick any project without a nvim window
 ```
 Run `oc-auto-attach <new-sid>` (or rely on the wired-in call from Task 6 once we get there). Expected: a new tmux window appears with nvims running, and stderr logs `created new pane %N`.
 

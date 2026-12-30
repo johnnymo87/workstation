@@ -11,9 +11,9 @@ We evaluated community plugins (opencode-mem, opencode-agent-memory, opencode-wo
 ## Usage
 
 ```bash
-oc-search DATA-4297                      # search tool-call parts only (default)
-oc-search --types tool,text DATA-4297    # search specific part types
-oc-search --all DATA-4297                # search all part types
+oc-search PROJ-5678                      # search tool-call parts only (default)
+oc-search --types tool,text PROJ-5678    # search specific part types
+oc-search --all PROJ-5678                # search all part types
 ```
 
 **Output:** Summary table sorted by last match timestamp (descending).

@@ -1,6 +1,6 @@
 # Phase 2: Grafana on cloudbox (workstation-4si2.3)
 
-Parent design: `docs/plans/2026-11-23-llm-spend-metrics-design.md`
+Parent design: `docs/plans/2026-11-23-llm-spend-metrics-design.md` (private `workstation-notes` repo)
 ("Architecture", "Implementation constraints", phase 2). Dashboards are phase 3
 (`workstation-4si2.4`); this phase ships an empty, reachable Grafana with one
 working datasource.

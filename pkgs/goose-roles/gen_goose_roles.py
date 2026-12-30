@@ -54,7 +54,7 @@ DEFAULT_THINKING_EFFORT = "high"
 # settings.thinking_effort (goose fork patch, workstation-6w7i.20) overrides the
 # effort a delegate would otherwise inherit from its lead (INHERITED_SESSION_PARAM_KEYS).
 #
-# Per T6 benchmark (docs/plans/2026-12-20-sdd-helium-benchmark.md § 1 & § 6):
+# Per T6 benchmark (2026-12-20-sdd-helium-benchmark.md § 1 & § 6, private workstation-notes repo):
 # spec-reviewer achieved 8/8 (100% precision/recall) at low thinking effort in 12.8s
 # (3.5x faster than high at 45.4s, 6.9x faster than Flash at 88.4s) at $0.038/run.
 # All other SDD roles (implementer, code-reviewer, oracle, adversarial-reviewer)

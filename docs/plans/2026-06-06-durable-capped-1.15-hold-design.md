@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-06
 **Status:** Approved (design); implementation pending
-**Continues:** `docs/investigations/2026-06-05-vertex-gemini-surge/` (retry-cap cure)
+**Continues:** an investigation in the private `workstation-notes` repo (retry-cap cure)
 
 ## Problem
 

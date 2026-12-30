@@ -210,7 +210,7 @@ git commit -m "feat(disk-cleanup): nightly Bazel cache purge replaces orphan-onl
 The prior cleanup_bazel() only removed orphan output bases (workspaces
 deleted from disk). On 2026-04-29 the cloudbox filled to 99% because
 ~57 GB of per-worktree Bazel output bases for *live* worktrees
-(netty-bom-alignment 22 GB, p44-retag-bug 9.6 GB, ...) accumulated
+(netty-bom-alignment 22 GB, some-fix 9.6 GB, ...) accumulated
 unbounded; orphan detection couldn't touch them.
 
 New cleanup_bazel() unconditionally purges:

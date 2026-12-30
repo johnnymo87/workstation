@@ -12,7 +12,7 @@ The daily rebuild also hides three correctness bugs:
 2. **Deleted parts keep their postings.** This applies to parts deleted inside sessions that still exist. Unlimited search over-counts them, and they can surface a session that no longer matches.
 3. **A plain INSERT at an existing rowid leaves a ghost.** On a contentless FTS5 table this keeps the old postings, even with `contentless_delete=1`.
 
-Separately, `--limit` (gqt3.1) picks sessions in insertion order, which is wrong across the 2026-06-07 reverse-chronological bulk block (rowids ~852k-955k). It returns 5 of 20 wrong for `cops-6234-proto --limit 20`.
+Separately, `--limit` (gqt3.1) picks sessions in insertion order, which is wrong across the 2026-06-07 reverse-chronological bulk block (rowids ~852k-955k). It returns 5 of 20 wrong for `proj-1234-proto --limit 20`.
 
 ## Measurements behind the design (cloudbox, 2026-10-09, warm)
 
@@ -86,7 +86,7 @@ Merge, then `pull-workstation`. The next timer run sees v1, rebuilds in place un
 
 - confirm `--index-info` is up to date;
 - run the indexed vs `--no-index` comparison for 3 needles;
-- confirm `cops-6234-proto --limit 20` equals the first 20 rows of the unlimited search.
+- confirm `proj-1234-proto --limit 20` equals the first 20 rows of the unlimited search.
 
 ## Tasks (SDD, TDD each)
 
