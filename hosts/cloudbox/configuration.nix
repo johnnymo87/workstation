@@ -1087,7 +1087,7 @@ in
         # SHARED_KEY_REFUSED_MACHINES (per-machine keys). Rollback: delete both
         # lines and rebuild; queued relays then come back to their senders as
         # delivery.failed (never_collected), nothing is lost silently.
-        "PIGEON_SWARM_RELAY_ACCEPT_FROM=devbox,macbook"
+        "PIGEON_SWARM_RELAY_ACCEPT_FROM=devbox,macbook,gamebox"
         "PIGEON_SWARM_RELAY_SEND=1"
         # Remote launch (pigeon-k0qn.18). FROM: machines whose agents may start a
         # fresh headless session HERE, with any prompt in any directory
@@ -1098,6 +1098,8 @@ in
         # a notice to #alerts from this machine. Rollback: delete both lines
         # and rebuild; launches queued for this machine return to their requesters
         # as never_collected.
+        # gamebox is left out on purpose: it would get a shell on this work machine
+        # (workstation-qay9.4, Jonathan has not decided).
         "PIGEON_REMOTE_LAUNCH_FROM=devbox,macbook"
         "PIGEON_REMOTE_LAUNCH_SEND=1"
         # Absolute path to oc-auto-attach so launch-ingest.ts can find it
