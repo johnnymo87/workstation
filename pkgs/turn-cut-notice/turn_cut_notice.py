@@ -16,6 +16,8 @@ wake sessions) saying the turn was cut and what to do.
     turn-cut-notice resume-goose [--honk honk] [--resume-state FILE] [--reset-lock F]
                            [--pigeon-url URL] [--pigeon-token-file F] [--max N]
                            [--alert CMD] [--dry-run]
+    turn-cut-notice merge-snapshot --snapshot FILE [--at EPOCH]
+                           [--resume-state FILE] [--dry-run]
 
 `resume-goose` (workstation-6w7i.16) is the same notice for EVERY goose-serve
 restart, not just the nightly one: a deploy, a crash, a restart by hand. It
@@ -405,6 +407,55 @@ def record_sent_locked(path: str, native: str, at: int) -> None:
         save_resume_state(path, st)
 
 
+def merge_snapshot(snapshot: dict, state_path: str, at: int | None = None,
+                   dry_run: bool = False) -> tuple[int, int]:
+    """Merge a pre-reboot goose snapshot into goose-turn-resume's pending set.
+
+    Returns (merged, skipped). Holds _StateLock so weekly-reboot-verify hands
+    sessions off to goose-turn-resume with a single sender and no double nudge.
+    """
+    if not isinstance(snapshot, dict):
+        raise ValueError("snapshot must be a JSON object")
+    at_val = int(at if at is not None else snapshot.get("taken_at") or time.time())
+    merged = skipped = 0
+    with _StateLock(state_path):
+        st = load_resume_state(state_path)
+        if snapshot.get("harness") == "goose":
+            sessions = snapshot.get("sessions") or []
+            if not isinstance(sessions, list):
+                raise ValueError("snapshot sessions must be a list")
+            for e in sessions:
+                if not isinstance(e, dict):
+                    skipped += 1
+                    continue
+                native = e.get("native_id")
+                if not isinstance(native, str) or not native:
+                    skipped += 1
+                    continue
+                if is_stall_watch_coordinator(e):
+                    skipped += 1
+                    continue
+                if any(int(t) >= at_val for t in st["sent"].get(native, [])):
+                    skipped += 1
+                    continue
+                cur = st["pending"].get(native)
+                entry = dict(cur) if isinstance(cur, dict) else {}
+                existing_at = int(entry.get("at", 0) or 0)
+                entry["at"] = max(existing_at, at_val)
+                for key in ("title", "cwd", "questions", "pending_requests"):
+                    if key in e and e[key] is not None:
+                        entry[key] = e[key]
+                    elif key not in entry and key in e:
+                        entry[key] = e[key]
+                entry["from_snapshot"] = True
+                st["pending"][native] = entry
+                merged += 1
+        if not dry_run:
+            save_resume_state(state_path, st)
+    log(f"{'dry run: ' if dry_run else ''}merge-snapshot: merged {merged}, skipped {skipped}")
+    return merged, skipped
+
+
 def prune_resume_state(st: dict, now_s: int) -> None:
     keep = now_s - RESUME_STATE_KEEP_S
     for sid in list(st["sent"]):
@@ -550,15 +601,26 @@ def resume_goose(cuts: list[dict], rows: list, pigeon: Pigeon, state_path: str, 
             if int(st["decided"].get(sid, -1)) >= at:
                 continue
             cur = st["pending"].get(sid)
-            if not cur or at > int(cur.get("at", 0)):
+            if not cur:
                 st["pending"][sid] = {"at": at}
+            elif at > int(cur.get("at", 0)):
+                st["pending"][sid] = {**cur, "at": at}
         todo = []
         for sid, p in sorted(st["pending"].items(), key=lambda kv: int(kv[1].get("at", 0))):
             at = int(p.get("at", 0))
             r = row_of.get(sid) or {}
-            e = {"native_id": sid, "at": at, "title": r.get("title"), "cwd": r.get("cwd")}
+            title = r.get("title") if r.get("title") is not None else p.get("title")
+            cwd = r.get("cwd") if r.get("cwd") is not None else p.get("cwd")
+            e = {
+                "native_id": sid,
+                "at": at,
+                "title": title,
+                "cwd": cwd,
+                "questions": p.get("questions") or [],
+                "pending_requests": int(p.get("pending_requests") or 0),
+            }
             label = f"{sid} ({e.get('title') or ''})"
-            if not r:
+            if not r and not p.get("from_snapshot"):
                 log(f"skip goose {label}: not in honk list; cannot tell whether it is a coordinator")
                 st["decided"][sid] = at
                 st["pending"].pop(sid, None)
@@ -608,8 +670,18 @@ def resume_goose(cuts: list[dict], rows: list, pigeon: Pigeon, state_path: str, 
                     log(f"would resume goose {label} -> {to}")
                     continue
                 try:
-                    msg_id = pigeon.send(to, notice_text("goose", at, resumer=True),
-                                         sender=RESUME_SENDER, kind=RESUME_KIND)
+                    msg_id = pigeon.send(
+                        to,
+                        notice_text(
+                            "goose",
+                            at,
+                            questions=e.get("questions") or [],
+                            pending_requests=int(e.get("pending_requests") or 0),
+                            resumer=True,
+                        ),
+                        sender=RESUME_SENDER,
+                        kind=RESUME_KIND,
+                    )
                     record_sent(st, sid, now_s)
                     sent += 1
                     log(f"resumed goose {label} -> {to} ({msg_id})")
@@ -658,6 +730,13 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--min-goose-uptime", type=float, default=MIN_GOOSE_UPTIME_S)
     rg.add_argument("--dry-run", action="store_true")
 
+    ms = sub.add_parser("merge-snapshot")
+    ms.add_argument("--snapshot", required=True)
+    ms.add_argument("--at", type=int, default=None,
+                    help="reboot epoch seconds (defaults to snapshot taken_at or now)")
+    ms.add_argument("--resume-state", default=DEFAULT_RESUME_STATE)
+    ms.add_argument("--dry-run", action="store_true")
+
     a = ap.parse_args(argv)
     try:
         if a.cmd == "snapshot-goose":
@@ -705,6 +784,18 @@ def main(argv: list[str] | None = None) -> int:
                     st["journal_cursor"] = new_cursor
                     save_resume_state(a.resume_state, st)
             return rc or rc_j
+        if a.cmd == "merge-snapshot":
+            try:
+                with open(a.snapshot, encoding="utf-8") as f:
+                    snap = json.load(f)
+            except (OSError, ValueError) as e:
+                log(f"WARNING: unreadable snapshot {a.snapshot}: {e}")
+                return 1
+            if not isinstance(snap, dict):
+                log(f"WARNING: invalid snapshot {a.snapshot}: expected JSON object")
+                return 1
+            merge_snapshot(snap, a.resume_state, at=a.at, dry_run=a.dry_run)
+            return 0
     except Exception as e:  # noqa: BLE001 -- a reset must never die of this tool
         log(f"WARNING: {a.cmd} failed: {type(e).__name__}: {e}")
         return 1

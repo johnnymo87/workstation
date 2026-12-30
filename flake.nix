@@ -201,6 +201,7 @@
       cdp-focus-proxy = p.callPackage ./pkgs/cdp-focus-proxy { };
       reset-workspace = p.callPackage ./pkgs/reset-workspace { };
       turn-cut-notice = p.callPackage ./pkgs/turn-cut-notice { };
+      weekly-reboot = p.callPackage ./pkgs/weekly-reboot { };
       inherit ro-shell;
       slack-mcp-server = p.callPackage ./pkgs/slack-mcp-server { };
       whatsapp-mcp = p.callPackage ./pkgs/whatsapp-mcp { };
@@ -1082,6 +1083,191 @@
           echo "ci-runners-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
         '';
 
+      # Generalized self-reboot module (modules/self-reboot.nix, bead
+      # workstation-aty9.10): all three NixOS hosts get boot counting, no
+      # emergency mode, boot-stayed-up, and pin-booted-system, while keeping
+      # lockup panics and hardware iTCO strictly on physical gamebox and
+      # softdog (10min) on cloud VMs (cloudbox, devbox).
+      self-reboot-wiring = let
+        lib = devboxPkgs.lib;
+        hosts = {
+          cloudbox = self.nixosConfigurations.cloudbox.config;
+          devbox = self.nixosConfigurations.devbox.config;
+          gamebox = self.nixosConfigurations.gamebox.config;
+        };
+        lastPanicParam = params:
+          let panicParams = builtins.filter (lib.hasPrefix "panic=") params;
+          in if panicParams == [ ] then null else lib.last panicParams;
+        sharedChecks = lib.concatMapAttrs (host: c: {
+          "${host}: bootCounting enabled" = c.boot.loader.systemd-boot.bootCounting.enable == true;
+          "${host}: emergency mode disabled" = c.systemd.enableEmergencyMode == false;
+          "${host}: boot-stayed-up service present" = c.systemd.services ? boot-stayed-up;
+          "${host}: pin-booted-system service and timer present" =
+            c.systemd.services ? pin-booted-system && c.systemd.timers ? pin-booted-system;
+          "${host}: sshd.service in boot-stayed-up.after" =
+            builtins.elem "sshd.service" c.systemd.services.boot-stayed-up.after;
+          "${host}: kernel.panic sysctl is 30" = c.boot.kernel.sysctl."kernel.panic" == 30;
+          "${host}: panic=30 is the last panic=* kernel param" =
+            lastPanicParam c.boot.kernelParams == "panic=30";
+        }) hosts;
+        hostChecks = {
+          "gamebox: RuntimeWatchdogSec is 5min" =
+            hosts.gamebox.systemd.settings.Manager.RuntimeWatchdogSec == "5min";
+          "gamebox: intel_oc_wdt blacklisted" =
+            builtins.elem "intel_oc_wdt" hosts.gamebox.boot.blacklistedKernelModules;
+          "gamebox: softlockup_panic=1 in kernelParams" =
+            builtins.elem "softlockup_panic=1" hosts.gamebox.boot.kernelParams;
+          "gamebox: tailscaled.service in boot-stayed-up.after" =
+            builtins.elem "tailscaled.service" hosts.gamebox.systemd.services.boot-stayed-up.after;
+          "cloudbox: RuntimeWatchdogSec is 10min" =
+            hosts.cloudbox.systemd.settings.Manager.RuntimeWatchdogSec == "10min";
+          "cloudbox: softdog in boot.kernelModules" =
+            builtins.elem "softdog" hosts.cloudbox.boot.kernelModules;
+          "cloudbox: softlockup_panic=1 NOT in kernelParams" =
+            !(builtins.elem "softlockup_panic=1" hosts.cloudbox.boot.kernelParams);
+          "cloudbox: panic=30 follows panic=1 in kernelParams" =
+            builtins.elem "panic=1" hosts.cloudbox.boot.kernelParams
+            && lastPanicParam hosts.cloudbox.boot.kernelParams == "panic=30";
+          "devbox: RuntimeWatchdogSec is 10min" =
+            hosts.devbox.systemd.settings.Manager.RuntimeWatchdogSec == "10min";
+          "devbox: softdog in boot.kernelModules" =
+            builtins.elem "softdog" hosts.devbox.boot.kernelModules;
+          "devbox: softlockup_panic=1 NOT in kernelParams" =
+            !(builtins.elem "softlockup_panic=1" hosts.devbox.boot.kernelParams);
+        };
+        checks = sharedChecks // hostChecks;
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "self-reboot-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "self-reboot-wiring" { } ''
+          echo "self-reboot-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
+      # Weekly unattended switch & reboot module (modules/weekly-reboot.nix,
+      # bead workstation-aty9.10): timers default disabled for initial deploy,
+      # all services survive switches (restartIfChanged/stopIfChanged = false),
+      # all weekly timers set Persistent = false with UTC Tuesday schedules,
+      # verify service runs on boot when pending.json exists, devbox does not
+      # pass --em-hook-enabled while emHookEnabled = false, and gamebox gets
+      # /var/lib/weekly-reboot tmpfiles rules.
+      weekly-reboot-wiring = let
+        lib = devboxPkgs.lib;
+        cb = self.nixosConfigurations.cloudbox.config;
+        db = self.nixosConfigurations.devbox.config;
+        gb = self.nixosConfigurations.gamebox.config;
+
+        cbServiceNames = [
+          "weekly-reboot-prebuild"
+          "weekly-reboot"
+          "weekly-reboot-verify"
+        ];
+        dbServiceNames = [
+          "weekly-reboot-prepin"
+          "weekly-reboot-prebuild-gamebox"
+          "weekly-reboot-prebuild-devbox"
+          "weekly-reboot-gamebox"
+          "weekly-reboot"
+          "weekly-reboot-verify"
+          "weekly-reboot-watch-cloudbox"
+        ];
+        cbTimers = {
+          weekly-reboot-prebuild = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot = "Tue *-*-* 09:05:00 UTC";
+        };
+        dbTimers = {
+          weekly-reboot-prepin = "Tue *-*-* 07:30:00 UTC";
+          weekly-reboot-prebuild-gamebox = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot-prebuild-devbox = "Tue *-*-* 07:35:00 UTC";
+          weekly-reboot-gamebox = "Tue *-*-* 08:10:00 UTC";
+          weekly-reboot = "Tue *-*-* 08:30:00 UTC";
+          weekly-reboot-watch-cloudbox = "Tue *-*-* 09:35:00 UTC";
+        };
+
+        hasPkg = cfg: pkgName:
+          builtins.any (p: (lib.getName p) == pkgName) cfg.environment.systemPackages;
+
+        allServicesNoRestart = cfg: names:
+          builtins.all (n:
+            cfg.systemd.services ? ${n}
+            && cfg.systemd.services.${n}.restartIfChanged == false
+            && cfg.systemd.services.${n}.stopIfChanged == false
+          ) names;
+
+        allTimersMatch = cfg: timerMap:
+          builtins.all (n:
+            cfg.systemd.timers ? ${n}
+            && cfg.systemd.timers.${n}.timerConfig.Persistent == false
+            && cfg.systemd.timers.${n}.timerConfig.OnCalendar == timerMap.${n}
+          ) (builtins.attrNames timerMap);
+
+        allTimersDisabled = cfg: names:
+          builtins.all (n:
+            cfg.systemd.timers ? ${n}
+            && cfg.systemd.timers.${n}.wantedBy == [ ]
+          ) names;
+
+        checks = {
+          "cloudbox: weekly-reboot package installed" = hasPkg cb "weekly-reboot";
+          "devbox: weekly-reboot package installed" = hasPkg db "weekly-reboot";
+          "cloudbox: all services restartIfChanged=false stopIfChanged=false" =
+            allServicesNoRestart cb cbServiceNames;
+          "devbox: all services restartIfChanged=false stopIfChanged=false" =
+            allServicesNoRestart db dbServiceNames;
+          "cloudbox: all weekly timers Persistent=false and exact UTC schedules" =
+            allTimersMatch cb cbTimers;
+          "devbox: all weekly timers Persistent=false and exact UTC schedules" =
+            allTimersMatch db dbTimers;
+          "cloudbox: timersEnable=false leaves weekly timers disabled" =
+            !cb.services.weeklyReboot.timersEnable
+            && allTimersDisabled cb (builtins.attrNames cbTimers);
+          "devbox: timersEnable=false leaves weekly timers disabled" =
+            !db.services.weeklyReboot.timersEnable
+            && allTimersDisabled db (builtins.attrNames dbTimers);
+          "cloudbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
+            builtins.elem "multi-user.target" cb.systemd.services.weekly-reboot-verify.wantedBy
+            && cb.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending-cloudbox.json";
+          "devbox: weekly-reboot-verify enabled on boot with ConditionPathExists" =
+            builtins.elem "multi-user.target" db.systemd.services.weekly-reboot-verify.wantedBy
+            && db.systemd.services.weekly-reboot-verify.unitConfig.ConditionPathExists == "/var/lib/weekly-reboot/pending-devbox.json";
+          "cloudbox: weekly-reboot TimeoutStartSec=90min and ExecStopPost clears lgtm hold" =
+            cb.systemd.services.weekly-reboot.serviceConfig.TimeoutStartSec == "90min"
+            && cb.systemd.services.weekly-reboot.serviceConfig ? ExecStopPost
+            && lib.hasInfix "weekly-reboot-lgtm-hold" (builtins.readFile cb.systemd.services.weekly-reboot.serviceConfig.ExecStopPost)
+            && lib.hasInfix "pending-cloudbox.json" (builtins.readFile cb.systemd.services.weekly-reboot.serviceConfig.ExecStopPost);
+          "devbox: weekly-reboot and weekly-reboot-gamebox TimeoutStartSec=90min" =
+            db.systemd.services.weekly-reboot.serviceConfig.TimeoutStartSec == "90min"
+            && db.systemd.services.weekly-reboot-gamebox.serviceConfig.TimeoutStartSec == "90min";
+          "cloudbox: lgtm-mono ConditionPathExists includes !/run/weekly-reboot-lgtm-hold" =
+            builtins.isList cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists
+            && builtins.elem "!/run/weekly-reboot-lgtm-hold" cb.systemd.services.lgtm-mono.unitConfig.ConditionPathExists;
+          "devbox: weekly-reboot does NOT pass --em-hook-enabled while emHookEnabled=false" =
+            !db.services.weeklyReboot.emHookEnabled
+            && !(lib.hasInfix "--em-hook-enabled" db.systemd.services.weekly-reboot.serviceConfig.ExecStart);
+          "cloudbox: pre-build and run services cap MemoryMax=8G" =
+            cb.systemd.services.weekly-reboot-prebuild.serviceConfig.MemoryMax == "8G"
+            && cb.systemd.services.weekly-reboot.serviceConfig.MemoryMax == "8G";
+          "devbox: pre-build and run services cap MemoryMax=8G" =
+            db.systemd.services.weekly-reboot-prebuild-gamebox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot-prebuild-devbox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot-gamebox.serviceConfig.MemoryMax == "8G"
+            && db.systemd.services.weekly-reboot.serviceConfig.MemoryMax == "8G";
+          "cloudbox: tmpfiles creates /var/lib/weekly-reboot and snapshots dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" cb.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" cb.systemd.tmpfiles.rules;
+          "devbox: tmpfiles creates /var/lib/weekly-reboot and snapshots dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" db.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/snapshots 0755 dev users - -" db.systemd.tmpfiles.rules;
+          "gamebox: tmpfiles creates /var/lib/weekly-reboot and cfp-prefetch dir" =
+            builtins.elem "d /var/lib/weekly-reboot 0755 root root - -" gb.systemd.tmpfiles.rules
+            && builtins.elem "d /var/lib/weekly-reboot/cfp-prefetch 0755 root root - -" gb.systemd.tmpfiles.rules;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+        assert lib.assertMsg (failed == [ ]) "weekly-reboot-wiring failed: ${lib.concatStringsSep "; " failed}";
+        devboxPkgs.runCommand "weekly-reboot-wiring" { } ''
+          echo "weekly-reboot-wiring: ${toString (builtins.length (builtins.attrNames checks))} eval checks passed" > $out
+        '';
+
       # pigeon-daemon survives a Node change from a system switch (pigeon-odrg).
       # cloudbox's 26.05 switch moved the daemon to a new Node ABI and it
       # crash-looped 54 times on ERR_DLOPEN_FAILED until better-sqlite3 was
@@ -1921,8 +2107,24 @@
       } ''
         python3 ${self}/pkgs/turn-cut-notice/test_turn_cut_notice.py 2>&1 | tee "$TMPDIR/out.txt"
         grep -q '^OK' "$TMPDIR/out.txt" || { echo "GATE FAILURE: suite not OK." >&2; exit 1; }
-        grep -qE '^Ran ([3-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: fewer than 30 tests ran; the suite was gutted." >&2
+        grep -qE '^Ran ([4-9][0-9]|[0-9]{3,}) tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: fewer than 40 tests ran; the suite was gutted." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # workstation-aty9.10: weekly-reboot orchestrator unit tests.
+      weekly-reboot = devboxPkgs.runCommand "weekly-reboot-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+      } ''
+        python3 ${self}/pkgs/weekly-reboot/test_weekly_reboot.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^Ran 55 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 55 weekly-reboot tests." >&2
+          exit 1
+        }
+        grep -q '^OK' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: weekly-reboot suite did not pass with OK." >&2
           exit 1
         }
         touch $out
@@ -3803,6 +4005,8 @@
         ./modules/goose-current.nix
         ./modules/goose-cutover.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/devbox/hardware.nix
         ./hosts/devbox/disko.nix
         ./hosts/devbox/em-ci.nix
@@ -3830,6 +4034,8 @@
         ./hosts/cloudbox/configuration.nix
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/cloudbox/hardware.nix
         ./hosts/cloudbox/disko.nix
         ./hosts/cloudbox/lgtm-mono-network.nix
@@ -3862,9 +4068,10 @@
         # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
         ./modules/goose-current.nix
         ./modules/cfp-prefetch.nix
+        ./modules/self-reboot.nix
+        ./modules/weekly-reboot.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
-        ./hosts/gamebox/self-reboot.nix
         ./hosts/gamebox/streaming.nix
         ./hosts/gamebox/em-ci.nix
         ./hosts/gamebox/tc-fallback-proxy.nix

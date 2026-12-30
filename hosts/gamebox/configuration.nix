@@ -166,5 +166,18 @@ in
     vim
   ];
 
+  services.selfReboot = {
+    enable = true;
+    watchdogKind = "itco";
+    runtimeWatchdogSec = "5min";
+    enableLockupPanic = true;
+    extraRequiredServices = [ "tailscaled.service" ];
+  };
+
+  services.weeklyReboot = {
+    enable = true;
+    role = "gamebox";
+  };
+
   system.stateVersion = "25.11";
 }
