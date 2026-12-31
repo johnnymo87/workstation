@@ -2693,6 +2693,11 @@ lib.mkMerge [
       # reclaim and 87-99% on an ordinary working day, so 70 is a line it
       # crosses when it is genuinely accumulating and not otherwise.
       DOCKER_IMAGE_PRUNE_ALL_PCT=''${DOCKER_IMAGE_PRUNE_ALL_PCT:-70}
+      # Space-separated JSON pin files whose `.image_digest` must survive
+      # `image prune -a` even when no container references the image between
+      # sweeps (e.g. depsworker's pinned lane image, which is rebuilt only on
+      # explicit pin bumps and ages past DOCKER_IMAGE_AGE_HOURS in a week).
+      DOCKER_PIN_FILES=''${DOCKER_PIN_FILES-$HOME/projects/eng-agent-platform/lanes/depsworker.pin}
 
       # Run one prune and report what it reclaimed. Never fails the script: a
       # docker hiccup at 03:00 must not abort the steps after it.
@@ -2796,6 +2801,65 @@ lib.mkMerge [
         # tagged images nothing references rather than untagged layers -- but
         # with it unconditionally, every test base image is re-pulled daily.
         # See the gate's rationale above the knobs.
+        #
+        # PINNED IMAGES ARE HELD ACROSS THE PRUNE. `docker image prune` only
+        # accepts `until` and `label` filters (no `id!=`), so a brief stopped
+        # container per pinned `.image_digest` uses Docker's own reference
+        # count to keep the current pin alive while letting old digests reap
+        # once the pin moves forward. If a pin file exists and cannot be read
+        # or held, fail safe by skipping the image prune for this run.
+        local -a pin_holds=()
+        local pin_hold_failed=0 pin_file pin_digest hold_name inspect_out
+        # Unquoted on purpose: DOCKER_PIN_FILES is a space-separated list.
+        # shellcheck disable=SC2086
+        for pin_file in $DOCKER_PIN_FILES; do
+          if [ ! -f "$pin_file" ]; then
+            log "WARN: pinned image file $pin_file not found; skipping hold"
+            continue
+          fi
+          pin_digest=$(python3 -c '
+      import json, re, sys
+      try:
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              d = json.load(fh).get("image_digest", "")
+      except Exception:
+          sys.exit(1)
+      if isinstance(d, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", d):
+          print(d)
+      ' "$pin_file" 2>/dev/null || true)
+          if [ -z "$pin_digest" ]; then
+            log "WARN: could not read valid image_digest from $pin_file; skipping image prune"
+            pin_hold_failed=1
+            continue
+          fi
+          if ! inspect_out=$("$docker_bin" image inspect "$pin_digest" 2>&1); then
+            case "$inspect_out" in
+              *"No such image"*)
+                log "Pinned image $pin_digest ($pin_file) not present locally; no hold needed"
+                continue
+                ;;
+              *)
+                log "WARN: docker image inspect failed for $pin_digest ($pin_file): $inspect_out; skipping image prune"
+                pin_hold_failed=1
+                continue
+                ;;
+            esac
+          fi
+          hold_name="disk-cleanup-pin-hold-''${pin_digest:7:12}"
+          case " ''${pin_holds[*]:-} " in
+            *" $hold_name "*) continue ;;
+          esac
+          # Clear any leftover hold container from an interrupted prior run.
+          "$docker_bin" rm -fv "$hold_name" >/dev/null 2>&1 || true
+          if "$docker_bin" create --name "$hold_name" --entrypoint true "$pin_digest" >/dev/null 2>&1; then
+            pin_holds+=("$hold_name")
+            log "Holding pinned image $pin_digest ($pin_file) across image prune"
+          else
+            log "WARN: failed to hold pinned image $pin_digest ($pin_file); skipping image prune"
+            pin_hold_failed=1
+          fi
+        done
+
         local root_pct
         root_pct=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9' || true)
         if [ -z "$root_pct" ]; then
@@ -2805,7 +2869,9 @@ lib.mkMerge [
           log "WARN: could not read root filesystem usage; pruning images as if under pressure"
           root_pct=100
         fi
-        if [ "$root_pct" -ge "$DOCKER_IMAGE_PRUNE_ALL_PCT" ]; then
+        if [ "$pin_hold_failed" -ne 0 ]; then
+          log "WARN: pin hold failed; skipping image prune to protect pinned images"
+        elif [ "$root_pct" -ge "$DOCKER_IMAGE_PRUNE_ALL_PCT" ]; then
           docker_prune_step "images (all unreferenced, root at ''${root_pct}%)" \
             "$docker_bin" image prune -af \
             --filter "until=''${DOCKER_IMAGE_AGE_HOURS}h" \
@@ -2815,6 +2881,14 @@ lib.mkMerge [
             "$docker_bin" image prune -f \
             --filter "until=''${DOCKER_IMAGE_AGE_HOURS}h" \
             --filter 'label!=com.docker.compose.project'
+        fi
+
+        if [ "''${#pin_holds[@]}" -gt 0 ]; then
+          for hold_name in "''${pin_holds[@]}"; do
+            if ! "$docker_bin" rm -fv "$hold_name" >/dev/null 2>&1; then
+              log "WARN: failed to release pin-hold container $hold_name"
+            fi
+          done
         fi
 
         # 4c-4. Build cache. `-a` is required for BuildKit regular cache layers

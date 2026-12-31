@@ -179,7 +179,36 @@ case "${1:-}" in
     printf '%s\n' "$target" >> "$DOCKER_RM_LOG"
     exit 0
     ;;
-  container|image)
+  create)
+    [ "${FAKE_DOCKER_CREATE_FAILS:-0}" = 1 ] && {
+      echo "Error response from daemon: create failed" >&2
+      exit 1
+    }
+    echo "hold_container_id"
+    exit 0
+    ;;
+  container)
+    if [ "${FAKE_DOCKER_PRUNE_FAILS:-}" = "$1" ]; then
+      echo "Cannot connect to the Docker daemon" >&2
+      exit 1
+    fi
+    echo "Total reclaimed space: 1.5GB"
+    exit 0
+    ;;
+  image)
+    if [ "${2:-}" = "inspect" ]; then
+      if [ "${FAKE_DOCKER_INSPECT_ERROR:-0}" = 1 ]; then
+        echo "Cannot connect to the Docker daemon" >&2
+        exit 1
+      fi
+      want="${3:-}"
+      if [ -n "${FAKE_DOCKER_IMAGES:-}" ] && grep -Fqx "$want" "$FAKE_DOCKER_IMAGES" 2>/dev/null; then
+        echo '[{"Id":"'"$want"'"}]'
+        exit 0
+      fi
+      echo "Error: No such image: $want" >&2
+      exit 1
+    fi
     if [ "${FAKE_DOCKER_PRUNE_FAILS:-}" = "$1" ]; then
       echo "Cannot connect to the Docker daemon" >&2
       exit 1
@@ -568,6 +597,101 @@ if grep -q '^builder prune -af --max-used-space 4G' "$calls"; then
   pass "DOCKER_BUILD_CACHE_MAX_SPACE reaches builder prune --max-used-space"
 else
   fail "DOCKER_BUILD_CACHE_MAX_SPACE reaches builder prune --max-used-space" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+# ---------------------------------------------------------------------------
+# Pinned image holds (e.g. depsworker.pin).
+#
+# Measured 2026-12-31 03:40 ET: disk-cleanup pruned depsworker-pin:3bb3127c613f
+# when root crossed 70% because the image was >168h old and no container was
+# running between sweeps. `docker image prune` has no `id!=` filter, so 4c-3
+# holds each pinned `.image_digest` with a brief stopped container across the
+# prune and releases it right after.
+# ---------------------------------------------------------------------------
+pin_digest="sha256:7b3f61ec3462aa69bf24c847a1603e77f5d0f4ef3d70f439d20099739e43d93d"
+hold_name="disk-cleanup-pin-hold-7b3f61ec3462"
+pin_dir="$tmpdir/pins"
+mkdir -p "$pin_dir"
+pin_ok="$pin_dir/depsworker.pin"
+printf '{"version":1,"image_digest":"%s"}\n' "$pin_digest" > "$pin_ok"
+pin_dup="$pin_dir/depsworker-copy.pin"
+cp "$pin_ok" "$pin_dup"
+pin_bad="$pin_dir/bad.pin"
+printf '{"version":1,"image_digest":"not-a-digest"}\n' > "$pin_bad"
+images_present="$tmpdir/images.present"
+printf '%s\n' "$pin_digest" > "$images_present"
+images_empty="$tmpdir/images.empty"
+: > "$images_empty"
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_ok" FAKE_DOCKER_IMAGES="$images_present"
+create_line=$(grep -n "^create --name $hold_name --entrypoint true $pin_digest$" "$calls" | head -1 | cut -d: -f1)
+prune_line=$(grep -n '^image prune -af ' "$calls" | head -1 | cut -d: -f1)
+release_line=$(grep -n "^rm -fv $hold_name$" "$calls" | tail -1 | cut -d: -f1)
+if [ -n "$create_line" ] && [ -n "$prune_line" ] && [ -n "$release_line" ] && \
+   [ "$create_line" -lt "$prune_line" ] && [ "$prune_line" -lt "$release_line" ]; then
+  pass "holds a locally present pinned image before image prune -af and releases it after"
+else
+  fail "holds a locally present pinned image before image prune -af and releases it after" \
+       "create=$create_line prune=$prune_line release=$release_line" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_ok" FAKE_DOCKER_IMAGES="$images_empty"
+if ! grep -q '^create ' "$calls" && grep -q '^image prune -af ' "$calls"; then
+  pass "skips holding a pinned image that is not present locally and still runs image prune -af"
+else
+  fail "skips holding a pinned image that is not present locally and still runs image prune -af" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_dir/missing.pin" FAKE_DOCKER_IMAGES="$images_present"
+if grep -q 'WARN: pinned image file .* not found' "$out" && grep -q '^image prune -af ' "$calls"; then
+  pass "logs a warning when a configured pin file is missing"
+else
+  fail "logs a warning when a configured pin file is missing" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_ok" FAKE_DOCKER_IMAGES="$images_present" FAKE_DOCKER_INSPECT_ERROR=1
+if ! grep -q '^image prune ' "$calls" && grep -q 'docker image inspect failed' "$out"; then
+  pass "skips image prune when docker image inspect returns a non-missing error"
+else
+  fail "skips image prune when docker image inspect returns a non-missing error" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_bad" FAKE_DOCKER_IMAGES="$images_present"
+if ! grep -q '^image prune ' "$calls" && grep -q 'could not read valid image_digest' "$out"; then
+  pass "skips image prune when a pin file is malformed"
+else
+  fail "skips image prune when a pin file is malformed" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_ok" FAKE_DOCKER_IMAGES="$images_present" FAKE_DOCKER_CREATE_FAILS=1
+if ! grep -q '^image prune ' "$calls" && grep -q 'failed to hold pinned image' "$out"; then
+  pass "skips image prune when docker create fails for a pinned image"
+else
+  fail "skips image prune when docker create fails for a pinned image" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="$pin_ok $pin_dup" FAKE_DOCKER_IMAGES="$images_present"
+create_count=$(grep -c "^create --name $hold_name " "$calls" || true)
+if [ "$create_count" = "1" ]; then
+  pass "deduplicates identical digests across multiple pin files"
+else
+  fail "deduplicates identical digests across multiple pin files" \
+       "create_count=$create_count" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_ROOT_PCT=80 DOCKER_PIN_FILES="" FAKE_DOCKER_IMAGES="$images_present"
+if ! grep -q '^image inspect ' "$calls" && ! grep -q '^create ' "$calls" && \
+   grep -q '^image prune -af ' "$calls"; then
+  pass "DOCKER_PIN_FILES='' disables pin holding cleanly"
+else
+  fail "DOCKER_PIN_FILES='' disables pin holding cleanly" \
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
