@@ -22,8 +22,8 @@ lib.mkIf (isDevbox || isGamebox) {
   #
   # Create `main` only if it is missing. `new-session -A -d` is not a substitute:
   # when the session exists it attaches, and with no tty that exits 1 ("open
-  # terminal failed: not a terminal"). When `main` already lives on a server
-  # this unit did not start, the unit succeeds and goes inactive.
+  # terminal failed: not a terminal"). When a tmux server this unit did not
+  # start is already up, the unit succeeds and goes inactive.
   #
   # No ExecStop, on purpose. In that last case systemd finds no process to track
   # and stops the unit at once, so a `kill-session -t main` here would kill the
@@ -31,8 +31,8 @@ lib.mkIf (isDevbox || isGamebox) {
   # the tmux server, which ends EVERY session on it, not only `main`.
   #
   # That is also why X-SwitchMethod is keep-old: a home-manager switch (which
-  # runs unattended) must not end whatever is running in tmux. A changed unit
-  # applies at the next reboot or `systemctl --user restart tmux-main`.
+  # runs unattended) must not end whatever is running in tmux. A changed
+  # ExecStart applies the next time the unit starts.
   systemd.user.services.tmux-main = {
     Unit = {
       Description = "Detached tmux session 'main'";

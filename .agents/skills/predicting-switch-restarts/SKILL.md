@@ -75,7 +75,7 @@ chose.
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default. goose's Anthropic route is goose → `:3457` cfp-shaper → `:3456` teamclaude. |
 | `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.devbox.nix`. Goose reaches Anthropic through it (via cfp-shaper). |
 | `pigeon-daemon` | system | restarted | default |
-| `tmux-main` | user | **never restarted** | keep-old, `users/dev/tmux.devbox.nix`. A manual stop or restart ends **every** session on that tmux server, not only `main`. |
+| `tmux-main` | user | **never restarted** | keep-old, `users/dev/tmux.devbox.nix` (rolling back to a generation from before keep-old does restart it). A manual stop or restart ends **every** session on that tmux server, not only `main`. |
 | `codex-lb`, `tec-codex-bot*` | user | restarted | no keep-old |
 
 goose-serve's dependency on cfp-shaper is `wants` + `after`, not `requires` or
