@@ -27,6 +27,7 @@ Port forwarding runs via **persistent SSH tunnel launchd agents** on macOS (alwa
 |-------|----------|---------|
 | `devbox-dev-tunnel` | `devbox-tunnel` | Dev ports + gclpr + CDP + chatgpt-relay |
 | `cloudbox-dev-tunnel` | `cloudbox-tunnel` | Dev ports + gclpr + CDP + chatgpt-relay + Jenkins |
+| `gamebox-dev-tunnel` | `gamebox-tunnel` | gclpr only, over Tailscale (down while the Mac is off the tailnet) |
 | `cloudbox-grafana-tunnel` | `cloudbox-chart` | Cloudbox Grafana on 127.0.0.1:3001 (socket-activated) |
 
 Check tunnel status:

@@ -27,7 +27,7 @@ The gclpr server runs locally on macOS via `launchd` (`gclpr-server` agent) and 
 
 ### 2. SSH Tunnels
 
-SSH tunnels carry the gclpr traffic from the remote host back to macOS. The `devbox-tunnel` and `cloudbox-tunnel` SSH configurations include a `RemoteForward`:
+SSH tunnels carry the gclpr traffic from the remote host back to macOS. The `devbox-tunnel`, `cloudbox-tunnel` and `gamebox-tunnel` SSH configurations include a `RemoteForward`:
 ```ssh-config
 RemoteForward 2850 127.0.0.1:2850
 ```
@@ -69,7 +69,7 @@ gclpr uses NaCl key-pair authentication:
 
 Each NixOS host has its own keypair. devbox: public half `assets/gclpr/devbox.pub`,
 private half `gclpr_private_key` in `secrets/devbox.yaml`. cloudbox: `assets/gclpr/key.pub`
-and `secrets/cloudbox.yaml`. The private half is stored base64-encoded (the activation
+and `secrets/cloudbox.yaml`. gamebox: `assets/gclpr/gamebox.pub` and `gamebox.yaml`. The private half is stored base64-encoded (the activation
 script base64-decodes it into `~/.gclpr/key`). The Mac trusts every host's public key, one
 hex line each in `.gclpr/trusted` in `users/dev/home.darwin.nix`; `#` lines are comments.
 Adding or replacing a host key therefore also needs a `home-switch` on the Mac (user config, no root),

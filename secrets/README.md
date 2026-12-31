@@ -30,8 +30,10 @@ sudo nixos-rebuild switch --flake .#cloudbox
 
 ### Pushing `gamebox.yaml` from devbox
 
-`gamebox` has no git checkout and no GitHub credential. After editing
-`/var/lib/workstation-secrets/gamebox.yaml` on `devbox`, push it over Tailscale:
+`gamebox` has no git checkout of the private repo, only its own file. After
+editing `/var/lib/workstation-secrets/gamebox.yaml` on `devbox`, push it over
+Tailscale (pull first: a key may have been added from gamebox itself, and pushing
+an older file over it breaks activation there):
 
 ```bash
 ssh gamebox 'sudo install -d -m 0700 -o root -g root /var/lib/workstation-secrets'

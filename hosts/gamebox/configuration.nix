@@ -74,6 +74,10 @@ in
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       AllowUsers = [ "dev" ];
+      # Drop dead clients, so a slept or offline Mac's old gamebox-tunnel
+      # session frees port 2850 (gclpr) for its reconnect, as on devbox.
+      ClientAliveInterval = 30;
+      ClientAliveCountMax = 3;
       # Log SSH auth/session details (cdbo.18.2.4).
       LogLevel = "VERBOSE";
       # Enforce post-quantum hybrid KEX only (cdbo.18.2.4 Phase 2); all authorized
