@@ -53,6 +53,13 @@
 # so the next tick tries again. The night waits for a due run (LOCK_WAIT) and for its
 # PR (PR_WAITS) where a due run would step aside.
 #
+# THE WEEKLY REBOOT (modules/weekly-reboot.nix; Tuesdays 08:30Z). Its `bin/host-reboot pre`
+# looks once for a curator's lock and, when it finds one, skips devbox for the whole week. So on
+# Tuesdays due mode starts nothing from 07:15Z to 09:15Z, not even a look (a run may take an
+# hour), and the night is over by 08:15Z: it waits less, its run gets a smaller --budget, and
+# it does not start with under 75 minutes left. What it does not read stays past the cursor
+# for the next run, and a run that was cut short never trips the breaker. Test: test-em-journal-curator-reboot-slot.sh.
+#
 # RUNNING BY HAND: `systemctl --user start em-journal-curator`.
 #
 # Needs a devbox rebuild (home-manager switch) to take effect.
@@ -158,6 +165,43 @@ lib.mkIf isDevbox {
       EOF
         mv -f "$STATUS_FILE.tmp" "$STATUS_FILE"
       }
+
+      # The weekly reboot's slot, see the header. The clock is UTC whatever the host's zone.
+      # EM_JOURNAL_CURATOR_CLOCK_OFFSET_S shifts it in the test.
+      clock() { echo $(($(date +%s) + ''${EM_JOURNAL_CURATOR_CLOCK_OFFSET_S:-0})); }
+      # Seconds until the night must be over: a week when today has no reboot ahead, 0 or
+      # less inside the slot (Tuesday 08:15Z to 09:15Z).
+      night_left() {
+        local now day into
+        now="$(clock)"
+        day="$(date -u -d "@$now" +%u)"
+        into=$((now % 86400))
+        if [ "$day" = 2 ] && [ "$into" -lt 33300 ]; then
+          echo $((29700 - into))
+        else
+          echo 604800
+        fi
+      }
+      # 50 minutes of it are kept back for the fact checks and the PR (below, and the CLI's own).
+      NIGHT_MIN_S=4500
+      # Set to 1 when the slot shortened the run: what it then failed at may be the time.
+      CUT=0
+      if [ "$MODE" = due ]; then
+        slot_s="$(clock)"
+        if [ "$(date -u -d "@$slot_s" +%u)" = 2 ] && [ $((slot_s % 86400)) -ge 26100 ] && [ $((slot_s % 86400)) -lt 33300 ]; then
+          log "SKIP: the weekly reboot's slot (Tuesday 07:15Z to 09:15Z)."
+          write_status 0 "reboot-slot" "the weekly reboot's slot, Tuesday 07:15Z to 09:15Z"
+          exit 0
+        fi
+      else
+        most=$(($(night_left) - NIGHT_MIN_S))
+        if [ "$most" -lt 0 ]; then
+          log "SKIP: the weekly reboot is too near (Tuesday 08:30Z); the next run reads what is new."
+          write_status 0 "reboot-slot" "the weekly reboot is too near"
+          exit 0
+        fi
+        [ "$LOCK_WAIT" -gt "$most" ] && LOCK_WAIT="$most"
+      fi
 
       # Whole body under one lock: fd 9 is held until this script exits. It is
       # closed (9>&-) for the commands that may leave a daemon behind (ssh), so
@@ -292,16 +336,35 @@ lib.mkIf isDevbox {
         RUN_ARGS+=(--due)
         date +%s > "$LAST_DUE_RUN"
       fi
-      log "running: bin/journal-curator ''${RUN_ARGS[*]} (timeout $RUN_TIMEOUT)"
       # SIGINT first so the CLI's cleanup (throwaway worktree + branch) runs;
       # SIGKILL only if it does not exit within 60s.
-      timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" "''${RUN_ARGS[@]}" 9>&-
+      BOUND="$RUN_TIMEOUT"
+      run_cli() {
+        local left args=("''${RUN_ARGS[@]}")
+        if [ "$MODE" != due ]; then
+          left="$(night_left)"
+          # Three hours is what a night has by default; with less, half an hour is kept back
+          # for the fact checks and the PR, as the defaults do (150m of 180m).
+          if [ "$left" -lt 10800 ]; then
+            args+=(--budget "$(((left - 1800) / 60))m")
+            BOUND="$((left - 60))s"
+            CUT=1
+          fi
+        fi
+        log "running: bin/journal-curator ''${args[*]} (timeout $BOUND)"
+        timeout --signal=INT --kill-after=60 "$BOUND" "$CLI" "''${args[@]}" 9>&-
+      }
+      run_cli
       code=$?
       while [ "$code" = 3 ] && [ "$PR_WAITS" -gt 0 ]; do
         PR_WAITS=$((PR_WAITS - 1))
+        if [ $(($(night_left) - PR_WAIT_S)) -lt "$NIGHT_MIN_S" ]; then
+          log "a curator PR is still open and the weekly reboot is near; not waiting for it."
+          break
+        fi
         log "a curator PR is still open; trying again in ''${PR_WAIT_S}s ($PR_WAITS more)."
         sleep "$PR_WAIT_S" 9>&-
-        timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" "''${RUN_ARGS[@]}" 9>&-
+        run_cli
         code=$?
       done
 
@@ -312,7 +375,12 @@ lib.mkIf isDevbox {
       [ -n "$new_name" ] && new_run="$RUN_ROOT/$new_name"
 
       hold() {
-        # args: outcome. Trip the breaker; the next runs log HELD and stop.
+        # args: outcome. Trip the breaker; the next runs log HELD and stop. Not for a run
+        # the weekly reboot cut short: its time may be all that failed, and the next has its own.
+        if [ "$CUT" = 1 ]; then
+          log "no hold: the weekly reboot cut this run short (outcome $1, exit $code, folder ''${new_run:-unknown})."
+          return
+        fi
         {
           echo "outcome=$1"
           echo "exit_code=$code"
@@ -372,8 +440,8 @@ lib.mkIf isDevbox {
           write_status "$code" "needs-human" "a page waited 3+ nights without a fact check, or a skill changed in both git and her folder" "$new_run"
           ;;
         124|137)
-          log "FAIL: timed out after $RUN_TIMEOUT (exit $code)."
-          write_status "$code" "timeout" "timed out after $RUN_TIMEOUT" "$new_run"
+          log "FAIL: timed out after $BOUND (exit $code)."
+          write_status "$code" "timeout" "timed out after $BOUND" "$new_run"
           hold "timeout"
           ;;
         *)
