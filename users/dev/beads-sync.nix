@@ -18,7 +18,7 @@
 #   logs:       journalctl --user -u beads-sync          (Linux)
 #               ~/Library/Logs/beads-sync.log             (macOS)
 #   run now:    systemctl --user start beads-sync         (Linux)
-{ config, pkgs, lib, localPkgs, isDarwin, isDevbox, isCloudbox, ... }:
+{ config, pkgs, lib, localPkgs, isDarwin, isDevbox, isCloudbox, isGamebox, ... }:
 
 let
   beadsSync = pkgs.callPackage ../../pkgs/beads-sync {
@@ -28,7 +28,7 @@ let
   home = config.home.homeDirectory;
 in
 lib.mkMerge [
-  (lib.mkIf (isDevbox || isCloudbox) {
+  (lib.mkIf (isDevbox || isCloudbox || isGamebox) {
     systemd.user.services.beads-sync = {
       Unit.Description = "Sync remote-backed beads databases with their Dolt remotes (alerts on failure)";
       Service = {

@@ -306,7 +306,7 @@ Before ending or if context is long:
 - [ ] Discovered work captured as new issues
 - [ ] Blockers documented in issue notes
 - [ ] Run `bd dolt push` if configured with a remote to sync database changes to the cloud
-  (the `beads-sync` timer also runs `bd sync` every 15 min on cloudbox, devbox
+  (the `beads-sync` timer also runs `bd sync` every 15 min on cloudbox, devbox, gamebox
   and macOS and alerts when a DB cannot sync, but push anyway: a turn's writes
   should not wait up to 15 minutes to reach other hosts)
 

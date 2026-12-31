@@ -29,7 +29,7 @@ are blocked. So the swarm can keep reading beads; it just can't file new ones.
 - **One embedded Dolt DB per repo**, at `<repo>/.beads/embeddeddolt/`. All git
   worktrees of a repo share it (bd walks up to the repo's `.beads`). There is
   **not** one clone per worktree — a whole repo's worktrees = one clone.
-- **"Clones" = machines** (devbox / cloudbox / macOS), each syncing
+- **"Clones" = machines** (devbox / cloudbox / gamebox / macOS), each syncing
   to the same remote. The single-migrator rule is per-remote, across machines.
 - **A bd upgrade blocks every remote-backed DB on the machine at once** — not
   just one repo. Expect to sweep all of them (the work repos, `workstation`, `pigeon`,
@@ -43,7 +43,7 @@ are blocked. So the swarm can keep reading beads; it just can't file new ones.
   daemon" below. (This is separate from a project's own daemon, e.g. pigeon's
   *swarm* daemon is a node process, not a `bd` daemon — leave it alone.)
 - **The `beads-sync` timer runs `bd sync` on every remote-backed DB every 15
-  minutes** on cloudbox, devbox and macOS (`users/dev/beads-sync.nix`). It
+  minutes** on cloudbox, devbox, gamebox and macOS (`users/dev/beads-sync.nix`). It
   never migrates (it runs with `BD_SMART_GATE=0`), but its pull does not check
   the remote's schema. Once one host migrates a remote, every host still on the
   old bd merges the newer schema within 15 minutes and is locked out ("schema

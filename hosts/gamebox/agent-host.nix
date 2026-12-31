@@ -78,6 +78,9 @@ in
     github_api_token = devSecret;
     # gamebox's own gclpr clipboard key (base64); public half assets/gclpr/gamebox.pub.
     gclpr_private_key = devSecret;
+    # Shared DoltHub push/pull credential for beads (deployDoltCreds,
+    # users/dev/home.gamebox.nix). Same value on every host.
+    dolthub_jwk = devSecret;
   };
 
   # The tools agents and their skills expect, and node for pigeon's `npm ci` (the

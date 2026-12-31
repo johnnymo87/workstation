@@ -28,8 +28,8 @@
   eng-agent-platform = {
     url = "git@github.com:johnnymo87/eng-agent-platform.git";
     # cloudbox too: lgtm-shepherd, stall-watch and agent-wait run from its root
-    # checkout there.
-    platforms = [ "devbox" "cloudbox" ];
+    # checkout there. gamebox: its `agent-wait` relays to cloudbox through it.
+    platforms = [ "devbox" "cloudbox" "gamebox" ];
   };
   my-podcasts = {
     url = "git@github.com:johnnymo87/my-podcasts.git";
