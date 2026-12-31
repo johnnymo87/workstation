@@ -32,18 +32,18 @@
 # open the CLI refuses (exit 3) before any model call; that is NORMAL and is
 # logged as success here.
 #
-# WHERE IT RUNS. From the eternal-machinery primary root, the read-only main
-# checkout kept at origin/main (same convention as em-drift-detector.nix). The
-# curator only runs `git fetch origin main` there and adds/removes a throwaway
-# `git worktree` (under $TMPDIR); it never edits the root's working tree. If the
-# root, the AgentOS venv python or bin/skill-curator is missing the script logs
-# why and exits 0, so a half-provisioned host does not leave a failed unit.
+# WHERE IT RUNS. From a checkout of its own, put at origin/main before every run
+# (em-curator-tree.nix), with the Python venv of the primary root. The root, which
+# the live stack boots from, is not moved. The curator adds and removes a throwaway
+# `git worktree` (under $TMPDIR). If the root, its AgentOS venv python or
+# bin/skill-curator is missing the script logs why and exits 0, so a
+# half-provisioned host does not leave a failed unit.
 #
 # NEEDS (all local to devbox, nothing is read from or written to them here):
 #   - AgentOS DB   AGENTOS_DB_URL (curator default: postgresql on 127.0.0.1:5434), read only
 #   - OAuth proxy  AGENTOS_PROXY_BASE_URL (the live stack proxy, http://127.0.0.1:4318)
 #   - codex        CODEX_URL (curator default: http://localhost:4010)
-#   - SSH key      the push (and the root's fetch) goes over SSH: origin is
+#   - SSH key      the push (and the fetch) goes over SSH: origin is
 #                  git@github.com:..., the key comes from the ssh config. No
 #                  token is involved in git.
 #   - GH_TOKEN     read from the sops secret /run/secrets/github_api_token the way
@@ -57,13 +57,8 @@
 # them spends a model call):
 #   busy          another run holds $STATE_DIR/lock (flock -n)
 #   held          circuit breaker: $STATE_DIR/hold exists (see below)
-#   fetch-failed  `git fetch origin main` in the root failed
-#   stale-root    the root's agentos/, agent_spec/, bin/skill-curator,
-#                 bin/goose-sandbox, scripts/skill_auditor/relay.py,
-#                 agent_skills/README.md, docs/rules/,
-#                 scripts/docs/rules_bundle.py, docs/goals/ or
-#                 scripts/docs/goals_bundle.py differ from origin/main or have local
-#                 edits, i.e. the curator code on disk is not main's
+#   fetch-failed  `git fetch origin main` failed
+#   tree-failed   its own checkout could not be put at origin/main (exit 1)
 #   stack-down    the AgentOS DB (127.0.0.1:5434), the OAuth proxy
 #                 (127.0.0.1:4318), codex (localhost:4010) or the goose model
 #                 proxy (127.0.0.1:3457) does not accept a
@@ -136,9 +131,6 @@ lib.mkIf isDevbox {
       CODEX_ADDR="''${EM_SKILL_CURATOR_CODEX_ADDR:-localhost:4010}"
       # The model proxy the goose sessions reach through the sandbox relay.
       GOOSE_PROXY_ADDR="''${EM_SKILL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
-      # The curator's own code, rules and goals; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/skill-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md docs/rules scripts/docs/rules_bundle.py docs/goals scripts/docs/goals_bundle.py)
-
       log() { echo "[em-skill-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
       mkdir -p "$STATE_DIR"
@@ -192,22 +184,9 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
-      # em-persona-curator (08:30 UTC) runs from this same root and imports from it as
-      # it goes, so the fast-forward below must not move the checkout under it. Its
-      # lock is held for its whole run: wait for it, at most 60m, then skip the night.
-      PERSONA_LOCK="$HOME/.local/state/em-persona-curator/lock"
-      if [ -e "$PERSONA_LOCK" ]; then
-        exec 8< "$PERSONA_LOCK"
-        if ! flock -s -w 3600 8; then
-          log "BUSY: em-persona-curator still holds $PERSONA_LOCK after 60m; skipping tonight."
-          write_status 0 "busy" "em-persona-curator still running after 60m"
-          exit 0
-        fi
-        exec 8<&-
-      fi
-
+      # bin/*-curator take their Python from here: the root's hash-locked venv.
       PY="$ROOT/.devenv/state/agentos-venv/bin/python"
-      CLI="$ROOT/bin/skill-curator"
+      export AGENTOS_VENV_PYTHON="$PY"
       if [ ! -d "$ROOT" ]; then
         log "SKIP: $ROOT does not exist; nothing to run."
         write_status 0 "skip" "root missing"
@@ -218,37 +197,29 @@ lib.mkIf isDevbox {
         write_status 0 "skip" "venv python missing"
         exit 0
       fi
+      # The code to run: this curator's own checkout, put at origin/main (never the root,
+      # which the live stack boots from: em-curator-tree.nix).
+      TREE="$("$HOME/.local/bin/em-curator-tree" skill 9>&-)"
+      case "$?" in
+        0) ;;
+        10)
+          log "SKIP: git fetch origin main failed; cannot tell what main's curator is."
+          write_status 0 "fetch-failed" "git fetch origin main failed"
+          exit 0
+          ;;
+        *)
+          log "FAIL: the curator's own checkout could not be put at origin/main; see above."
+          write_status 1 "tree-failed" "the curator's own checkout could not be put at origin/main"
+          exit 1
+          ;;
+      esac
+      CLI="$TREE/bin/skill-curator"
       if [ ! -x "$CLI" ]; then
-        log "SKIP: $CLI missing or not executable (root not yet at a commit that has the curator?)."
+        log "SKIP: $CLI missing or not executable."
         write_status 0 "skip" "bin/skill-curator missing"
         exit 0
       fi
-
-      # Is the curator code on disk main's? Fetch (SSH), then compare only the
-      # paths the curator runs from. A failed fetch skips: we cannot tell.
-      if ! timeout 120 git -C "$ROOT" fetch --quiet origin main 9>&-; then
-        log "SKIP: git fetch origin main failed in $ROOT; cannot tell whether the root is current."
-        write_status 0 "fetch-failed" "git fetch origin main failed"
-        exit 0
-      fi
-      # Keep the root current, as em-journal-curator does: a fast-forward of main
-      # only, with no hooks. Nothing is reset, stashed or cleaned.
-      if [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
-        git -C "$ROOT" -c core.hooksPath=/dev/null merge --ff-only --quiet origin/main >/dev/null 2>&1 9>&- \
-          || log "WARN: the root could not be fast-forwarded (local commits or edits in the way)."
-      fi
-      # The fact check gates the merge; without it this run must not happen.
-      if [ ! -f "$ROOT/agentos/fact_check.py" ]; then
-        log "SKIP: the root has no agentos/fact_check.py yet (eternal-machinery #2537 not merged)."
-        write_status 0 "skip" "fact check not on main yet"
-        exit 0
-      fi
-      if ! git -C "$ROOT" diff --quiet HEAD origin/main -- "''${WATCHED[@]}" \
-         || [ -n "$(git -C "$ROOT" status --porcelain -- "''${WATCHED[@]}")" ]; then
-        log "SKIP: $ROOT is stale: ''${WATCHED[*]} differ from origin/main or have local edits."
-        write_status 0 "stale-root" "root differs from origin/main in the curator's paths"
-        exit 0
-      fi
+      log "code: $(git -C "$TREE" rev-parse --short HEAD) in $TREE"
 
       # Is the stack up? A closed port means a skip, not a run folder and not
       # spend. Plain bash /dev/tcp, bounded to 3s each.
