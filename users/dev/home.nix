@@ -28,6 +28,7 @@
     ./em-persona-curator.nix
     ./em-deps-triage.nix
     ./em-npc-scan.nix
+    ./civ-v-versions.nix
     ./hm-deploy-gate.nix
     ./hm-atomic-profile.nix
     ./home.darwin.nix
