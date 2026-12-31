@@ -192,7 +192,7 @@ in
         # The APPROVED goose, not the pin: /var/lib/goose/current (L6,
         # modules/goose-current.nix). A merged pkgs/goose bump does not reach
         # this serve until the nightly goose-cutover sync moves the link (or
-        # `sudo goose-link pinned` does), so a reboot or crash restart reruns the
+        # `sudo goose-cutover sync` does), so a reboot or crash restart reruns the
         # binary that was running. `goose-link status` compares it to the pin.
         goose=/var/lib/goose/current/bin/goose
         if [ ! -x "$goose" ]; then

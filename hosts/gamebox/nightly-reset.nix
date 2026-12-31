@@ -10,11 +10,13 @@
 # first waits for `gamebox-idle` and gives up for the night if it never comes.
 #
 # 10:00 UTC is after the weekly-reboot window (Tue 07:30-09:40 UTC, modules/
-# weekly-reboot.nix) all year. Persistent, because the PC may be off at 10:00.
+# weekly-reboot.nix) all year. The wait ends at 12:00 UTC at the latest (07:00
+# EST), before anyone is at work here. Not Persistent: if the PC was off at 10:00,
+# the boot that ends the outage has already refreshed everything.
 let
   ffEapRoot = pkgs.callPackage ../../pkgs/ff-eap-root { };
   idle = "/run/current-system/sw/bin/gamebox-idle";
-  waitSeconds = toString (3 * 3600);
+  waitSeconds = toString (2 * 3600);
 in
 {
   systemd.services.nightly-restart-background = {
@@ -26,7 +28,7 @@ in
       Type = "oneshot";
       User = "dev";
       Group = config.users.users.dev.group;
-      # A oneshot's default is infinity: bound it. The idle wait (3h) plus the
+      # A oneshot's default is infinity: bound it. The idle wait (2h) plus the
       # goose sync, ff-eap-root and reset-workspace, with room to spare.
       TimeoutStartSec = "4h";
       Environment = [
@@ -51,10 +53,14 @@ in
       fi
 
       # A weekly reboot, a power-on or a cutover has just refreshed goose-serve.
+      read -r uptime_s _ < /proc/uptime
+      if [ "''${uptime_s%.*}" -lt 21600 ]; then
+        echo "nightly-restart-background: booted under 6h ago; not resetting tonight"
+        exit 0
+      fi
       active_usec="$(systemctl show goose-serve -p ActiveEnterTimestampMonotonic --value 2>/dev/null || true)"
       if [ "$(systemctl show goose-serve -p ActiveState --value 2>/dev/null || true)" = active ] \
          && [[ "$active_usec" =~ ^[0-9]+$ ]] && [ "$active_usec" -gt 0 ]; then
-        read -r uptime_s _ < /proc/uptime
         age_s=$(( ''${uptime_s%.*} - active_usec / 1000000 ))
         if [ "$age_s" -lt 21600 ]; then
           echo "nightly-restart-background: goose-serve started $age_s s ago (< 6h); not resetting tonight"
@@ -95,7 +101,6 @@ in
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 10:00:00 UTC";
-      Persistent = true;
     };
   };
 }

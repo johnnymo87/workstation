@@ -3106,8 +3106,8 @@
             && L.hasInfix "reset-workspace --yes" nr.script
             && nr.serviceConfig.TimeoutStartSec == "4h"
             && nr.restartIfChanged == false && nr.stopIfChanged == false;
-          "the nightly reset runs at 10:00 UTC, persistent" =
-            nt.timerConfig.OnCalendar == "*-*-* 10:00:00 UTC" && nt.timerConfig.Persistent == true;
+          "the nightly reset runs at 10:00 UTC, with no catch-up at boot" =
+            nt.timerConfig.OnCalendar == "*-*-* 10:00:00 UTC" && !(nt.timerConfig.Persistent or false);
           "goose-serve is memory-capped, no MemoryHigh, keeps going after an OOM kill" =
             gs.serviceConfig ? MemoryMax && !(gs.serviceConfig ? MemoryHigh)
             && gs.serviceConfig.OOMPolicy == "continue";
@@ -4279,8 +4279,8 @@
     # The `home-gamebox-eval` check (checks.aarch64-linux, above) evaluates it,
     # so a module that breaks on this host still fails CI. After a pkgs/goose
     # bump, the nightly reset's goose-cutover sync (hosts/gamebox/nightly-reset.nix)
-    # moves /var/lib/goose/current when the host is idle, or `sudo goose-link
-    # pinned` does (modules/goose-current.nix).
+    # moves /var/lib/goose/current when the host is idle; by hand it is
+    # `sudo goose-cutover sync`.
     homeConfigurations.gamebox = home-manager.lib.homeManagerConfiguration {
       pkgs = pkgsFor gameboxSystem;
       modules = [
