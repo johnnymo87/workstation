@@ -42,6 +42,10 @@ lib.mkMerge [
         TimeoutStartSec = "90min";
         MemoryMax = "2G";
         MemorySwapMax = 0;
+      } // lib.optionalAttrs isGamebox {
+        # Nice only ranks dev's own processes: this is what keeps it from
+        # competing with gamer's stream.
+        CPUQuota = "100%";
       };
     };
     systemd.user.timers.beads-sync = {

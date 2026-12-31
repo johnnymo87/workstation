@@ -73,13 +73,13 @@ chose.
 | `honkd` | user | **never restarted** | keep-old, `users/dev/home.devbox.nix` |
 | goose-agent slice | user | left alone while it exists in both generations | keep-old, `users/dev/goose-agent.nix`. If it is **added, removed or renamed** (including by rolling back to an old generation), it is stopped. That kills every goose tool command, including a goose session's own switch. |
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default. goose's Anthropic route is goose → `:3457` cfp-shaper → `:3456` teamclaude. |
-| `teamclaude` | user | **stopped and started** (about 1 s) | no keep-old. Goose reaches Anthropic through it (via cfp-shaper). |
+| `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.devbox.nix`. Goose reaches Anthropic through it (via cfp-shaper). |
 | `pigeon-daemon` | system | restarted | default |
 | `codex-lb`, `tmux-main`, `tec-codex-bot*` | user | restarted | no keep-old |
 
 goose-serve's dependency on cfp-shaper is `wants` + `after`, not `requires` or
 `bindsTo`, so stopping cfp-shaper does not stop goose. Neither switch stops goose
-itself. A switch that changes cfp-shaper or teamclaude can cut goose's **model
+itself. A switch that changes cfp-shaper can cut goose's **model
 requests**.
 
 goose's tool commands run in user-manager scopes under the goose-agent slice,
@@ -126,7 +126,7 @@ pull-workstation skips Tue 07:00-10:00 UTC. Same hold as devbox:
 | `goose-serve` | system | **never restarted** | `restartIfChanged = false`, `hosts/gamebox/agent-host.nix`. Picks up changes at the 10:00 UTC reset or `sudo systemctl restart goose-serve`. |
 | `honkd` | user | **never restarted** | keep-old, `users/dev/home.gamebox.nix` |
 | goose-agent slice | user | left alone while it exists in both generations | keep-old, `users/dev/goose-agent.nix`; same warning as devbox if it is added, removed or renamed. |
-| `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.gamebox.nix` (unlike devbox) |
+| `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.gamebox.nix` |
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default, `hosts/gamebox/configuration.nix`. Same route as devbox: goose → `:3457` cfp-shaper → `:3456` teamclaude. |
 | `pigeon-daemon` | system | stopped and started | default, `agent-host.nix` |
 | `container@em-ci-N` | system | **never restarted** | `restartIfChanged = false`, `modules/em-ci-runners.nix`: a running job is not cut. `em-ci-pending-restart` restarts a stale container once it is idle. |
@@ -202,7 +202,7 @@ side keeps no such record, so before a system switch, ask whoever deployed last.
 shell runs in.** Neither switch restarts goose-serve or the opencode serves (rows
 above), so the shell running it is not killed. The script flags agent slices.
 While the switch runs, your turn is blocked on a tool call rather than waiting
-on a model request, so a cfp-shaper or teamclaude bounce in the middle does not
+on a model request, so a cfp-shaper bounce in the middle does not
 cut it. The sessions at risk are the **other** ones with a request in flight.
 On cloudbox, an explicit `systemctl restart` of the serve pool or the door, run
 from a session on that pool, does kill your own session; see the `rebuilding`
