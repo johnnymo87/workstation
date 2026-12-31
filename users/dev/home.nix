@@ -23,6 +23,7 @@
     ./em-journal-curator.nix
     ./em-skill-auditor.nix
     ./em-skill-curator.nix
+    ./em-curator-tree.nix
     ./em-curator-held-alert.nix
     ./em-persona-curator.nix
     ./em-deps-triage.nix

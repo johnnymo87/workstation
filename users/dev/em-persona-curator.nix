@@ -50,7 +50,7 @@
 #   - SSH key and GH_TOKEN as for em-skill-curator.
 #
 # GUARDS, in order (each skips with exit 0 and a status.json outcome; none spends):
-#   busy, stopped (the stop file), fetch-failed, stale-root, stack-down (any of the five
+#   busy, stopped (the stop file), fetch-failed, tree-failed (exit 1), stack-down (any of the five
 #   addresses above).
 #
 # CIRCUIT BREAKER, SESSION ONLY. After exit 4 (no usable result, or the repo's tests fail
@@ -109,9 +109,6 @@ lib.mkIf isDevbox {
       BENCH_PROXY_ADDR="''${EM_PERSONA_CURATOR_BENCH_PROXY_ADDR:-127.0.0.1:4319}"
       CODEX_ADDR="''${EM_PERSONA_CURATOR_CODEX_ADDR:-localhost:4010}"
       GOOSE_PROXY_ADDR="''${EM_PERSONA_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
-      # The curator's own code, rules and goals; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/persona-curator bin/goose-sandbox scripts/skill_auditor/relay.py agent_skills/README.md docs/rules scripts/docs/rules_bundle.py docs/goals scripts/docs/goals_bundle.py)
-
       log() { echo "[em-persona-curator] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
       mkdir -p "$STATE_DIR"
@@ -169,8 +166,9 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
+      # bin/*-curator take their Python from here: the root's hash-locked venv.
       PY="$ROOT/.devenv/state/agentos-venv/bin/python"
-      CLI="$ROOT/bin/persona-curator"
+      export AGENTOS_VENV_PYTHON="$PY"
       if [ ! -d "$ROOT" ]; then
         log "SKIP: $ROOT does not exist; nothing to run."
         write_status 0 "skip" "root missing"
@@ -182,26 +180,29 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
-      if ! timeout 120 git -C "$ROOT" fetch --quiet origin main 9>&-; then
-        log "SKIP: git fetch origin main failed in $ROOT; cannot tell whether the root is current."
-        write_status 0 "fetch-failed" "git fetch origin main failed"
-        exit 0
-      fi
-      if [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
-        git -C "$ROOT" -c core.hooksPath=/dev/null merge --ff-only --quiet origin/main >/dev/null 2>&1 9>&- \
-          || log "WARN: the root could not be fast-forwarded (local commits or edits in the way)."
-      fi
+      # The code to run: this curator's own checkout, put at origin/main (never the root,
+      # which the live stack boots from: em-curator-tree.nix).
+      TREE="$("$HOME/.local/bin/em-curator-tree" persona 9>&-)"
+      case "$?" in
+        0) ;;
+        10)
+          log "SKIP: git fetch origin main failed; cannot tell what main's curator is."
+          write_status 0 "fetch-failed" "git fetch origin main failed"
+          exit 0
+          ;;
+        *)
+          log "FAIL: the curator's own checkout could not be put at origin/main; see above."
+          write_status 1 "tree-failed" "the curator's own checkout could not be put at origin/main"
+          exit 1
+          ;;
+      esac
+      CLI="$TREE/bin/persona-curator"
       if [ ! -x "$CLI" ]; then
-        log "SKIP: $CLI missing (the persona curator is not on the root's main yet)."
+        log "SKIP: $CLI missing or not executable."
         write_status 0 "skip" "bin/persona-curator missing"
         exit 0
       fi
-      if ! git -C "$ROOT" diff --quiet HEAD origin/main -- "''${WATCHED[@]}" \
-         || [ -n "$(git -C "$ROOT" status --porcelain -- "''${WATCHED[@]}")" ]; then
-        log "SKIP: $ROOT is stale: ''${WATCHED[*]} differ from origin/main or have local edits."
-        write_status 0 "stale-root" "root differs from origin/main in the curator's paths"
-        exit 0
-      fi
+      log "code: $(git -C "$TREE" rev-parse --short HEAD) in $TREE"
 
       probe() {
         local addr="$1"
@@ -345,10 +346,9 @@ lib.mkIf isDevbox {
     };
   };
 
-  # Weekly, Mondays at 08:30 UTC, before the skill curator (09:30) and clear of its `git merge
-  # --ff-only` of the shared root, which a run still going at 09:30 would meet (it waits on this
-  # run's lock). Persistent so a missed run (host off) fires on boot. RandomizedDelaySec keeps it
-  # off the exact minute.
+  # Weekly, Mondays at 08:30 UTC, before the skill curator (09:30), each from a checkout of its
+  # own (em-curator-tree.nix). Persistent so a missed run (host off) fires on boot.
+  # RandomizedDelaySec keeps it off the exact minute.
   systemd.user.timers.em-persona-curator = {
     Unit = {
       Description = "eternal-machinery persona curator timer";

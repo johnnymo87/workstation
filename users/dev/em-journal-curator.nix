@@ -14,9 +14,10 @@
 # for each skill patch, and nothing when there are no new pages. While a journal-curator PR of the profile is still open the CLI refuses
 # (exit 3) before any model call; that is NORMAL and logged as success here.
 #
-# WHERE IT RUNS. From the eternal-machinery primary root, kept at origin/main
-# (em-drift-detector.nix). The CLI adds and removes a throwaway worktree for the
-# PR and never edits the root's working tree.
+# WHERE IT RUNS. From a checkout of its own, put at origin/main before every run
+# (em-curator-tree.nix), with the Python venv of the primary root. The root, which
+# the live stack boots from, is neither moved nor needed to be current. The CLI adds
+# and removes a throwaway worktree for the PR.
 #
 # NEEDS: the AgentOS DB (127.0.0.1:5434), the OAuth proxy (127.0.0.1:4318), the
 # em-history-shell socket (/run/em-history-shell/sock, which bin/journal-curator
@@ -24,12 +25,7 @@
 # /run/secrets/github_api_token for gh.
 #
 # GUARDS (each skips with exit 0 and a status.json outcome, no model call):
-# busy, held (circuit breaker), fetch-failed, stale-root (agentos/, agent_spec/,
-# bin/journal-curator, bin/goose-sandbox, scripts/skill_auditor/relay.py,
-# scripts/tec/history_shell.py, docs/rules/, scripts/docs/rules_bundle.py,
-# docs/goals/ or scripts/docs/goals_bundle.py differ from origin/main
-# after the run's own fast-forward of the root, which refuses on local commits or
-# edits in the way),
+# busy, held (circuit breaker), fetch-failed, tree-failed (exit 1 before a run),
 # stack-down (DB, proxy, the goose model proxy 127.0.0.1:3457 or the history
 # shell socket).
 #
@@ -43,11 +39,19 @@
 # EM_JOURNAL_CURATOR_MODE=due, and em-journal-curator-due.path starts it at once
 # when AgentOS pokes after a quiet moment keeps a page (bead i4rti). It asks `bin/journal-curator due` which characters
 # have new pages naming people (a quiet moment that met someone) before anything
-# else, does nothing when nobody is due, between 01:45Z and 03:40Z, or within
-# 90 minutes of the last due run, and
-# otherwise runs `run --due` for those characters under the same lock, hold and
-# guards as the night (never fast-forwarding the root), with its own status file
-# (status-due.json) and its own hold (hold-due, which stops due mode only).
+# else, does nothing when nobody is due, and otherwise runs `run --due` for those
+# characters under the same lock, hold and guards as the night, with its own status
+# file (status-due.json) and its own hold (hold-due, which stops due mode only).
+#
+# HOW SOON (eternal-machinery bead qxhmj, Jonathan 2026-12-31: "everything about
+# their long-term and short-term memory for socializing is available to them"). Due
+# runs used to be 90 minutes apart and kept out of 01:45Z to 03:40Z, which are the
+# evening hours she meets people in. A run is about $0.60 and its cursor passes what
+# it read (a page a refusal or a silent fact check carries over never makes a run due by
+# itself): they are 10 minutes apart now, at
+# any hour. A run refused for an open PR (exit 3) spends nothing and does not count,
+# so the next tick tries again. The night waits for a due run (LOCK_WAIT) and for its
+# PR (PR_WAITS) where a due run would step aside.
 #
 # RUNNING BY HAND: `systemctl --user start em-journal-curator`.
 #
@@ -107,8 +111,15 @@ lib.mkIf isDevbox {
       else
         HOLD_FILE="$NIGHT_HOLD"
       fi
-      # When the last due run started (epoch seconds): due runs are 90 minutes apart.
+      # When the last due run started (epoch seconds): due runs are DUE_SPACING apart.
       LAST_DUE_RUN="$STATE_DIR/last-due-run"
+      DUE_SPACING="''${EM_JOURNAL_CURATOR_DUE_SPACING:-600}"
+      # When a due run last asked for the alert on an open PR: at most every 90 minutes.
+      LAST_DUE_ALERT="$STATE_DIR/last-due-alert"
+      # The night waits for a due run's lock, then for its open PR to merge, this many
+      # times PR_WAIT_S. A due run waits for neither: the next tick is 10 minutes away.
+      if [ "$MODE" = due ]; then LOCK_WAIT=0 PR_WAITS=0; else LOCK_WAIT=4200 PR_WAITS=4; fi
+      PR_WAIT_S="''${EM_JOURNAL_CURATOR_PR_WAIT_S:-600}"
       LOCK_FILE="$STATE_DIR/lock"
       RUN_ROOT="''${XDG_DATA_HOME:-$HOME/.local/share}/eternal-machinery/curator"
       DB_ADDR="''${EM_JOURNAL_CURATOR_DB_ADDR:-127.0.0.1:5434}"
@@ -116,9 +127,6 @@ lib.mkIf isDevbox {
       # The model proxy the goose sessions reach through the sandbox relay.
       GOOSE_PROXY_ADDR="''${EM_JOURNAL_CURATOR_GOOSE_PROXY_ADDR:-127.0.0.1:3457}"
       HS_SOCK="''${AGENTOS_HISTORY_SHELL_SOCKET:-/run/em-history-shell/sock}"
-      # The curator's own code, rules and goals; the root must match origin/main here.
-      WATCHED=(agentos agent_spec bin/journal-curator bin/goose-sandbox scripts/skill_auditor/relay.py scripts/tec/history_shell.py docs/rules scripts/docs/rules_bundle.py docs/goals scripts/docs/goals_bundle.py)
-
       log() { echo "[em-journal-curator $MODE] $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
       mkdir -p "$STATE_DIR"
@@ -155,7 +163,7 @@ lib.mkIf isDevbox {
       # closed (9>&-) for the commands that may leave a daemon behind (ssh), so
       # a straggler can never keep the lock after the run is over.
       exec 9> "$LOCK_FILE"
-      if ! flock -n 9; then
+      if ! flock -w "$LOCK_WAIT" 9; then
         log "BUSY: another run holds $LOCK_FILE; exiting."
         write_status 0 "busy" "another run holds the lock"
         exit 0
@@ -177,8 +185,9 @@ lib.mkIf isDevbox {
         exit 0
       fi
 
+      # bin/*-curator take their Python from here: the root's hash-locked venv.
       PY="$ROOT/.devenv/state/agentos-venv/bin/python"
-      CLI="$ROOT/bin/journal-curator"
+      export AGENTOS_VENV_PYTHON="$PY"
       if [ ! -d "$ROOT" ]; then
         log "SKIP: $ROOT does not exist; nothing to run."
         write_status 0 "skip" "root missing"
@@ -189,35 +198,24 @@ lib.mkIf isDevbox {
         write_status 0 "skip" "venv python missing"
         exit 0
       fi
-      if [ ! -x "$CLI" ]; then
-        log "SKIP: $CLI missing or not executable (root not yet at a commit that has the curator?)."
-        write_status 0 "skip" "bin/journal-curator missing"
-        exit 0
-      fi
-
-      # Due mode: between 01:45Z and 03:40Z it does nothing, so it never holds the
-      # lock when the night starts (the CLI refuses there too). Due runs start at
-      # most once in 90 minutes (spend). Then it asks the CLI which characters are
-      # due (read only: the DB and her people book, no model, no run folder)
-      # BEFORE any fetch or probe, so a tick with nothing due changes nothing. A
-      # root without `due` (older than the night's fast-forward) is a skip. Due
-      # mode never fast-forwards the root (a live window may be running from it):
-      # a stale root skips until the night's fast-forward.
+      # Due mode: due runs start at most once in DUE_SPACING seconds. Then it asks the CLI
+      # which characters are due (read only: the DB and her people book, no model, no run
+      # folder), from the checkout as the last run left it, so a tick with nothing due
+      # fetches nothing.
       if [ "$MODE" = due ]; then
-        hhmm="$(date -u '+%H%M')"
-        if [ "$hhmm" -ge 0145 ] && [ "$hhmm" -lt 0340 ]; then
-          log "SKIP: the nightly window (01:45Z to 03:40Z)."
-          write_status 0 "window" "the nightly window"
-          exit 0
-        fi
         now_s="$(date +%s)"
         last_s="$(cat "$LAST_DUE_RUN" 2>/dev/null || echo 0)"
         case "$last_s" in ""|*[!0-9]*) last_s=0 ;; esac
-        if [ $((now_s - last_s)) -lt 5400 ]; then
-          write_status 0 "cooldown" "the last due run started under 90 minutes ago"
+        if [ $((now_s - last_s)) -lt "$DUE_SPACING" ]; then
+          write_status 0 "cooldown" "the last due run started under $DUE_SPACING seconds ago"
           exit 0
         fi
-        due_out="$(timeout 120 "$CLI" due --profile "$PROFILE" 2>&1 9>&-)" || {
+        look="$("$HOME/.local/bin/em-curator-tree" journal --existing 9>&-)" || {
+          log "SKIP: the curator's own checkout is missing and could not be made; see above."
+          write_status 0 "tree-failed" "the curator's own checkout could not be made"
+          exit 0
+        }
+        due_out="$(timeout 120 "$look/bin/journal-curator" due --profile "$PROFILE" 2>&1 9>&-)" || {
           log "SKIP: bin/journal-curator due failed: $(printf '%s' "$due_out" | tail -n 3 | tr '\n' ' ')"
           write_status 0 "due-failed" "bin/journal-curator due failed"
           exit 0
@@ -230,39 +228,29 @@ lib.mkIf isDevbox {
         log "due: $(printf '%s' "$due_keys" | tr '\n' ' ')"
       fi
 
-      # Is the curator code on disk main's? Fetch (SSH), then compare only the
-      # paths the curator runs from. A failed fetch skips: we cannot tell.
-      if ! timeout 120 git -C "$ROOT" fetch --quiet origin main 9>&-; then
-        log "SKIP: git fetch origin main failed in $ROOT; cannot tell whether the root is current."
-        write_status 0 "fetch-failed" "git fetch origin main failed"
+      # The code to run: this curator's own checkout, put at origin/main (never the root,
+      # which the live stack boots from: em-curator-tree.nix).
+      TREE="$("$HOME/.local/bin/em-curator-tree" journal 9>&-)"
+      case "$?" in
+        0) ;;
+        10)
+          log "SKIP: git fetch origin main failed; cannot tell what main's curator is."
+          write_status 0 "fetch-failed" "git fetch origin main failed"
+          exit 0
+          ;;
+        *)
+          log "FAIL: the curator's own checkout could not be put at origin/main; see above."
+          write_status 1 "tree-failed" "the curator's own checkout could not be put at origin/main"
+          exit 1
+          ;;
+      esac
+      CLI="$TREE/bin/journal-curator"
+      if [ ! -x "$CLI" ]; then
+        log "SKIP: $CLI missing or not executable."
+        write_status 0 "skip" "bin/journal-curator missing"
         exit 0
       fi
-      # Keep the root current (Jonathan, 2026-11-30: "the curator fix proposal
-      # sounds good to me"): a merge under agentos/ or agent_spec/ after the
-      # last hand fast-forward otherwise skipped the night. Only a fast-forward
-      # of main, with no hooks. It refuses on local commits, or on local edits
-      # the merge would touch, and then the stale check below decides. Nothing
-      # is reset, stashed or cleaned. A running BEAM or AgentOS keeps the code
-      # it loaded, so no restart follows.
-      if [ "$MODE" = due ]; then
-        :  # never in due mode: see above
-      elif [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ]; then
-        before="$(git -C "$ROOT" rev-parse --short HEAD)"
-        if git -C "$ROOT" -c core.hooksPath=/dev/null merge --ff-only --quiet origin/main >/dev/null 2>&1 9>&-; then
-          after="$(git -C "$ROOT" rev-parse --short HEAD)"
-          [ "$before" = "$after" ] || log "root fast-forwarded: $before to $after."
-        else
-          log "WARN: the root could not be fast-forwarded (local commits or edits in the way)."
-        fi
-      else
-        log "WARN: the root is not on main, so it is not fast-forwarded."
-      fi
-      if ! git -C "$ROOT" diff --quiet HEAD origin/main -- "''${WATCHED[@]}" \
-         || [ -n "$(git -C "$ROOT" status --porcelain -- "''${WATCHED[@]}")" ]; then
-        log "SKIP: $ROOT is stale: ''${WATCHED[*]} differ from origin/main or have local edits."
-        write_status 0 "stale-root" "root differs from origin/main in the curator's paths"
-        exit 0
-      fi
+      log "code: $(git -C "$TREE" rev-parse --short HEAD) in $TREE"
 
       # Is the stack up? A closed port means a skip, not a run folder and not
       # spend. Plain bash /dev/tcp, bounded to 3s each.
@@ -309,6 +297,13 @@ lib.mkIf isDevbox {
       # SIGKILL only if it does not exit within 60s.
       timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" "''${RUN_ARGS[@]}" 9>&-
       code=$?
+      while [ "$code" = 3 ] && [ "$PR_WAITS" -gt 0 ]; do
+        PR_WAITS=$((PR_WAITS - 1))
+        log "a curator PR is still open; trying again in ''${PR_WAIT_S}s ($PR_WAITS more)."
+        sleep "$PR_WAIT_S" 9>&-
+        timeout --signal=INT --kill-after=60 "$RUN_TIMEOUT" "$CLI" "''${RUN_ARGS[@]}" 9>&-
+        code=$?
+      done
 
       # A run folder that appeared during the run, if any (the newest by name).
       after="$(list_runs)"
@@ -341,6 +336,14 @@ lib.mkIf isDevbox {
         3)
           log "OK: a curator PR for $PROFILE is still open; refused by design (exit 3), nothing to do."
           write_status "$code" "pr-open" "curator PR still open" "$new_run"
+          if [ "$MODE" = due ]; then
+            # Refused before any model call: it is not a run, so the next tick may try.
+            echo "$last_s" > "$LAST_DUE_RUN"
+            alert_s="$(cat "$LAST_DUE_ALERT" 2>/dev/null || echo 0)"
+            case "$alert_s" in ""|*[!0-9]*) alert_s=0 ;; esac
+            [ $((now_s - alert_s)) -lt 5400 ] && exit 0
+            echo "$now_s" > "$LAST_DUE_ALERT"
+          fi
           # A PR that conflicts with main never merges, so every night would stop here
           # unheard; the alert says so (a ready PR waiting on CI does not alert).
           "$HOME/.local/bin/em-curator-held-alert" journal-curator curator-journal "$new_run" || true
@@ -391,7 +394,8 @@ lib.mkIf isDevbox {
       ExecStart = "%h/.local/bin/em-journal-curator";
       StandardOutput = "journal";
       StandardError = "journal";
-      TimeoutStartSec = "190min";
+      # lock wait 70m, run 180m, PR waits 40m, and what is left over
+      TimeoutStartSec = "310min";
       MemoryMax = "4G";
       MemorySwapMax = "0";
       Nice = 10;
@@ -404,9 +408,7 @@ lib.mkIf isDevbox {
 
   # The characters whose new pages name people (a quiet moment that met someone),
   # so the people pages follow within the hour, not the next night. Shares the
-  # night's lock, hold and guards; does nothing between 01:45Z and 03:40Z,
-  # nothing within 90 minutes of the last due run, and nothing at all when
-  # nobody is due.
+  # night's lock, hold and guards, and does nothing at all when nobody is due.
   #
   # WHEN IT STARTS. Jonathan, 2026-12-14: "Why wait for 10m after the quiet
   # moment to run the curator? Why not run it immediately?" AgentOS
@@ -416,7 +418,7 @@ lib.mkIf isDevbox {
   # starts em-journal-curator-due.service at once. The 10-minute timer stays as
   # the backstop (a lost poke, a boot with the poke already written, a run the
   # gates deferred). A poke during a due run is not seen (the path unit
-  # does not watch while its service runs), and the timer picks it up. The wrapper's gates (hold, 01:45Z-03:40Z, 90-minute spacing, the
+  # does not watch while its service runs), and the timer picks it up. The wrapper's gates (hold, spacing, the
   # lock, `bin/journal-curator due`) still decide whether anything runs, so a
   # poke is only a prompt to look, never a licence to spend.
   systemd.user.services.em-journal-curator-due = {
