@@ -65,9 +65,15 @@ let
     git -C "$root" archive origin/main bin gamebox/versions.json | tar -x -C "$tmp"
 
     news="$("$tmp/bin/report-versions")"
+    # Unsent news waits on disk: the issue already holds it, so a later run would not print it again.
+    pending="$HOME/.local/state/civ-v-versions/pending"
+    mkdir -p "''${pending%/*}"
     if [ -n "$news" ]; then
-      echo "$news"
-      ${alert} "$news" info
+      echo "$news" | tee -a "$pending"
+    fi
+    if [ -s "$pending" ]; then
+      ${alert} "$(cat "$pending")" info
+      rm "$pending"
     else
       echo "nothing new"
     fi
