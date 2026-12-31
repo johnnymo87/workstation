@@ -75,7 +75,8 @@ chose.
 | `cfp-shaper` | system | **stopped for the whole activation**, then started | default. goose's Anthropic route is goose → `:3457` cfp-shaper → `:3456` teamclaude. |
 | `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.devbox.nix`. Goose reaches Anthropic through it (via cfp-shaper). |
 | `pigeon-daemon` | system | restarted | default |
-| `codex-lb`, `tmux-main`, `tec-codex-bot*` | user | restarted | no keep-old |
+| `tmux-main` | user | **never restarted** | keep-old, `users/dev/tmux.devbox.nix` (rolling back to a generation from before keep-old does restart it). A manual stop or restart ends **every** session on that tmux server, not only `main`. |
+| `codex-lb`, `tec-codex-bot*` | user | restarted | no keep-old |
 
 goose-serve's dependency on cfp-shaper is `wants` + `after`, not `requires` or
 `bindsTo`, so stopping cfp-shaper does not stop goose. Neither switch stops goose
@@ -131,7 +132,7 @@ pull-workstation skips Tue 07:00-10:00 UTC. Same hold as devbox:
 | `pigeon-daemon` | system | stopped and started | default, `agent-host.nix` |
 | `container@em-ci-N` | system | **never restarted** | `restartIfChanged = false`, `modules/em-ci-runners.nix`: a running job is not cut. `em-ci-pending-restart` restarts a stale container once it is idle. |
 | `em-ci-pause` | system | **never restarted** | `restartIfChanged = false`, `hosts/gamebox/em-ci-pause.nix`: a stop would start the containers mid-stream. The new definition applies at the next stream. |
-| `tmux-main` | user | restarted | no keep-old; its stop runs `tmux kill-session -t main`. |
+| `tmux-main` | user | **never restarted** | keep-old, `users/dev/tmux.devbox.nix`; same warning as devbox about a manual stop or restart. |
 
 Sunshine is a user unit of `gamer`: neither switch touches it, and the script
 does not watch it. After changing its settings (`streaming.nix`) restart it by
