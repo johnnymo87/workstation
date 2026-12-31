@@ -20,18 +20,30 @@ lib.mkIf (isDevbox || isGamebox) {
   # exits; without KillMode=process systemd would sweep the daemonized server
   # when that short-lived starter exits.
   #
-  # `-A` makes it idempotent (attach-or-create), so restarting the unit while a
-  # server is already up does not fail with "duplicate session".
+  # Create `main` only if it is missing. `new-session -A -d` is not a substitute:
+  # when the session exists it attaches, and with no tty that exits 1 ("open
+  # terminal failed: not a terminal"). When `main` already lives on a server
+  # this unit did not start, the unit succeeds and goes inactive.
   #
+  # No ExecStop, on purpose. In that last case systemd finds no process to track
+  # and stops the unit at once, so a `kill-session -t main` here would kill the
+  # session it just found. A real stop needs no help: systemd sends SIGTERM to
+  # the tmux server, which ends EVERY session on it, not only `main`.
+  #
+  # That is also why X-SwitchMethod is keep-old: a home-manager switch (which
+  # runs unattended) must not end whatever is running in tmux. A changed unit
+  # applies at the next reboot or `systemctl --user restart tmux-main`.
   systemd.user.services.tmux-main = {
     Unit = {
       Description = "Detached tmux session 'main'";
+      X-SwitchMethod = "keep-old";
     };
     Service = {
       Type = "forking";
       KillMode = "process";
-      ExecStart = "${pkgs.bash}/bin/bash -lc '${config.programs.tmux.package}/bin/tmux new-session -A -d -s main'";
-      ExecStop = "${config.programs.tmux.package}/bin/tmux kill-session -t main";
+      ExecStart =
+        let tmux = "${config.programs.tmux.package}/bin/tmux";
+        in "${pkgs.bash}/bin/bash -lc '${tmux} has-session -t =main 2>/dev/null || ${tmux} new-session -d -s main'";
       # A crashed server should come back; an intentional `tmux kill-server`
       # exits 0 and is left alone.
       Restart = "on-failure";
