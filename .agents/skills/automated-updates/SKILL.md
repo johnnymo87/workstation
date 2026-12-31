@@ -11,7 +11,7 @@ The NixOS hosts (devbox, cloudbox) keep dependencies up to date via GitHub Actio
 
 ### Stable `flake.lock` inputs (weekly, Mondays 12:00 UTC)
 
-- **`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`** (excludes `devenv`, `honk`, `nixpkgs-unstable`, `nixpkgs-cloudflared`)
+- **`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`** (excludes `devenv`, `honk`, `nixpkgs-unstable`)
 
 Updated by `.github/workflows/update-flake-lock.yml` (`auto/update-flake-lock`). Opens/updates a PR with **auto-merge enabled** (`--auto --squash`) on green CI.
 - Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`.
