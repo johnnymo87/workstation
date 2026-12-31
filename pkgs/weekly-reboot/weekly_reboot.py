@@ -83,6 +83,9 @@ MIN_DISK_FREE_GIB = {
     "gamebox": 10,
 }
 
+SWITCH_LOCK_MAX_ATTEMPTS = 6
+SWITCH_LOCK_RETRY_DELAY = 5.0
+
 PERSISTENT_DOCKER_CONTAINERS = {
     "cloudbox": ("dev-gateway-1", "dev-redis-1", "dev-postgres-1"),
     "devbox": ("coffee-journal-selfhost-app-1", "coffee-journal-selfhost-db-1"),
@@ -2291,6 +2294,42 @@ class WeeklyReboot:
                 return issues
             self.clock.sleep(5)
 
+    @staticmethod
+    def _is_switch_lock_error(res: RunResult) -> bool:
+        if res.rc == 11:
+            return True
+        combined = f"{res.stdout}\n{res.stderr}".lower()
+        return "could not acquire lock" in combined
+
+    def _run_switch_to_configuration(
+        self,
+        host: str,
+        gen_path: str,
+        *,
+        soft_deadline: Optional[float] = None,
+    ) -> RunResult:
+        """Run `switch-to-configuration switch`, retrying a briefly held lock.
+
+        switch-to-configuration-ng exits 11 ("Could not acquire lock") when
+        another switch holds its lock. Retrying absorbs brief contention
+        without abandoning the weekly reboot (or leaving rollback half-done).
+        """
+        argv = [f"{gen_path}/bin/switch-to-configuration", "switch"]
+        last = RunResult(rc=1, stdout="", stderr="")
+        for attempt in range(SWITCH_LOCK_MAX_ATTEMPTS):
+            if host == "gamebox":
+                last = self._ssh_cmd(["sudo", *argv], timeout=600.0)
+            else:
+                last = self.runner.run(argv, timeout=600.0)
+            if last.rc == 0 or not self._is_switch_lock_error(last):
+                return last
+            if attempt + 1 >= SWITCH_LOCK_MAX_ATTEMPTS:
+                return last
+            if soft_deadline is not None and self.clock.now() + SWITCH_LOCK_RETRY_DELAY >= soft_deadline:
+                return last
+            self.clock.sleep(SWITCH_LOCK_RETRY_DELAY)
+        return last
+
     def _check_post_boot_health(self, host: str, baseline_failed: set[str]) -> list[str]:
         issues: list[str] = []
         new_failed = sorted(self._read_failed_units(host) - baseline_failed)
@@ -2890,21 +2929,16 @@ class WeeklyReboot:
                     ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", target_gen],
                     timeout=60.0,
                 )
-                sw_res = (
-                    self._ssh_cmd(["sudo", f"{target_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
-                    if set_res.rc == 0
-                    else set_res
-                )
             else:
                 set_res = self.runner.run(
                     ["nix-env", "-p", self.cfg.system_profile_path, "--set", target_gen],
                     timeout=60.0,
                 )
-                sw_res = (
-                    self.runner.run([f"{target_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
-                    if set_res.rc == 0
-                    else set_res
-                )
+            sw_res = (
+                self._run_switch_to_configuration(host, target_gen, soft_deadline=soft_deadline)
+                if set_res.rc == 0
+                else set_res
+            )
 
             health_issues = (
                 self._wait_switch_health(
@@ -2925,13 +2959,12 @@ class WeeklyReboot:
                         ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
                         timeout=60.0,
                     )
-                    self._ssh_cmd(["sudo", f"{current_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
                 else:
                     self.runner.run(
                         ["nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
                         timeout=60.0,
                     )
-                    self.runner.run([f"{current_gen}/bin/switch-to-configuration", "switch"], timeout=600.0)
+                self._run_switch_to_configuration(host, current_gen)
                 profile_switched = False
                 self._remove_target_artifacts(host)
                 do_unwind()
