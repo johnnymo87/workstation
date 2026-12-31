@@ -1,12 +1,13 @@
-# Devbox-specific tmux configuration with plugins
-# Uses /persist volume for tmux state (survives NixOS rebuilds)
-{ config, pkgs, lib, isDevbox, ... }:
+# Devbox and gamebox tmux configuration: the detached `main` session unit and
+# the Catppuccin theme. (The file keeps its devbox name; nothing here uses
+# /persist.)
+{ config, pkgs, lib, isDevbox, isGamebox, ... }:
 
-lib.mkIf isDevbox {
+lib.mkIf (isDevbox || isGamebox) {
   # Keep a detached `main` session alive across reboots.
   #
   # Without this, a reboot leaves no tmux server at all, so
-  # `mosh devbox -- tmux attach -t main` fails instantly and the mosh session
+  # `mosh <host> -- tmux attach -t main` fails instantly and the mosh session
   # exits with it. That reads as "mosh is broken" rather than "the session is
   # gone", which is how it was reported after the 2026-08-25 reboot.
   #

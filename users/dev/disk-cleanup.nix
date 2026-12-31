@@ -12,12 +12,15 @@
 #                 eternal-machinery-g0khi). Same code: worktreeGuardsSh and
 #                 worktreeCleanupSh.
 #
-#   tmp-scratch-  DEVBOX ONLY, and it is the ONE piece of disk-cleanup that was
-#   sweep         worth porting on its own (2026-09-13, bd workstation-w31j).
+#   tmp-scratch-  DEVBOX AND GAMEBOX, and it is the ONE piece of disk-cleanup that
+#   sweep         was worth porting on its own (2026-09-13, bd workstation-w31j;
+#                 gamebox 2026-12-31, bd workstation-qay9.9).
 #                 The sweep body is shared with cloudbox's cleanup_tmp_scratch
 #                 via tmpScratchSweepPy; only the wrapper and schedule differ.
 #                 Cloudbox reaches it through disk-cleanup, so it deliberately
-#                 does NOT get a second unit.
+#                 does NOT get a second unit. Nothing in it is devbox-specific
+#                 (no /persist; goose's session table is read where it exists),
+#                 which is why gamebox can take it as it is.
 #
 #   venv-sweep    DEVBOX ONLY. Nightly removal of idle git worktrees' devenv
 #                 Python venvs (~0.95G each, nothing else ever removes them) and
@@ -31,12 +34,14 @@
 #                 tmp-scratch-sweep. Cloudbox has no devenv worktree population
 #                 to speak of, so it gets no unit.
 #
-#   disk-watch    BOTH NixOS HOSTS. The between-cleanups threshold alarm. One
+#   disk-watch    ALL THREE NixOS HOSTS. The between-cleanups threshold alarm. One
 #                 implementation, instantiated per host with its own thresholds
 #                 and remedy text -- see mkDiskWatch below. Devbox got this on
 #                 2026-09-13 after its root filesystem filled on 2026-09-11/12
 #                 and killed a dev Postgres with no warning of any kind.
-{ config, pkgs, lib, isCloudbox, isDevbox, ... }:
+#                 Gamebox got it with its own numbers and remedy text
+#                 (2026-12-31).
+{ config, pkgs, lib, isCloudbox, isDevbox, isGamebox, ... }:
 
 let
   # Same shared alert helper the opencode canaries use, so disk pressure reaches
@@ -3859,7 +3864,7 @@ lib.mkMerge [
   }))
 
   # ==========================================================================
-  # DEVBOX: the /tmp scratch sweeper, alone.
+  # DEVBOX and GAMEBOX: the /tmp scratch sweeper, alone.
   #
   # WHY ONLY THIS PIECE OF disk-cleanup. The rest of that script is about
   # things devbox does not have -- bazel output bases, a mono worktree
@@ -3907,8 +3912,14 @@ lib.mkMerge [
   # NO sudo, unlike cloudbox's cleanup_caches: every candidate is rejected
   # unless it is owned by this uid, so the sweeper never needs privilege it
   # could misuse.
+  #
+  # GAMEBOX takes the same unit (2026-12-31): it is a dev host with agent
+  # sessions and `bun install` scratch in /tmp like devbox, and its root has no
+  # separate volume to absorb it. The CI containers' /tmp is inside their own
+  # roots (SYSTEMD_NSPAWN_TMPFS_TMP=0), and `gamer`'s files are skipped by the
+  # owner guard, so the host /tmp the sweeper sees is dev's alone.
   # ==========================================================================
-  (lib.mkIf isDevbox {
+  (lib.mkIf (isDevbox || isGamebox) {
     home.file.".local/bin/tmp-scratch-sweep" = {
       executable = true;
       text = ''
@@ -3984,6 +3995,10 @@ lib.mkMerge [
         # Cloudbox has the same 03:00 overlap and this does not fix it; copying
         # the hour for parity would have propagated an unexamined collision
         # rather than inherited a decision. Cloudbox tracked separately.
+        #
+        # The same holds on gamebox: its nightly reset is 10:00 UTC (05:00 or
+        # 06:00 ET), and its timezone is America/New_York, so 02:00 + <=30min
+        # jitter finishes hours before it.
         #
         # Persistent so a box that was off at 02:00 still sweeps.
         OnCalendar = "*-*-* 02:00:00";
@@ -4314,6 +4329,30 @@ lib.mkMerge [
     warnPct = 90;
     clearPct = 84;
     remedy = ". The nightly tmp-scratch-sweep only reclaims stale /tmp scratch, once, and less than du suggests because much of it is hardlinked into bun's store; eternal-machinery's merged worktrees and idle test databases go by themselves (em-worktree-sweep nightly, em-test-db-gc hourly); nothing else on devbox will fix this on its own. On 2026-09-11/12 this filesystem hit 100% and killed the eternal-machinery dev Postgres with no warning. Biggest reliable reclaim, ~12G, safe (it only re-downloads): rm -rf ~/.npm/_cacache -- that path ONLY, never ~/.npm or ~/.npm/_npx, which long-running MCP servers execute out of. A nix GC is safer but yields much less than you would expect, because the store is already collected nightly: sudo nix-collect-garbage --delete-older-than 7d typically frees only what accumulated since 00:01 (measured 2.3G mid-day). After those, the measured holders are ~/.local/share/devenv (11G), ~/.local/share/tts_joinery (5.2G), ~/.local/share/tec-codex (4.6G) and ~/projects (23G). Check current shape with: du -sh /nix /home/dev/.local/share/* /home/dev/projects /tmp";
+  }))
+
+  # ==========================================================================
+  # GAMEBOX disk-watch. Warn at 85, clear at 80: its root is a 452G NVMe at 29%
+  # used (2026-12-31), so unlike devbox it has room, and cloudbox's 85/80 is
+  # the right shape. 85% leaves ~68G, and em-ci's own watchdog
+  # (modules/em-ci-runners.nix, em-ci-disk-watchdog, every 5 min) stops all CI
+  # containers below 10 GiB free, i.e. at about 98%: this alarm has to fire
+  # long before that, because a stopped CI pool stays stopped until someone
+  # starts it.
+  #
+  # WARN-ONLY, as on the other hosts. The remedy text names only what is
+  # known: /nix/store, ~/projects and ~/.npm/_cacache (never ~/.npm or
+  # ~/.npm/_npx, see devbox's remedy for why), the em-ci container state under
+  # /var/lib/nixos-containers (root disk, no stateDevice), and the Steam
+  # library of `gamer`, which only Jonathan prunes.
+  # The alert path is the same as on the other hosts: opencode-drift-alert posts
+  # to pigeon's /alert on 127.0.0.1:4731 with /run/secrets/pigeon_daemon_auth_token
+  # (dev-readable, hosts/gamebox/agent-host.nix), which this host serves.
+  # ==========================================================================
+  (lib.mkIf isGamebox (diskWatchFor {
+    warnPct = 85;
+    clearPct = 80;
+    remedy = ". gamebox has no nightly disk cleanup and nothing here reclaims on its own. em-ci's own watchdog stops ALL CI runner containers when root has under 10G free (about 98% used) and they stay stopped until someone runs: sudo systemctl start container@em-ci-{1,2,3}. Biggest things to look at: /nix/store (the weekly nix.gc keeps 14 days; sudo nix-collect-garbage --delete-older-than 7d frees more), ~/projects, ~/.npm/_cacache (safe, it only re-downloads; that path ONLY, never ~/.npm or ~/.npm/_npx, which long-running MCP servers execute out of), em-ci container state under /var/lib/nixos-containers, and gamer's Steam library under /home/gamer, which only Jonathan prunes: do not delete from it. Check current shape with: sudo du -xsh /nix /var/lib/nixos-containers /home/dev/projects /home/dev/.npm/_cacache /home/gamer /tmp";
   }))
 
 ]
