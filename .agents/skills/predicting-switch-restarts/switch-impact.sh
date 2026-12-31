@@ -9,7 +9,7 @@
 # throwaway worktree at origin/main). The answer is a diff against what is
 # running NOW, so it goes stale the moment anyone else switches.
 #
-# NixOS hosts (devbox, cloudbox):
+# NixOS hosts (devbox, cloudbox, gamebox):
 #   system: sudo -n <toplevel>/bin/switch-to-configuration dry-activate
 #   home:   the new generation's own sd-switch --dry-run, old units = the current
 #           home-manager generation (or $SWITCH_IMPACT_OLD_HM), new units = the
@@ -23,8 +23,9 @@ host="$(hostname)"
 case "$host" in
   devbox)   hm_target=dev ;;
   cloudbox) hm_target=cloudbox ;;
+  gamebox)  hm_target=gamebox ;;
   *)
-    echo "switch-impact: host '$host' is not a NixOS host this script knows (devbox, cloudbox)." >&2
+    echo "switch-impact: host '$host' is not a NixOS host this script knows (devbox, cloudbox, gamebox)." >&2
     echo "On macOS, see the 'macOS' section of SKILL.md." >&2
     exit 2
     ;;
@@ -36,7 +37,9 @@ esac
 # per-unit notes before switching. Slices are here because keep-old protects a
 # slice only while it exists in both generations: one added, removed or renamed
 # is stopped, and stopping it kills every command running in it.
-watch_re='^(goose-serve|honkd|pigeon-daemon|teamclaude|cfp-shaper|claude-failover-proxy|aigateway|codex-lb|opencode-serve@[^ ]*|opencode-serve-pool|opencode-frontdoor|tmux-main)\.(service|target)$|^(goose-agent|oc-agent|bazel|lgtm-review)[^ ]*\.slice$'
+# gamebox's Sunshine is deliberately absent: it is a user unit of `gamer`, which
+# neither a system switch nor dev's home switch restarts (hosts/gamebox/streaming.nix).
+watch_re='^(goose-serve|honkd|pigeon-daemon|teamclaude|cfp-shaper|claude-failover-proxy|aigateway|codex-lb|opencode-serve@[^ ]*|opencode-serve-pool|opencode-frontdoor|tmux-main|em-ci-pause|container@em-ci-[0-9]+)\.(service|target)$|^(goose-agent|oc-agent|bazel|lgtm-review)[^ ]*\.slice$'
 
 # Exit status: 0 = every prediction below was obtained; 1 = at least one step
 # could not predict (its section says UNKNOWN). Never read "no watched unit"

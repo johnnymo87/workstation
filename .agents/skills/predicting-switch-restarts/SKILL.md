@@ -1,6 +1,6 @@
 ---
 name: predicting-switch-restarts
-description: Predicts which systemd units a nixos-rebuild switch or home-manager switch would stop, start, restart or reload on devbox or cloudbox, and what that does to live agent turns (goose, honk game characters, opencode) and to their model path (teamclaude, cfp-shaper, claude-failover-proxy). Use before switching while agent sessions or a live window are running, before rebooting devbox, when asked whether a switch restarts goose, honkd or the opencode serves, when choosing a moment to deploy, or when a turn failed around the time of a deploy.
+description: Predicts which systemd units a nixos-rebuild switch or home-manager switch would stop, start, restart or reload on devbox, cloudbox or gamebox, and what that does to live agent turns (goose, honk game characters, opencode), game streams and CI jobs and to their model path (teamclaude, cfp-shaper, claude-failover-proxy). Use before switching while agent sessions or a live window are running, before rebooting devbox, when asked whether a switch restarts goose, honkd or the opencode serves, when choosing a moment to deploy, or when a turn failed around the time of a deploy.
 ---
 
 # Predicting switch restarts
@@ -111,6 +111,32 @@ the `rebuilding` skill. For the actual list, run the script.
 The goose retry section below is devbox evidence. cloudbox's goose reaches Claude
 through Vertex, a different code path, which this skill has not checked.
 
+## gamebox
+
+gamebox is also the CI pool and a game-streaming host, so a switch must wait
+until **no stream, game or CI job is running**. Check with `gamebox-idle`
+(`/run/current-system/sw/bin/gamebox-idle`): exit 0 = idle, otherwise it prints
+why; `--wait SECONDS` waits for idle. `pull-workstation.timer` (home switch,
+every 30 min) and the nightly reset (10:00 UTC) run only when it says idle, and
+pull-workstation skips Tue 07:00-10:00 UTC. Same hold as devbox:
+`systemctl --user stop pull-workstation.timer`.
+
+| Unit | Kind | When a switch changes it | Why |
+|---|---|---|---|
+| `goose-serve` | system | **never restarted** | `restartIfChanged = false`, `hosts/gamebox/agent-host.nix`. Picks up changes at the 10:00 UTC reset or `sudo systemctl restart goose-serve`. |
+| `honkd` | user | **never restarted** | keep-old, `users/dev/home.gamebox.nix` |
+| goose-agent slice | user | left alone while it exists in both generations | keep-old, `users/dev/goose-agent.nix`; same warning as devbox if it is added, removed or renamed. |
+| `teamclaude` | user | **never restarted** | keep-old, `users/dev/home.gamebox.nix` (unlike devbox) |
+| `cfp-shaper` | system | **stopped for the whole activation**, then started | default, `hosts/gamebox/configuration.nix`. Same route as devbox: goose → `:3457` cfp-shaper → `:3456` teamclaude. |
+| `pigeon-daemon` | system | stopped and started | default, `agent-host.nix` |
+| `container@em-ci-N` | system | **never restarted** | `restartIfChanged = false`, `modules/em-ci-runners.nix`: a running job is not cut. `em-ci-pending-restart` restarts a stale container once it is idle. |
+| `em-ci-pause` | system | **never restarted** | `restartIfChanged = false`, `hosts/gamebox/em-ci-pause.nix`: a stop would start the containers mid-stream. The new definition applies at the next stream. |
+| `tmux-main` | user | restarted | no keep-old; its stop runs `tmux kill-session -t main`. |
+
+Sunshine is a user unit of `gamer`: neither switch touches it, and the script
+does not watch it. After changing its settings (`streaming.nix`) restart it by
+hand, as the comment there says.
+
 ## macOS
 
 Not covered by the script. `home-switch` re-bootstraps every launchd agent whose
@@ -164,7 +190,7 @@ git merge-base --is-ancestor "${r%-dirty}" origin/main || echo "STOP: running HM
 wt=$(mktemp -d) && git worktree add --detach "$wt" origin/main
 cd "$wt" && .agents/skills/predicting-switch-restarts/switch-impact.sh .
 sudo nixos-rebuild switch --flake ".#$(hostname)"              # system
-home-manager switch --flake .#dev                              # home: .#dev on devbox, .#cloudbox on cloudbox
+home-manager switch --flake .#dev                              # home: .#dev on devbox, .#cloudbox on cloudbox, .#gamebox on gamebox
 git -C ~/projects/workstation worktree remove --force "$wt"
 ```
 

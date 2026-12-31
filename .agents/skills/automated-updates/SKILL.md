@@ -1,11 +1,11 @@
 ---
 name: automated-updates
-description: How NixOS hosts (devbox, cloudbox) automatically update stable `flake.lock` inputs (weekly) and self-packaged dependencies via GitHub Actions and apply the resulting flake-locked home-manager changes via a systemd timer. Use when debugging update failures or understanding the update flow.
+description: How NixOS hosts (devbox, cloudbox, gamebox) automatically update stable `flake.lock` inputs (weekly) and self-packaged dependencies via GitHub Actions and apply the resulting flake-locked home-manager changes via a systemd timer. Use when debugging update failures or understanding the update flow.
 ---
 
 # Automated Updates
 
-The NixOS hosts (devbox, cloudbox) keep dependencies up to date via GitHub Actions workflows and a `pull-workstation.timer` systemd user timer.
+The NixOS hosts (devbox, cloudbox, gamebox) keep dependencies up to date via GitHub Actions workflows and a `pull-workstation.timer` systemd user timer.
 
 ## What Gets Updated
 
@@ -14,8 +14,8 @@ The NixOS hosts (devbox, cloudbox) keep dependencies up to date via GitHub Actio
 - **`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`** (excludes `devenv`, `honk`, `nixpkgs-unstable`)
 
 Updated by `.github/workflows/update-flake-lock.yml` (`auto/update-flake-lock`). Opens/updates a PR with **auto-merge enabled** (`--auto --squash`) on green CI.
-- Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`.
-- System updates (`nixos-rebuild` / `darwin-switch`) remain **manual** (stage devbox first, then cloudbox in a quiet window).
+- Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`, and to gamebox within 30 min of its next idle moment (no stream, game or CI job running; it skips Tue 07:00-10:00 UTC).
+- System updates (`nixos-rebuild` / `darwin-switch`) remain **manual** (stage devbox first, then cloudbox in a quiet window; gamebox only when `gamebox-idle` exits 0).
 - `aarch64-darwin` is not yet built by required CI; verify on the Mac if Darwin-sensitive packages moved.
 
 ### Local packages (daily)
@@ -42,7 +42,7 @@ Updated by `.github/workflows/update-packages.yml` using `nix-update`. Package d
 └─────────────────────────────────────────────────────────────┘
                            ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ Devbox / Cloudbox (systemd timer, every 4 hours)            │
+│ Devbox / Cloudbox / Gamebox (systemd timer; 4 h, gamebox 30 min when idle) │
 │                                                             │
 │  1. pull-workstation.timer triggers                         │
 │  2. Fetches origin/main                                     │

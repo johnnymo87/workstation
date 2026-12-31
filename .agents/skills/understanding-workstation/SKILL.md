@@ -1,13 +1,14 @@
 ---
 name: understanding-workstation
-description: This skill explains the workstation monorepo structure, how NixOS (devbox) and nix-darwin (macOS) are organized with standalone home-manager, and how to navigate the configuration. Use this when onboarding or trying to understand how either platform is configured.
+description: This skill explains the workstation monorepo structure, how NixOS (devbox, cloudbox, gamebox) and nix-darwin (macOS) are organized with standalone home-manager, and how to navigate the configuration. Use this when onboarding or trying to understand how either platform is configured.
 ---
 
 # Understanding Workstation Config
 
-This repo manages three platforms with standalone home-manager:
+This repo manages four platforms with standalone home-manager:
 - **NixOS devbox** — Hetzner ARM server (system: `aarch64-linux`)
 - **NixOS cloudbox** — GCP ARM VM (system: `aarch64-linux`)
+- **NixOS gamebox** — physical PC: game streaming, CI runners, dev host (system: `x86_64-linux`)
 - **nix-darwin macOS** — MacBook Pro (system: `aarch64-darwin`)
 
 All share the same home-manager base config. Platform differences are isolated in dedicated modules.
@@ -25,6 +26,7 @@ workstation/
 │   │   ├── configuration.nix # System packages, SSH, firewall, users
 │   │   ├── hardware.nix      # Hetzner ARM-specific (boot, kernel)
 │   │   └── disko.nix         # Disk partitioning
+│   ├── cloudbox/, gamebox/   # NixOS system configs (GCP ARM; physical x86_64 PC)
 │   └── Y0FMQX93RR-2/        # macOS nix-darwin config
 │
 ├── users/                    # Home-manager configurations
@@ -33,10 +35,11 @@ workstation/
 │       ├── home.base.nix      # Shared: git, bash, tmux, neovim, packages
 │       ├── home.devbox.nix    # Devbox-only: identity, sops secrets
 │       ├── home.cloudbox.nix  # Cloudbox-only: identity, sops secrets, work tools
+│       ├── home.gamebox.nix   # Gamebox-only: identity, honkd, teamclaude
 │       ├── home.darwin.nix    # macOS-only: launchd, ensure-projects activation, dotfiles migration
 │       ├── opencode-config.nix # OpenCode managed config
 │       ├── opencode-skills.nix # OpenCode skills deployed to ~/.agents/skills/
-│       ├── tmux.devbox.nix    # Devbox tmux extras
+│       ├── tmux.devbox.nix    # Devbox and gamebox tmux extras
 │       ├── tmux.cloudbox.nix  # Cloudbox tmux extras
 │       └── tmux.darwin.nix    # macOS tmux extras
 │
@@ -61,6 +64,7 @@ Home-manager is NOT a NixOS module here. This means:
 |----------|---------------|--------------|
 | Devbox | `sudo nixos-rebuild switch --flake .#devbox` | `home-manager switch --flake .#dev` |
 | Cloudbox | `sudo nixos-rebuild switch --flake .#cloudbox` | `home-manager switch --flake .#cloudbox` |
+| Gamebox | `sudo nixos-rebuild switch --flake .#gamebox` | `home-manager switch --flake .#gamebox` |
 | macOS | `darwin-switch` (sudo; Admin By Request window) | `home-switch` (no root) |
 
 On every host, system and user are independent. On macOS that is load-bearing,
@@ -85,6 +89,7 @@ imports = [
   ./home.base.nix        # Cross-platform (always applied)
   ./home.devbox.nix      # Guarded with lib.mkIf isDevbox
   ./home.cloudbox.nix    # Guarded with lib.mkIf isCloudbox
+  ./home.gamebox.nix     # Guarded with lib.mkIf isGamebox
   ./home.darwin.nix      # Guarded with lib.mkIf isDarwin
   ./opencode-config.nix
   ./opencode-skills.nix
@@ -98,12 +103,12 @@ All modules are imported on all platforms. Platform-specific modules use guards 
 
 ### Platform Identity
 
-| Property | Devbox | Cloudbox | macOS |
-|----------|--------|----------|-------|
-| Username | `dev` | `dev` | `jonathan.mohrbacher` |
-| Home dir | `/home/dev` | `/home/dev` | `/Users/jonathan.mohrbacher` |
-| Projects dir | `~/projects/` | `~/projects/` | `~/Code/` |
-| System type | `aarch64-linux` | `aarch64-linux` | `aarch64-darwin` |
+| Property | Devbox | Cloudbox | Gamebox | macOS |
+|----------|--------|----------|---------|-------|
+| Username | `dev` | `dev` | `dev` | `jonathan.mohrbacher` |
+| Home dir | `/home/dev` | `/home/dev` | `/home/dev` | `/Users/jonathan.mohrbacher` |
+| Projects dir | `~/projects/` | `~/projects/` | `~/projects/` | `~/Code/` |
+| System type | `aarch64-linux` | `aarch64-linux` | `x86_64-linux` | `aarch64-darwin` |
 
 **CRITICAL**: Never hardcode paths like `/home/dev` or `/Users/jonathan.mohrbacher`. Always use `config.home.homeDirectory`.
 
@@ -122,6 +127,7 @@ How each platform uses it:
 |----------|-----------|-------------|---------|
 | Devbox | `~/.local/bin/ensure-projects` script + systemd service | `~/projects/` | Login (systemd) or manual script |
 | Cloudbox | `~/.local/bin/ensure-projects` script + systemd service | `~/projects/` | Login (systemd) or manual script |
+| Gamebox | `~/.local/bin/ensure-projects` script + systemd service | `~/projects/` | Login (systemd) or manual script |
 | macOS | `home.activation.ensureProjects` in `home.darwin.nix` | `~/Code/` | `home-switch` |
 
 ### assets/ vs .agents/
@@ -202,6 +208,7 @@ Currently disabled on Darwin: `bash`, `ssh`, `neovim` (using existing dotfiles i
 |----------|-----------|---------|
 | Devbox | sops-nix (NixOS module) | `/run/secrets/<name>`, env vars in `.bashrc` |
 | Cloudbox | sops-nix (NixOS module) | `/run/secrets/<name>`, env vars in `.bashrc` |
+| Gamebox | sops-nix (NixOS module) | `/run/secrets/<name>` |
 | macOS | macOS Keychain | `security find-generic-password -s <service> -w` |
 
 ## Common Tasks
@@ -225,6 +232,7 @@ Currently disabled on Darwin: `bash`, `ssh`, `neovim` (using existing dotfiles i
 | Git config (both) | `users/dev/home.base.nix` (programs.git) |
 | Devbox systemd services | `users/dev/home.devbox.nix` |
 | Cloudbox systemd services | `users/dev/home.cloudbox.nix` |
+| Gamebox systemd services | `users/dev/home.gamebox.nix` (system units: `hosts/gamebox/`) |
 | macOS launchd agents | `users/dev/home.darwin.nix` |
 | macOS dotfiles migration | `users/dev/home.darwin.nix` (disabled programs) |
 | Declared projects | `projects.nix` |
@@ -237,6 +245,6 @@ Currently disabled on Darwin: `bash`, `ssh`, `neovim` (using existing dotfiles i
 | SSH settings | `users/dev/home.base.nix` (programs.ssh) |
 | Flake inputs | `flake.nix` |
 | Tmux config (shared) | `users/dev/home.base.nix` (programs.tmux) |
-| Tmux config (devbox) | `users/dev/tmux.devbox.nix` |
+| Tmux config (devbox, gamebox) | `users/dev/tmux.devbox.nix` |
 | Tmux config (cloudbox) | `users/dev/tmux.cloudbox.nix` |
 | Tmux config (macOS) | `users/dev/tmux.darwin.nix` |

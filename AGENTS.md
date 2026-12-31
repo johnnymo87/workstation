@@ -1,10 +1,10 @@
 # Workstation
 
-NixOS hosts (devbox on Hetzner, cloudbox on GCP) + nix-darwin (macOS), all sharing standalone home-manager.
+NixOS hosts (devbox on Hetzner, cloudbox on GCP, gamebox on a physical PC) + nix-darwin (macOS), all sharing standalone home-manager.
 
 ## Host Identification (READ FIRST)
 
-**Always run `hostname` at the start of any session.** This repo configures four first-class hosts; do NOT assume "devbox" — `cloudbox` and `devbox` are both NixOS, both run on `dev@`, and look superficially identical from inside an agent session. Skills and configs that look "devbox-shaped" usually apply to both NixOS hosts; check `hostname` before reaching for host-specific guidance.
+**Always run `hostname` at the start of any session.** This repo configures four first-class hosts; do NOT assume "devbox" — `cloudbox`, `devbox` and `gamebox` are all NixOS, all run on `dev@`, and look superficially identical from inside an agent session. Skills and configs that look "devbox-shaped" usually apply to all NixOS hosts; check `hostname` before reaching for host-specific guidance.
 
 | `hostname` returns | Host kind | NixOS rebuild | Home-manager |
 |---|---|---|---|
@@ -17,12 +17,13 @@ Note the home-manager target name is asymmetric: devbox uses `.#dev` (legacy nam
 
 ## Quick Start
 
-**NixOS hosts (devbox or cloudbox):**
+**NixOS hosts (devbox, cloudbox or gamebox):**
 ```bash
 sudo nixos-rebuild switch --flake ".#$(hostname)"      # System changes
 # Home-manager target differs per host (see table above):
 nix run home-manager -- switch --flake .#dev           # devbox
 nix run home-manager -- switch --flake .#cloudbox      # cloudbox
+nix run home-manager -- switch --flake .#gamebox       # gamebox (only when `gamebox-idle` exits 0)
 ```
 
 **macOS (nix-darwin + standalone home-manager):**
@@ -113,7 +114,7 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 
 ## Automated Dependency Updates
 
-- **Weekly `flake.lock`**: auto-updated by `.github/workflows/update-flake-lock.yml` (Mondays 12:00 UTC) -- updates stable-channel inputs (`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`; excludes `devenv`, `honk`, `nixpkgs-unstable`) and opens a PR with auto-merge enabled. Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`; system updates (`nixos-rebuild` / `darwin-switch`) remain manual.
+- **Weekly `flake.lock`**: auto-updated by `.github/workflows/update-flake-lock.yml` (Mondays 12:00 UTC) -- updates stable-channel inputs (`nixpkgs`, `home-manager`, `nix-darwin`, `sops-nix`, `disko`; excludes `devenv`, `honk`, `nixpkgs-unstable`) and opens a PR with auto-merge enabled. Merging deploys the `home-manager` half to cloudbox and devbox within 4h via `pull-workstation.timer`, and to gamebox at its next idle check (every 30 min; only when no stream, game or CI job is running, `gamebox-idle`); system updates (`nixos-rebuild` / `darwin-switch`) remain manual.
 - **Local packages** (`beads`): auto-updated by `.github/workflows/update-packages.yml` (daily) using `nix-update`. `beads` is **human-merged** (no auto-merge) because `bd` upgrades can trigger cross-clone Dolt schema migrations (`migrating-beads-schema`).
 - **gws**: auto-updated by `.github/workflows/update-gws.yml` (daily) -- checks `googleworkspace/cli` releases, computes platform hashes, updates `pkgs/gws/default.nix`.
 - **bb**: auto-updated by `.github/workflows/update-bb.yml` (daily) -- checks `buildbuddy-io/bazel` releases, computes platform hashes for the four naked-binary assets, updates `pkgs/bb/default.nix`.
@@ -126,9 +127,9 @@ Projects are declared in `projects.nix` and auto-cloned per platform.
 | [Understanding Workstation](.agents/skills/understanding-workstation/SKILL.md) | Repo structure, concepts, navigation |
 | [Setting Up Hetzner](.agents/skills/setting-up-hetzner/SKILL.md) | Initial machine setup, hcloud context |
 | [Setting Up Cloudbox](.agents/skills/setting-up-cloudbox/SKILL.md) | GCP ARM VM provisioning with nixos-anywhere |
-| [Rebuilding](.agents/skills/rebuilding/SKILL.md) | How to apply changes to any NixOS host (devbox, cloudbox) |
-| [Predicting Switch Restarts](.agents/skills/predicting-switch-restarts/SKILL.md) | Which units a system or home-manager switch would bounce (`switch-impact.sh` dry run), what that does to live goose turns, and how to switch safely from inside an agent session |
-| [Troubleshooting NixOS Host](.agents/skills/troubleshooting-nixos-host/SKILL.md) | SSH issues, host keys, NixOS problems (devbox + cloudbox) |
+| [Rebuilding](.agents/skills/rebuilding/SKILL.md) | How to apply changes to any NixOS host (devbox, cloudbox, gamebox) |
+| [Predicting Switch Restarts](.agents/skills/predicting-switch-restarts/SKILL.md) | Which units a system or home-manager switch would bounce (`switch-impact.sh` dry run), what that does to live goose turns (and, on gamebox, streams and CI jobs), and how to switch safely from inside an agent session |
+| [Troubleshooting NixOS Host](.agents/skills/troubleshooting-nixos-host/SKILL.md) | SSH issues, host keys, NixOS problems (devbox, cloudbox, gamebox) |
 | [Automated Updates](.agents/skills/automated-updates/SKILL.md) | GitHub Actions + systemd timer update pipeline |
 | [Managing Secrets](.agents/skills/managing-secrets/SKILL.md) | Adding, removing, and using sops-nix secrets |
 | [Growing Neovim Config](.agents/skills/growing-nvim-config/SKILL.md) | How to incrementally add nvim config |
@@ -152,12 +153,14 @@ workstation/
 ├── hosts/
 │   ├── devbox/            # NixOS system config (Hetzner)
 │   ├── cloudbox/          # NixOS system config (GCP ARM)
+│   ├── gamebox/           # NixOS system config (physical x86_64 PC)
 │   └── Y0FMQX93RR-2/     # macOS (nix-darwin) system config
 ├── users/dev/
 │   ├── home.nix           # Entry point (imports all modules)
 │   ├── home.base.nix      # Shared config (git, bash, packages)
 │   ├── home.devbox.nix    # Devbox-only (identity, sops secrets)
 │   ├── home.cloudbox.nix  # Cloudbox-only (identity, sops secrets, work tools)
+│   ├── home.gamebox.nix   # Gamebox-only (identity, honkd, teamclaude)
 │   ├── home.darwin.nix    # macOS-only (launchd, ensure-projects, dotfiles migration)
 │   └── agent-skills.nix   # System-wide agent skills deployed to ~/.agents/skills/
 ├── pkgs/                  # Self-packaged tools (auto-updated by nix-update)

@@ -1,14 +1,14 @@
 ---
 name: troubleshooting-nixos-host
-description: Use on any NixOS host (devbox on Hetzner, cloudbox on GCP) when SSH connection fails, host key mismatch, NixOS issues, CPU/IO contention (high load), or verifying the host is properly configured
+description: Use on any NixOS host (devbox on Hetzner, cloudbox on GCP, gamebox on a physical PC) when SSH connection fails, host key mismatch, NixOS issues, CPU/IO contention (high load), or verifying the host is properly configured
 ---
 
-# Troubleshooting NixOS Host (devbox / cloudbox)
+# Troubleshooting NixOS Host (devbox / cloudbox / gamebox)
 
 ## Overview
 
 Common issues and fixes for the NixOS remote development environments — `devbox`
-(Hetzner) and `cloudbox` (GCP ARM). Most content is generic to both hosts;
+(Hetzner), `cloudbox` (GCP ARM) and `gamebox` (a physical x86_64 PC, reached over Tailscale). Most content is generic to all of them;
 sections that are truly host-specific (Hetzner rescue mode, `hcloud` commands)
 are marked **(devbox-only)** inline.
 
@@ -19,6 +19,7 @@ Interactive sessions use **mosh** for persistence (survives sleep/wake, network 
 ```bash
 mosh devbox -- tmux attach -t 1    # Persistent session via mosh + tmux
 mosh cloudbox -- tmux attach -t 1
+mosh gamebox -- tmux attach -t main   # over Tailscale: tailscale0 is a trusted interface, no mosh port is opened on the LAN
 ```
 
 Port forwarding runs via **persistent SSH tunnel launchd agents** on macOS (always-on, independent of interactive sessions):
@@ -168,7 +169,7 @@ ssh -o StrictHostKeyChecking=accept-new devbox
 
 ## Verify NixOS Installation
 
-Check NixOS version (substitute `devbox` or `cloudbox` for `<host>`):
+Check NixOS version (substitute `devbox`, `cloudbox` or `gamebox` for `<host>`):
 
 ```bash
 ssh <host> 'nixos-version'
@@ -483,8 +484,8 @@ See [Automated Updates](../automated-updates/SKILL.md) for full details on the u
 
 ## Commit Signing
 
-Each host (macOS, devbox, cloudbox) has its own SSH signing key at
-`~/.ssh/id_ed25519_signing`. Git is configured with `gpg.format = ssh`
+Each host (macOS, devbox, cloudbox, gamebox) has its own SSH signing key at
+`~/.ssh/id_rsa_signing`. Git is configured with `gpg.format = ssh`
 and signs commits locally on whichever host you are using; no agent
 forwarding is involved.
 
@@ -504,10 +505,10 @@ home-manager from `assets/git/allowed_signers`.
 
 ```bash
 git config --get gpg.format                   # expect: ssh
-git config --get user.signingkey              # expect: ~/.ssh/id_ed25519_signing.pub
+git config --get user.signingkey              # expect: ~/.ssh/id_rsa_signing.pub
 git config --get gpg.ssh.allowedSignersFile   # expect: ~/.config/git/allowed_signers
-ls -la ~/.ssh/id_ed25519_signing*             # both files present, private key 0600
-ssh-keygen -l -f ~/.ssh/id_ed25519_signing.pub   # fingerprint should match the
+ls -la ~/.ssh/id_rsa_signing*             # both files present, private key 0600
+ssh-keygen -l -f ~/.ssh/id_rsa_signing.pub   # fingerprint should match the
                                                  # corresponding line in
                                                  # ~/.config/git/allowed_signers
 ```
@@ -518,7 +519,7 @@ applied the SSH-signing config yet — re-run `nix run home-manager -- switch
 
 ### Add a new host's signing key
 
-1. On the new host: `ssh-keygen -t ed25519 -N '' -C '<email> (<host> signing)' -f ~/.ssh/id_ed25519_signing`
+1. On the new host: `ssh-keygen -t rsa -b 4096 -N '' -C '<email> (<host> signing)' -f ~/.ssh/id_rsa_signing`
 2. Append the new pubkey to `assets/git/allowed_signers` with the format `<email> namespaces="git" <pubkey> <hostname-tag>`
 3. Apply home-manager on every host so the updated `allowed_signers` propagates: `nix run home-manager -- switch --flake .#<host>` (or `home-switch` on macOS)
 4. Register the pubkey at <https://github.com/settings/ssh/new> with type **Signing Key** (NOT Authentication Key)
