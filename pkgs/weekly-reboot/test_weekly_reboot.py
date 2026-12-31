@@ -972,6 +972,7 @@ class TestCloudboxLgtmMono(unittest.TestCase):
                 return wr.RunResult(0, "", "")
             if argv[0].startswith(NEW_GEN) and argv[0].endswith("/bin/switch-to-configuration"):
                 # Simulate lgtm-mono somehow coming back activating during switch
+                runner.links["/run/current-system"] = NEW_GEN
                 runner.unit_states["lgtm-mono.service"] = "activating"
                 return wr.RunResult(0, "", "")
             if argv[0] == "systemd-run" and "--no-block" in argv:
@@ -1752,18 +1753,27 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         )
         boot_calls = {"n": 0}
         ssh_cmds: list[str] = []
+        gb_state = {"profile": OLD_GEN, "current": OLD_GEN}
 
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
             ssh_cmds.append(cmd)
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if "/bin/switch-to-configuration switch" in cmd:
+                gb_state["current"] = cmd.split("sudo ", 1)[1].split("/bin/switch-to-configuration", 1)[0].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
             if f"readlink -f {gb_link}" in cmd:
                 return wr.RunResult(0, NEW_GEN + "\n", "")
             if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, (NEW_GEN if boot_calls["n"] >= 2 else OLD_GEN) + "\n", "")
             if f"readlink -f {cfg.current_system_path}" in cmd:
-                return wr.RunResult(0, OLD_GEN + "\n", "")
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
             if "last-booted" in cmd and "readlink" in cmd:
                 return wr.RunResult(0, NEW_GEN + "\n", "")
             if "df -PB1" in cmd:
@@ -1991,20 +2001,32 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new}),
         )
         switched = {"done": False}
+        gb_state = {"profile": gb_old, "current": gb_old}
 
         # pigeon-daemon.service is active BEFORE switch and becomes inactive AFTER switch -> rollback
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
             if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
                 return wr.RunResult(0, gb_new + "\n", "")
-            if f"readlink -f {cfg.booted_system_path}" in cmd or f"readlink -f {cfg.current_system_path}" in cmd:
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, gb_old + "\n", "")
+            if f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
             if "df -PB1 /" in cmd:
                 return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
             if f"{gb_new}/bin/switch-to-configuration switch" in cmd:
                 switched["done"] = True
+                gb_state["current"] = gb_new
+                return wr.RunResult(0, "", "")
+            if f"{gb_old}/bin/switch-to-configuration switch" in cmd:
+                gb_state["current"] = gb_old
                 return wr.RunResult(0, "", "")
             if "is-active --quiet pigeon-daemon.service" in cmd:
                 return wr.RunResult(3 if switched["done"] else 0, "", "")
@@ -2063,11 +2085,20 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         )
         rebooted = {"done": False}
         snap_taken = {"done": False}
+        gb_state = {"profile": gb_old, "current": gb_old}
 
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if "/bin/switch-to-configuration switch" in cmd:
+                gb_state["current"] = cmd.split("sudo ", 1)[1].split("/bin/switch-to-configuration", 1)[0].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
             if f"readlink -f {cfg.target_home_link_for('gamebox')}" in cmd:
                 return wr.RunResult(0, gb_home + "\n", "")
             if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
@@ -2075,7 +2106,7 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, (gb_new if rebooted["done"] else gb_old) + "\n", "")
             if f"readlink -f {cfg.current_system_path}" in cmd:
-                return wr.RunResult(0, gb_old + "\n", "")
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
             if "last-booted" in cmd and "readlink" in cmd:
                 return wr.RunResult(0, gb_new + "\n", "")
             if "df -PB1 /" in cmd:
@@ -2267,11 +2298,20 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new, "home_path": gb_home}),
         )
         rebooted = {"done": False}
+        gb_state = {"profile": gb_old, "current": gb_old}
 
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if "/bin/switch-to-configuration switch" in cmd:
+                gb_state["current"] = cmd.split("sudo ", 1)[1].split("/bin/switch-to-configuration", 1)[0].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
             if f"readlink -f {cfg.target_home_link_for('gamebox')}" in cmd:
                 return wr.RunResult(0, gb_home + "\n", "")
             if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
@@ -2279,7 +2319,7 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, (gb_new if rebooted["done"] else gb_old) + "\n", "")
             if f"readlink -f {cfg.current_system_path}" in cmd:
-                return wr.RunResult(0, gb_old + "\n", "")
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
             if "last-booted" in cmd and "readlink" in cmd:
                 return wr.RunResult(0, gb_new + "\n", "")
             if "df -PB1 /" in cmd:
@@ -2333,15 +2373,26 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
             return orig_write(host, wk, status, **kw)
 
         orch.store.write_host_state = fail_on_rebooting
+        gb_state = {"profile": gb_old, "current": gb_old}
 
         def h(argv, env, inp):
             if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
                 return None
             cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if "/bin/switch-to-configuration switch" in cmd:
+                gb_state["current"] = cmd.split("sudo ", 1)[1].split("/bin/switch-to-configuration", 1)[0].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
             if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
                 return wr.RunResult(0, gb_new + "\n", "")
-            if f"readlink -f {cfg.booted_system_path}" in cmd or f"readlink -f {cfg.current_system_path}" in cmd:
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
                 return wr.RunResult(0, gb_old + "\n", "")
+            if f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
             if "df -PB1 /" in cmd:
                 return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
             if f"cat {cfg.loader_conf_path}" in cmd:
@@ -2387,6 +2438,216 @@ class TestNoopSkipDryRunCtlAndGamebox(unittest.TestCase):
         ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
         self.assertTrue(any(f"{gb_home_new}/activate" in c for c in ssh_cmds))
         self.assertFalse(any("systemctl reboot" in c for c in ssh_cmds))
+
+    def test_switch_lock_transient_retry_succeeds_gamebox_and_local(self):
+        # 1. Remote (gamebox): first two attempts fail with exit 11 / lock held,
+        # third succeeds -> proceeds to reboot and finishes ok without rollback.
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_old = "/nix/store/1111-nixos-system-gamebox-old"
+        gb_new = "/nix/store/2222-nixos-system-gamebox-new"
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new, "home_path": ""}),
+        )
+        attempts = {"gb": 0}
+        rebooted = {"done": False}
+        gb_state = {"profile": gb_old, "current": gb_old}
+
+        def h_gb(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
+            if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, (gb_new if rebooted["done"] else gb_old) + "\n", "")
+            if f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
+            if "last-booted" in cmd and "readlink" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if "df -PB1 /" in cmd:
+                return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
+            if f"cat {cfg.boot_id_path}" in cmd:
+                return wr.RunResult(0, ("gb-boot-2" if rebooted["done"] else "gb-boot-1") + "\n", "")
+            if f"cat {cfg.loader_conf_path}" in cmd:
+                return wr.RunResult(0, "timeout 5\npreferred nixos-gen.conf\ndefault nixos-*\n", "")
+            if f"ls -1 {cfg.loader_entries_dir}" in cmd:
+                return wr.RunResult(0, "nixos-gen+3.conf\nnixos-last-booted.conf\n", "")
+            if "RuntimeWatchdogUSec" in cmd:
+                return wr.RunResult(0, "5min\n", "")
+            if f"{gb_new}/bin/switch-to-configuration switch" in cmd:
+                attempts["gb"] += 1
+                if attempts["gb"] <= 2:
+                    return wr.RunResult(11, "", "Could not acquire lock\n")
+                gb_state["current"] = gb_new
+                return wr.RunResult(0, "", "")
+            if "goose-link status" in cmd:
+                return wr.RunResult(0, "pinned_is_current=yes\n", "")
+            if "systemctl reboot" in cmd:
+                rebooted["done"] = True
+                return wr.RunResult(0, "", "")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h_gb
+        self.assertEqual(orch.cmd_run("gamebox"), 0)
+        self.assertEqual(attempts["gb"], 3)
+        self.assertEqual(host_state(runner, "gamebox")["status"], "ok")
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        self.assertFalse(any(f"{gb_old}/bin/switch-to-configuration" in c for c in ssh_cmds))
+
+        # 2. Local (cloudbox): first attempt fails with exit 11, second succeeds.
+        cfg2, runner2, clock2, http2, orch2 = make_env("cloudbox")
+        week2 = wr.iso_week(clock2.now())
+        orch2.store.write_host_state("gamebox", week2, "ok")
+        orch2.store.write_host_state("devbox", week2, "ok")
+        runner2.links[cfg2.target_link_for("cloudbox")] = NEW_GEN
+        runner2.set_text(cfg2.target_meta_for("cloudbox"), json.dumps({"week": week2, "rev": TEST_SHA, "path": NEW_GEN}))
+        attempts["local"] = 0
+
+        def h_local(argv, env, inp):
+            if argv[0] == f"{NEW_GEN}/bin/switch-to-configuration":
+                attempts["local"] += 1
+                if attempts["local"] == 1:
+                    return wr.RunResult(11, "", "Could not acquire lock\n")
+                runner2.links["/run/current-system"] = NEW_GEN
+                return wr.RunResult(0, "", "")
+            return None
+
+        runner2.handler = h_local
+        self.assertEqual(orch2.cmd_run("cloudbox"), 0)
+        self.assertEqual(attempts["local"], 2)
+        self.assertEqual(host_state(runner2, "cloudbox")["status"], "rebooting")
+
+    def test_switch_lock_exhausted_restores_profile_without_stc(self):
+        cfg, runner, clock, http, orch = make_env("devbox")
+        week = wr.iso_week(clock.now())
+        gb_old = "/nix/store/1111-nixos-system-gamebox-old"
+        gb_new = "/nix/store/2222-nixos-system-gamebox-new"
+        runner.set_text(
+            cfg.target_meta_for("gamebox"),
+            json.dumps({"week": week, "rev": TEST_SHA, "path": gb_new, "home_path": ""}),
+        )
+        attempts = {"fwd": 0}
+        gb_state = {"profile": gb_old, "current": gb_old}
+
+        def h(argv, env, inp):
+            if argv[:5] != ["runuser", "-u", "dev", "--", "ssh"]:
+                return None
+            cmd = argv[-1]
+            if f"nix-env -p {cfg.system_profile_path} --set " in cmd:
+                gb_state["profile"] = cmd.split("--set ", 1)[1].strip()
+                return wr.RunResult(0, "", "")
+            if f"readlink -f {cfg.system_profile_path}" in cmd:
+                return wr.RunResult(0, gb_state["profile"] + "\n", "")
+            if f"readlink -f {cfg.target_link_for('gamebox')}" in cmd:
+                return wr.RunResult(0, gb_new + "\n", "")
+            if f"readlink -f {cfg.booted_system_path}" in cmd:
+                return wr.RunResult(0, gb_old + "\n", "")
+            if f"readlink -f {cfg.current_system_path}" in cmd:
+                return wr.RunResult(0, gb_state["current"] + "\n", "")
+            if "df -PB1 /" in cmd:
+                return wr.RunResult(0, "Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/nvme 100 10 50000000000 10% /\n", "")
+            if f"cat {cfg.loader_conf_path}" in cmd:
+                return wr.RunResult(0, "timeout 5\npreferred nixos-gen.conf\ndefault nixos-*\n", "")
+            if f"ls -1 {cfg.loader_entries_dir}" in cmd:
+                return wr.RunResult(0, "nixos-gen+3.conf\nnixos-last-booted.conf\n", "")
+            if f"{gb_new}/bin/switch-to-configuration switch" in cmd:
+                attempts["fwd"] += 1
+                return wr.RunResult(11, "", "Could not acquire lock\n")
+            return wr.RunResult(0, "", "")
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("gamebox"), 1)
+        self.assertGreaterEqual(attempts["fwd"], int(wr.SWITCH_LOCK_MAX_WAIT / wr.SWITCH_LOCK_RETRY_DELAY))
+        st = host_state(runner, "gamebox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("switch_rolled_back", st["reason"])
+        self.assertEqual(gb_state["profile"], gb_old)
+        ssh_cmds = [c["argv"][-1] for c in runner.commands if c["argv"][:5] == ["runuser", "-u", "dev", "--", "ssh"]]
+        # Forward switch never got the lock, so rollback must NOT invoke switch-to-configuration.
+        self.assertFalse(any(f"{gb_old}/bin/switch-to-configuration" in c for c in ssh_cmds))
+        self.assertFalse(any("systemctl reboot" in c for c in ssh_cmds))
+
+    def test_switch_rc4_with_lock_text_does_not_retry(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        week = wr.iso_week(clock.now())
+        orch.store.write_host_state("gamebox", week, "ok")
+        orch.store.write_host_state("devbox", week, "ok")
+        runner.links[cfg.target_link_for("cloudbox")] = NEW_GEN
+        runner.set_text(cfg.target_meta_for("cloudbox"), json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}))
+        attempts = {"fwd": 0}
+
+        def h(argv, env, inp):
+            if argv[0] == f"{NEW_GEN}/bin/switch-to-configuration":
+                attempts["fwd"] += 1
+                # Unit journal output on rc=4 happens to mention "Could not acquire lock";
+                # must NOT be mistaken for s-t-c lock contention (rc=11).
+                return wr.RunResult(4, "", "foo.service: Could not acquire lock\n")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 1)
+        self.assertEqual(attempts["fwd"], 1)
+        self.assertIn("switch_rolled_back", host_state(runner, "cloudbox")["reason"])
+
+    def test_rollback_lock_exhausted_reports_rollback_incomplete(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        week = wr.iso_week(clock.now())
+        orch.store.write_host_state("gamebox", week, "ok")
+        orch.store.write_host_state("devbox", week, "ok")
+        runner.links[cfg.target_link_for("cloudbox")] = NEW_GEN
+        runner.set_text(cfg.target_meta_for("cloudbox"), json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}))
+
+        def h(argv, env, inp):
+            if argv[0] == f"{NEW_GEN}/bin/switch-to-configuration":
+                # Forward switch acquired the lock, activated NEW_GEN, then failed with rc=4.
+                runner.links["/run/current-system"] = NEW_GEN
+                return wr.RunResult(4, "", "unit failed\n")
+            if argv[0] == f"{OLD_GEN}/bin/switch-to-configuration":
+                # Rollback cannot acquire the lock.
+                return wr.RunResult(11, "", "Could not acquire lock\n")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 1)
+        st = host_state(runner, "cloudbox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("rollback_incomplete", st["reason"])
+        self.assertNotIn("switch_rolled_back", st["reason"])
+        texts = [p["json_body"]["text"] for p in alert_posts(http)]
+        self.assertTrue(any("ROLLBACK INCOMPLETE" in t and OLD_GEN in t and NEW_GEN in t for t in texts))
+
+    def test_forward_switch_readback_mismatch_triggers_rollback(self):
+        cfg, runner, clock, http, orch = make_env("cloudbox")
+        week = wr.iso_week(clock.now())
+        orch.store.write_host_state("gamebox", week, "ok")
+        orch.store.write_host_state("devbox", week, "ok")
+        runner.links[cfg.target_link_for("cloudbox")] = NEW_GEN
+        runner.set_text(cfg.target_meta_for("cloudbox"), json.dumps({"week": week, "rev": TEST_SHA, "path": NEW_GEN}))
+        other_gen = "/nix/store/99999999999999999999999999999999-nixos-system-other"
+
+        def h(argv, env, inp):
+            if argv[0] == f"{NEW_GEN}/bin/switch-to-configuration":
+                # Simulate another switch overwriting the system profile concurrently.
+                runner.links["/run/current-system"] = NEW_GEN
+                runner.links[cfg.system_profile_path] = other_gen
+                return wr.RunResult(0, "", "")
+            return None
+
+        runner.handler = h
+        self.assertEqual(orch.cmd_run("cloudbox"), 1)
+        st = host_state(runner, "cloudbox")
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("post-switch readback mismatch", st["reason"])
+        self.assertIn("switch_rolled_back", st["reason"])
+        self.assertEqual(runner.links[cfg.system_profile_path], OLD_GEN)
+        self.assertEqual(runner.links["/run/current-system"], OLD_GEN)
 
 
 if __name__ == "__main__":
