@@ -83,7 +83,7 @@ MIN_DISK_FREE_GIB = {
     "gamebox": 10,
 }
 
-SWITCH_LOCK_MAX_ATTEMPTS = 6
+SWITCH_LOCK_MAX_WAIT = 300.0
 SWITCH_LOCK_RETRY_DELAY = 5.0
 
 PERSISTENT_DOCKER_CONTAINERS = {
@@ -2296,10 +2296,11 @@ class WeeklyReboot:
 
     @staticmethod
     def _is_switch_lock_error(res: RunResult) -> bool:
-        if res.rc == 11:
-            return True
-        combined = f"{res.stdout}\n{res.stderr}".lower()
-        return "could not acquire lock" in combined
+        # switch-to-configuration-ng exits with errno EAGAIN (11) when it fails
+        # to acquire /run/nixos/switch-to-configuration.lock. Do not match
+        # output text: on rc 4, unit journal lines can mention "lock" and a
+        # retry on an already-activated broken generation could return 0.
+        return res.rc == 11
 
     def _run_switch_to_configuration(
         self,
@@ -2307,28 +2308,37 @@ class WeeklyReboot:
         gen_path: str,
         *,
         soft_deadline: Optional[float] = None,
+        max_wait: float = SWITCH_LOCK_MAX_WAIT,
     ) -> RunResult:
         """Run `switch-to-configuration switch`, retrying a briefly held lock.
 
         switch-to-configuration-ng exits 11 ("Could not acquire lock") when
-        another switch holds its lock. Retrying absorbs brief contention
-        without abandoning the weekly reboot (or leaving rollback half-done).
+        another switch (e.g. em-ci-pending-restart or a concurrent rebuild)
+        holds /run/nixos/switch-to-configuration.lock. Retrying up to
+        `max_wait` seconds (also bounded by `soft_deadline` on forward switch)
+        absorbs transient contention without abandoning the weekly reboot.
         """
         argv = [f"{gen_path}/bin/switch-to-configuration", "switch"]
+        lock_deadline = self.clock.now() + max_wait
+        if soft_deadline is not None:
+            lock_deadline = min(lock_deadline, soft_deadline)
         last = RunResult(rc=1, stdout="", stderr="")
-        for attempt in range(SWITCH_LOCK_MAX_ATTEMPTS):
+        while True:
             if host == "gamebox":
                 last = self._ssh_cmd(["sudo", *argv], timeout=600.0)
             else:
                 last = self.runner.run(argv, timeout=600.0)
             if last.rc == 0 or not self._is_switch_lock_error(last):
                 return last
-            if attempt + 1 >= SWITCH_LOCK_MAX_ATTEMPTS:
-                return last
-            if soft_deadline is not None and self.clock.now() + SWITCH_LOCK_RETRY_DELAY >= soft_deadline:
+            if self.clock.now() + SWITCH_LOCK_RETRY_DELAY >= lock_deadline:
                 return last
             self.clock.sleep(SWITCH_LOCK_RETRY_DELAY)
-        return last
+
+    def _verify_switched_gen(self, host: str, expected_gen: str) -> tuple[bool, str, str]:
+        """Verify both the system profile and /run/current-system point to expected_gen."""
+        profile_gen = self._read_link_target(host, self.cfg.system_profile_path)
+        running_gen = self._read_link_target(host, self.cfg.current_system_path)
+        return (profile_gen == expected_gen and running_gen == expected_gen, profile_gen, running_gen)
 
     def _check_post_boot_health(self, host: str, baseline_failed: set[str]) -> list[str]:
         issues: list[str] = []
@@ -2940,35 +2950,85 @@ class WeeklyReboot:
                 else set_res
             )
 
-            health_issues = (
-                self._wait_switch_health(
-                    host,
-                    soft_deadline=soft_deadline,
-                    active_before=gamebox_active_before,
-                )
-                if sw_res.rc == 0
-                else [
+            if sw_res.rc == 0:
+                sw_ok, sw_prof, sw_curr = self._verify_switched_gen(host, target_gen)
+                if not sw_ok:
+                    health_issues = [
+                        f"post-switch readback mismatch: profile={sw_prof or '<empty>'}, "
+                        f"current={sw_curr or '<empty>'}, want={target_gen}"
+                    ]
+                else:
+                    health_issues = self._wait_switch_health(
+                        host,
+                        soft_deadline=soft_deadline,
+                        active_before=gamebox_active_before,
+                    )
+            else:
+                health_issues = [
                     f"switch-to-configuration rc={sw_res.rc}: {first_reason_line(sw_res.stdout, sw_res.stderr)}"
                 ]
-            )
 
             if sw_res.rc != 0 or health_issues:
-                # Auto-rollback to PREV_GEN
-                if host == "gamebox":
-                    self._ssh_cmd(
-                        ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
-                        timeout=60.0,
-                    )
+                # Auto-rollback to PREV_GEN (or restore profile to live /run/current-system
+                # if the forward switch never acquired the lock, since nothing was
+                # activated and the bootloader was not touched).
+                forward_never_locked = set_res.rc == 0 and self._is_switch_lock_error(sw_res)
+                if forward_never_locked:
+                    rb_target = self._read_link_target(host, self.cfg.current_system_path) or current_gen
+                    if host == "gamebox":
+                        rb_set = self._ssh_cmd(
+                            ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", rb_target],
+                            timeout=60.0,
+                        )
+                    else:
+                        rb_set = self.runner.run(
+                            ["nix-env", "-p", self.cfg.system_profile_path, "--set", rb_target],
+                            timeout=60.0,
+                        )
+                    rb_sw = rb_set
                 else:
-                    self.runner.run(
-                        ["nix-env", "-p", self.cfg.system_profile_path, "--set", current_gen],
-                        timeout=60.0,
+                    rb_target = current_gen
+                    if host == "gamebox":
+                        rb_set = self._ssh_cmd(
+                            ["sudo", "nix-env", "-p", self.cfg.system_profile_path, "--set", rb_target],
+                            timeout=60.0,
+                        )
+                    else:
+                        rb_set = self.runner.run(
+                            ["nix-env", "-p", self.cfg.system_profile_path, "--set", rb_target],
+                            timeout=60.0,
+                        )
+                    rb_sw = (
+                        self._run_switch_to_configuration(host, rb_target)
+                        if rb_set.rc == 0
+                        else rb_set
                     )
-                self._run_switch_to_configuration(host, current_gen)
+
+                rb_verified, rb_prof, rb_curr = self._verify_switched_gen(host, rb_target)
+                rb_complete = rb_set.rc == 0 and rb_sw.rc == 0 and rb_verified
                 profile_switched = False
                 self._remove_target_artifacts(host)
                 do_unwind()
                 detail = "; ".join(health_issues)
+                if rb_complete:
+                    reason = f"switch_rolled_back: {detail}"
+                    alert_key = f"{week}-{host}-switch_rolled_back"
+                    alert_msg = f"weekly-reboot {host} rolled back to {rb_target}: {detail}"
+                else:
+                    manual_cmd = (
+                        f"sudo nix-env -p {self.cfg.system_profile_path} --set {rb_target} && "
+                        f"sudo {rb_target}/bin/switch-to-configuration switch"
+                    )
+                    rb_detail = (
+                        f"rb_set_rc={rb_set.rc}, rb_sw_rc={rb_sw.rc}, "
+                        f"profile={rb_prof or '<empty>'}, current={rb_curr or '<empty>'}, want={rb_target}"
+                    )
+                    reason = f"rollback_incomplete: {rb_detail}; trigger={detail}"
+                    alert_key = f"{week}-{host}-rollback_incomplete"
+                    alert_msg = (
+                        f"weekly-reboot {host} ROLLBACK INCOMPLETE ({rb_detail}; trigger: {detail}). "
+                        f"Manual fix: {manual_cmd}"
+                    )
                 try:
                     self.store.write_host_state(
                         host,
@@ -2977,16 +3037,12 @@ class WeeklyReboot:
                         rev=rev,
                         prev_gen=current_gen,
                         target_gen=target_gen,
-                        reason=f"switch_rolled_back: {detail}",
+                        reason=reason,
                     )
                 except GitHubApiError:
                     pass
                 wrote_terminal_state = True
-                self.alerts.send(
-                    f"{week}-{host}-switch_rolled_back",
-                    f"weekly-reboot {host} rolled back to {current_gen}: {detail}",
-                    severity="error",
-                )
+                self.alerts.send(alert_key, alert_msg, severity="error")
                 return 1
 
             profile_switched = False
