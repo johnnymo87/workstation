@@ -116,10 +116,13 @@ lib.mkIf isGamebox {
     Install.WantedBy = [ "default.target" ];
   };
 
-  # As on devbox (home.devbox.nix explains the store.options).
+  # As on devbox (home.devbox.nix explains the store.options), but collecting
+  # the store is heavy disk work, so not at midnight, and only while idle.
+  systemd.user.services.home-manager-auto-expire.Service.ExecCondition =
+    "/run/current-system/sw/bin/gamebox-idle --wait 3600";
   services.home-manager.autoExpire = {
     enable = true;
-    frequency = "daily";
+    frequency = "*-*-* 09:00:00 UTC";
     timestamp = "-7 days";
     store.cleanup = true;
     store.options = "--delete-older-than 7d";
