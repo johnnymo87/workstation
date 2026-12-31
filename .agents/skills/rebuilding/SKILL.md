@@ -1,6 +1,6 @@
 ---
 name: rebuilding
-description: How to apply configuration changes to NixOS hosts (devbox, cloudbox) and the macOS host (home-switch with no root, darwin-switch inside an Admin By Request window). Use when you need to rebuild the system, reboot a host after a kernel update, apply home-manager changes, or recover from issues.
+description: How to apply configuration changes to NixOS hosts (devbox, cloudbox, gamebox) and the macOS host (home-switch with no root, darwin-switch inside an Admin By Request window). Use when you need to rebuild the system, reboot a host after a kernel update, apply home-manager changes, or recover from issues.
 ---
 
 # Rebuilding NixOS Hosts
@@ -13,7 +13,7 @@ description: How to apply configuration changes to NixOS hosts (devbox, cloudbox
 cat /etc/hostname
 ```
 
-This returns `devbox`, `cloudbox`, or another hostname. **Use the matching flake target.** Applying the wrong target overwrites system identity, secrets paths, and service configs — and can brick the machine.
+This returns `devbox`, `cloudbox`, `gamebox`, or another hostname. **Use the matching flake target.** Applying the wrong target overwrites system identity, secrets paths, and service configs — and can brick the machine.
 
 There are NixOS activation guards that will abort if you use the wrong target, but **do not rely on them as a substitute for checking first.**
 
@@ -23,6 +23,9 @@ There are NixOS activation guards that will abort if you use the wrong target, b
 |----------|---------------|--------------|
 | `devbox` | `sudo nixos-rebuild switch --flake .#devbox` | `home-manager switch --flake .#dev` |
 | `cloudbox` | `sudo nixos-rebuild switch --flake .#cloudbox` | `home-manager switch --flake .#cloudbox` |
+| `gamebox` | `sudo nixos-rebuild switch --flake .#gamebox` (x86_64: build it on gamebox) | `home-manager switch --flake .#gamebox` |
+
+**gamebox** also runs CI jobs and game streams: switch only when `gamebox-idle` exits 0 (`--wait SECONDS` waits for it; see `predicting-switch-restarts`).
 
 **macOS** splits the same way as the NixOS hosts, with one extra constraint:
 the Mac has no local admin, so root exists only inside an **Admin By Request**
@@ -212,7 +215,7 @@ stack is down. If nobody answers, stop it by hand from
    curator run is live, and 1 if AgentOS did not stop cleanly).
 
 **Why `cfp-prefetch` (NixOS hosts).** The system closures contain
-claude-failover-proxy (cloudbox) and cfp-shaper (devbox), whose binaries are
+claude-failover-proxy (cloudbox) and cfp-shaper (devbox, gamebox), whose binaries are
 release assets of a PRIVATE repo, and `ask-question` and `teamclaude`, whose
 sources are `fetchFromGitHub` trees of PRIVATE repos (`chatgpt-relay`,
 `teamclaude-private`; listed in `passthru.privateTrees`). The nix-daemon carries **no** GitHub token
@@ -295,7 +298,7 @@ After editing files in `users/dev/` or `assets/`:
 ```bash
 cd ~/projects/workstation
 hostname=$(cat /etc/hostname)
-# devbox uses #dev, cloudbox uses #cloudbox
+# devbox uses #dev, cloudbox and gamebox use their own hostname
 if [ "$hostname" = "devbox" ]; then
   home-manager switch --flake .#dev
 else
@@ -320,7 +323,7 @@ sudo nixos-rebuild switch --flake ".#$(hostname)"
 sudo systemctl restart goose-serve.service   # REQUIRED if changes must take effect before nightly reset
 ```
 
-Otherwise, changes are picked up at the next nightly reset (03:00 EDT) or during a goose-cutover deploy.
+Otherwise, changes are picked up at the next nightly reset (03:00 EDT; gamebox: 10:00 UTC) or during a goose-cutover deploy.
 
 ## Verifying a Nix-Built Script Before You Deploy It
 

@@ -62,6 +62,36 @@ lib.mkIf isGamebox {
     honkPkg
   ];
 
+  # DoltHub push/pull credential for `bd` (home.devbox.nix explains it).
+  home.activation.deployDoltCreds = lib.hm.dag.entryAfter [ "writeBoundary" "linkGeneration" ] ''
+    set -euo pipefail
+
+    keyid="6fnahnt9ls5iud8ac4eulmqf535p13co1jcjrluch86ve"
+    secret="/run/secrets/dolthub_jwk"
+
+    if [ ! -r "$secret" ]; then
+      echo "deployDoltCreds: skipping (sops secret not available)"
+    else
+      creds_dir="$HOME/.dolt/creds"
+      mkdir -p "$creds_dir"
+
+      tmp="$(mktemp "$creds_dir/$keyid.jwk.tmp.XXXXXX")"
+      cat "$secret" > "$tmp"
+      mv "$tmp" "$creds_dir/$keyid.jwk"
+      chmod 600 "$creds_dir/$keyid.jwk"
+
+      # Point dolt at this credential without dropping any other config keys.
+      cfg="$HOME/.dolt/config_global.json"
+      existing="{}"
+      [ -f "$cfg" ] && existing="$(cat "$cfg")"
+      ctmp="$(mktemp "$HOME/.dolt/config_global.json.tmp.XXXXXX")"
+      printf '%s' "$existing" | ${pkgs.jq}/bin/jq --arg k "$keyid" '.["user.creds"] = $k' > "$ctmp"
+      mv "$ctmp" "$cfg"
+
+      echo "deployDoltCreds: dolt credential deployed"
+    fi
+  '';
+
   # gh in dev's shells. goose's tool shells get it from goose-serve's environment.
   programs.bash.initExtra = lib.mkAfter ''
     if [ -r /run/secrets/github_api_token ]; then

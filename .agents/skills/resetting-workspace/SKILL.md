@@ -70,6 +70,8 @@ Concurrent runs are blocked by `flock /tmp/reset-workspace.lock`.
 
 `systemd.services.nightly-restart-background` invokes `reset-workspace --yes` at 3 AM EDT daily. It runs as user `dev` with `TMUX_TMPDIR=/tmp`.
 
+**gamebox** resets at 10:00 UTC instead, and only when `gamebox-idle` exits 0 (no stream, game or CI job running).
+
 To inspect:
 ```bash
 systemctl list-timers nightly-restart-background
