@@ -946,6 +946,26 @@ def _run_pong_probe(runner: Runner, *, step_label: str = "D8", poll: bool = True
         raise RuntimeError(f"PONG not in honk output: {res_t.stdout}")
 
 
+def _stall_watch_enabled(runner: Runner) -> bool:
+    """sync only: GOOSE_CUTOVER_STALL_WATCH=0 on a host with no stall-watch units (gamebox)."""
+    return runner.get_env("GOOSE_CUTOVER_STALL_WATCH") != "0"
+
+
+def _stop_stall_watch(runner: Runner) -> bool:
+    """Stop stall-watch and wait up to 10 min for its service to go idle; False if it never did."""
+    runner.run(["systemctl", "--user", "stop", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=True)
+    for _ in range(300):
+        res = runner.run(["systemctl", "--user", "is-active", "stall-watch.service"], user="dev", check=False)
+        if res.stdout.strip() not in ("active", "activating", "reloading"):
+            return True
+        runner.sleep(2)
+    return False
+
+
+def _start_stall_watch(runner: Runner) -> None:
+    runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
+
+
 def _wait_for_stall_watch_tick(runner: Runner, goose_restart_time: float, *, step_label: str = "D8") -> None:
     runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=True)
 
@@ -2024,6 +2044,9 @@ def run_sync(
     host = runner.get_env("GOOSE_CUTOVER_HOST") or "host"
     system = runner.get_env("GOOSE_CUTOVER_SYSTEM") or "aarch64-linux"
     start_wait = runner.now()
+    stall_watch = _stall_watch_enabled(runner)
+    if not stall_watch:
+        log("S1", "GOOSE_CUTOVER_STALL_WATCH=0: no stall-watch on this host; not stopping, waiting for or checking it")
 
     log("S1", "Checking current goose-link target")
     res_status = runner.run(["goose-link", "status"], check=True)
@@ -2149,23 +2172,7 @@ def run_sync(
                     try:
                         with runner.hold_dev_lock("/run/user/1000/pull-workstation.lock"):
                             try:
-                                runner.run(
-                                    ["systemctl", "--user", "stop", "stall-watch.timer", "stall-watch-wake.path"],
-                                    user="dev",
-                                    check=True,
-                                )
-
-                                stopped = False
-                                for _ in range(300):
-                                    res_sw = runner.run(
-                                        ["systemctl", "--user", "is-active", "stall-watch.service"],
-                                        user="dev",
-                                        check=False,
-                                    )
-                                    if res_sw.stdout.strip() not in ("active", "activating", "reloading"):
-                                        stopped = True
-                                        break
-                                    runner.sleep(2)
+                                stopped = _stop_stall_watch(runner) if stall_watch else True
 
                                 if not stopped:
                                     log("S2", "stall-watch.service failed to stop within 10 min; pre-flip refusal")
@@ -2251,10 +2258,11 @@ def run_sync(
                                 runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
                                 _run_pong_probe(runner, step_label="S4", poll=True, max_polls=20 if nightly else 100)
 
-                                log("S4", "Checking stall-watch post-restart tick")
-                                sync_state["step"] = "stall-watch-check"
-                                runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
-                                _wait_for_stall_watch_tick(runner, restarted_goose_time, step_label="S4")
+                                if stall_watch:
+                                    log("S4", "Checking stall-watch post-restart tick")
+                                    sync_state["step"] = "stall-watch-check"
+                                    runner.write_file(SYNC_STATE_PATH, json.dumps(sync_state))
+                                    _wait_for_stall_watch_tick(runner, restarted_goose_time, step_label="S4")
 
                                 log("S4", "Sync successful")
                                 sync_state = {
@@ -2297,11 +2305,13 @@ def run_sync(
                     except BlockingIOError:
                         log("S2", "pull-workstation.lock busy; retrying")
                         blockers["pull-workstation.lock busy"] = blockers.get("pull-workstation.lock busy", 0) + 1
-                        runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
+                        if stall_watch:
+                            _start_stall_watch(runner)
                         runner.sleep(30)
                         continue
                     finally:
-                        runner.run(["systemctl", "--user", "start", "stall-watch.timer", "stall-watch-wake.path"], user="dev", check=False)
+                        if stall_watch:
+                            _start_stall_watch(runner)
 
             except BlockingIOError:
                 log("S2", "reset-workspace.lock busy; retrying")

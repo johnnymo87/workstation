@@ -99,9 +99,9 @@ in
     after = [ "network-online.target" "cfp-shaper.service" ];
 
     # Bouncing kills in-flight turns, so do NOT restart on unrelated rebuilds.
-    # This host has no nightly reset: a changed environment, or a new or rotated
-    # secret, reaches goose and its tool shells only at the weekly reboot or
-    # `sudo systemctl restart goose-serve`.
+    # A changed environment, or a new or rotated secret, reaches goose and its
+    # tool shells at the nightly reset (nightly-reset.nix: only when the host is
+    # idle), the weekly reboot or `sudo systemctl restart goose-serve`.
     restartIfChanged = false;
 
     # Full path so goose's tool shells find the system and profile packages.
@@ -191,9 +191,9 @@ in
 
         # The APPROVED goose, not the pin: /var/lib/goose/current (L6,
         # modules/goose-current.nix). A merged pkgs/goose bump does not reach
-        # this serve until `sudo goose-link pinned` moves the link (gamebox has no
-        # goose-cutover), so a reboot or crash restart reruns the binary that was
-        # running. `goose-link status` compares it to the pin.
+        # this serve until the nightly goose-cutover sync moves the link (or
+        # `sudo goose-link pinned` does), so a reboot or crash restart reruns the
+        # binary that was running. `goose-link status` compares it to the pin.
         goose=/var/lib/goose/current/bin/goose
         if [ ! -x "$goose" ]; then
           echo "goose-serve: $goose missing or not executable (see modules/goose-current.nix; sudo goose-link status)" >&2

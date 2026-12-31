@@ -6,10 +6,14 @@ let
   driftAlert = pkgs.callPackage ../pkgs/opencode-drift-alert { };
   hostName = config.networking.hostName;
   probeModel =
-    if hostName == "devbox" then "claude-haiku-5-5"
+    if hostName == "devbox" || hostName == "gamebox" then "claude-haiku-5-5"
     else "claude-haiku-4-5@20251001";
+  # gamebox runs no stall-watch, so sync neither stops nor checks it, and it
+  # builds for its own platform (the others default to aarch64-linux).
+  stallWatch = hostName != "gamebox";
   goose-cutover = pkgs.callPackage ../pkgs/goose-cutover {
-    inherit goose-link driftAlert hostName probeModel;
+    inherit goose-link driftAlert hostName probeModel stallWatch;
+    system = if stallWatch then null else pkgs.stdenv.hostPlatform.system;
     cfp-prefetch = pkgs.callPackage ../pkgs/cfp-prefetch { };
     turn-cut-notice = pkgs.callPackage ../pkgs/turn-cut-notice { };
   };
@@ -25,6 +29,17 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${goose-cutover}/bin/goose-cutover --run %i";
+      WorkingDirectory = "/var/lib/goose-cutover";
+      PrivateTmp = false;
+      TimeoutStartSec = "5h";
+      TimeoutStopSec = "15min";
+      # devbox/cloudbox: the probe peaked at 8G + 2.9G swap under an 8G cap (dry run 2026-11-22).
+      # gamebox sync only fetches a pinned goose, copies sessions.db and probes, and shares the
+      # PC with a game and CI.
+      MemoryMax = if hostName == "gamebox" then "4G" else "16G";
+      MemorySwapMax = "0"; # fail loudly (OnFailure) rather than thrash in swap for up to 5h
+      StateDirectory = "goose-cutover";
+    } // lib.optionalAttrs stallWatch {
       ExecStopPost = "${pkgs.writeShellScript "goose-cutover-exec-stop-post" ''
         set -u
         # By the time ExecStopPost runs, our own goose-cutover process has already exited
@@ -36,13 +51,6 @@ in
         fi
         ${pkgs.util-linux}/bin/runuser -u dev -- env XDG_RUNTIME_DIR=/run/user/1000 ${pkgs.systemd}/bin/systemctl --user start stall-watch.timer stall-watch-wake.path
       ''}";
-      WorkingDirectory = "/var/lib/goose-cutover";
-      PrivateTmp = false;
-      TimeoutStartSec = "5h";
-      TimeoutStopSec = "15min";
-      MemoryMax = "16G"; # the probe peaked at 8G + 2.9G swap under an 8G cap (dry run 2026-11-22)
-      MemorySwapMax = "0"; # fail loudly (OnFailure) rather than thrash in swap for up to 5h
-      StateDirectory = "goose-cutover";
     };
   };
 
