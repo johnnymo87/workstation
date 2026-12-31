@@ -2669,8 +2669,9 @@ lib.mkMerge [
       # it off -- a plain `container prune` would delete dev-postgres-1, its
       # volume would dangle unbound, and the next `compose up --no-recreate`
       # would build a fresh Postgres on a fresh volume. No volume is deleted
-      # and the ledger is gone anyway. That is why 4c-2 and 4c-3 carry
-      # `label!=com.docker.compose.project` rather than relying on the
+      # and the ledger is gone anyway. That is why 4c-2 skips compose-owned
+      # containers explicitly (alongside `lgtm-pin`) and 4c-3 carries
+      # `label!=com.docker.compose.project`, rather than relying on the
       # containers happening to be running at 03:00.
       #
       # THE IMAGE PRUNE IS GATED ON DISK PRESSURE, and that gate is not
@@ -2791,10 +2792,56 @@ lib.mkMerge [
                    --filter label=org.testcontainers=true 2>/dev/null || true)
 
         # 4c-2. Stopped containers. Before images, per ORDER above.
-        docker_prune_step "stopped containers" \
-          "$docker_bin" container prune -f \
-          --filter "until=''${DOCKER_CONTAINER_AGE_HOURS}h" \
-          --filter 'label!=com.docker.compose.project'
+        #
+        # SWEPT BY HAND, not by `docker container prune --filter label!=...`.
+        # MEASURED ON CLOUDBOX 2026-12-31 (moby 29.10.2): passing two
+        # `--filter 'label!=...'` flags to `container prune` only excludes
+        # containers carrying BOTH labels -- a container with only
+        # `com.docker.compose.project` OR only `lgtm-pin` is deleted.
+        # `lgtm-mono` pins its port-test and rollback images via persistent
+        # stopped (`Created`) containers labelled `lgtm-pin=1`, so we must
+        # protect both label families independently. Uses `docker rm` without
+        # `-f` (refuses to kill a container that started between ps and rm)
+        # and without `-v` (never touches volumes).
+        local stopped_ids stopped_removed=0 rm_out
+        if ! stopped_ids=$("$docker_bin" ps -aq \
+                             --filter status=created \
+                             --filter status=exited \
+                             --filter status=dead 2>&1); then
+          log "WARN: failed to list stopped containers: $stopped_ids"
+        else
+          while read -r id; do
+            [ -n "$id" ] || continue
+            info=$("$docker_bin" inspect "$id" \
+              --format '{{.Created}}|{{json .Config.Labels}}' 2>/dev/null || true)
+            if [ -z "$info" ]; then
+              log "WARN: skipping stopped container $id, docker inspect returned nothing"
+              continue
+            fi
+            created=''${info%%|*}
+            labels=''${info#*|}
+            created_epoch=$(date -d "$created" +%s 2>/dev/null || echo 0)
+            if [ "''${created_epoch:-0}" -le 0 ]; then
+              log "WARN: skipping stopped container $id, unparseable creation time: $created"
+              continue
+            fi
+            age_hours=$(( (now - created_epoch) / 3600 ))
+            if [ "$age_hours" -lt "$DOCKER_CONTAINER_AGE_HOURS" ]; then
+              continue
+            fi
+            case "$labels" in
+              *'"com.docker.compose.project":'*|*'"lgtm-pin":'*)
+                continue
+                ;;
+            esac
+            if rm_out=$("$docker_bin" rm "$id" 2>&1); then
+              stopped_removed=$((stopped_removed + 1))
+            else
+              log "WARN: failed to remove stopped container $id: $rm_out"
+            fi
+          done <<<"$stopped_ids"
+          log "Docker stopped containers swept: ''${stopped_removed} removed"
+        fi
 
         # 4c-3. Unreferenced images. `-a` only under disk pressure: without it
         # a merely-dangling prune leaves the 98% behind, since these are

@@ -152,26 +152,39 @@ case "${1:-}" in
     ;;
   ps)
     # Reproduce the real daemon: `ps` rejects an `until` filter.
+    mode="tc"
     for arg in "$@"; do
       case "$arg" in
         until=*) echo "Error response from daemon: invalid filter 'until'" >&2; exit 1 ;;
+        status=*) mode="stopped" ;;
       esac
     done
-    cut -f1 "$FAKE_DOCKER_CONTAINERS"
+    if [ "$mode" = "stopped" ]; then
+      if [ "${FAKE_DOCKER_PS_STOPPED_FAILS:-0}" = 1 ]; then
+        echo "Cannot connect to the Docker daemon" >&2
+        exit 1
+      fi
+      [ -n "${FAKE_DOCKER_STOPPED_CONTAINERS:-}" ] && cut -f1 "$FAKE_DOCKER_STOPPED_CONTAINERS"
+    else
+      cut -f1 "$FAKE_DOCKER_CONTAINERS"
+    fi
     exit 0
     ;;
   inspect)
     want="$2"
-    while IFS=$'\t' read -r id created labels; do
-      [ "$id" = "$want" ] || continue
-      [ "$created" = "__INVISIBLE__" ] && exit 1
-      printf '%s|%s\n' "$created" "$labels"
-      exit 0
-    done < "$FAKE_DOCKER_CONTAINERS"
+    for f in "$FAKE_DOCKER_CONTAINERS" "${FAKE_DOCKER_STOPPED_CONTAINERS:-}"; do
+      [ -n "$f" ] && [ -f "$f" ] || continue
+      while IFS=$'\t' read -r id created labels; do
+        [ "$id" = "$want" ] || continue
+        [ "$created" = "__INVISIBLE__" ] && exit 1
+        printf '%s|%s\n' "$created" "$labels"
+        exit 0
+      done < "$f"
+    done
     exit 1
     ;;
   rm)
-    target="${3:-}"
+    target="${!#}"
     if [ "$target" = "${FAKE_DOCKER_RM_FAILS:-}" ]; then
       echo "Error response from daemon: cannot remove" >&2
       exit 1
@@ -356,10 +369,10 @@ fi
 # ---------------------------------------------------------------------------
 # Prune steps: which ones run, in what order, with what filters.
 # ---------------------------------------------------------------------------
-if grep -q '^container prune .*--filter until=' "$calls"; then
-  pass "prunes stopped containers with an until filter"
+if grep -q '^ps -aq --filter status=created --filter status=exited --filter status=dead$' "$calls"; then
+  pass "lists stopped containers (created/exited/dead) for per-container sweep"
 else
-  fail "prunes stopped containers with an until filter" \
+  fail "lists stopped containers (created/exited/dead) for per-container sweep" \
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
@@ -367,18 +380,6 @@ if grep -qE '^image prune -af .*--filter until=' "$calls"; then
   pass "prunes images with -a and an until filter"
 else
   fail "prunes images with -a and an until filter" \
-       "calls: $(tr '\n' ' ' < "$calls")"
-fi
-
-# THE SECOND HALF OF "COMPOSE OWNERSHIP WINS". 4c-1's per-container check
-# protects only containers carrying BOTH labels; the bulk prunes need their
-# own exclusion or they delete a compose stack that is merely stopped. The
-# aigateway dev stack's Postgres keeps its ledger in an ANONYMOUS volume, so
-# deleting the container orphans the data even though no volume is pruned.
-if grep -q "^container prune .*label!=com.docker.compose.project" "$calls"; then
-  pass "excludes compose-owned containers from the bulk container prune"
-else
-  fail "excludes compose-owned containers from the bulk container prune" \
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
@@ -406,17 +407,113 @@ else
        "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
-# ORDER IS LOAD-BEARING: a stopped container pins its image, so pruning
-# containers second under-reclaims by exactly one image per stale container
-# (21 of them on the day this was written).
-container_line=$(grep -n '^container prune' "$calls" | head -1 | cut -d: -f1)
+# ORDER IS LOAD-BEARING: a stopped container pins its image, so sweeping
+# stopped containers second under-reclaims by exactly one image per stale
+# container (21 of them on the day this was written).
+container_line=$(grep -n '^ps -aq --filter status=created' "$calls" | head -1 | cut -d: -f1)
 image_line=$(grep -n '^image prune' "$calls" | head -1 | cut -d: -f1)
 if [ -n "$container_line" ] && [ -n "$image_line" ] && \
    [ "$container_line" -lt "$image_line" ]; then
-  pass "prunes containers BEFORE images"
+  pass "sweeps stopped containers BEFORE pruning images"
 else
-  fail "prunes containers BEFORE images" \
-       "container prune at line ${container_line:-none}, image prune at ${image_line:-none}"
+  fail "sweeps stopped containers BEFORE pruning images" \
+       "stopped-container sweep at line ${container_line:-none}, image prune at ${image_line:-none}"
+fi
+
+# ---------------------------------------------------------------------------
+# Stopped-container sweep (4c-2): protects both compose and lgtm-pin=1.
+#
+# Measured on cloudbox 2026-12-31 (moby 29.10.2): `docker container prune`
+# with two `--filter 'label!=...'` flags only keeps containers carrying BOTH
+# labels, deleting compose-only and lgtm-pin-only containers alike.
+# ---------------------------------------------------------------------------
+stopped_fixture="$tmpdir/stopped-containers.tsv"
+{
+  printf 'stopped_old\t%s\t%s\n'        "$(hours_ago 200)" '{}'
+  printf 'stopped_boundary\t%s\t%s\n'   "$(hours_ago 169)" 'null'
+  printf 'stopped_fresh\t%s\t%s\n'      "$(hours_ago 24)"  '{}'
+  printf 'stopped_compose\t%s\t%s\n'    "$(hours_ago 200)" '{"com.docker.compose.project":"dev"}'
+  printf 'stopped_lgtm_pin\t%s\t%s\n'   "$(hours_ago 200)" '{"lgtm-pin":"1"}'
+  printf 'stopped_both_pins\t%s\t%s\n'  "$(hours_ago 200)" '{"com.docker.compose.project":"dev","lgtm-pin":"1"}'
+  printf 'stopped_undateable\tnot-a-timestamp\t%s\n'       '{}'
+  printf 'stopped_invisible\t__INVISIBLE__\t%s\n'          '{}'
+} > "$stopped_fixture"
+
+run_harness "$fixture" FAKE_DOCKER_STOPPED_CONTAINERS="$stopped_fixture"
+
+if removed stopped_old && removed stopped_boundary; then
+  pass "removes stopped containers past DOCKER_CONTAINER_AGE_HOURS (including null labels)"
+else
+  fail "removes stopped containers past DOCKER_CONTAINER_AGE_HOURS (including null labels)" \
+       "rm log: $(tr '\n' ' ' < "$rm_log")"
+fi
+
+if grep -Fqx 'rm stopped_old' "$calls" && ! grep -Fqx 'rm -fv stopped_old' "$calls"; then
+  pass "removes stopped containers with plain docker rm (no -f, no -v)"
+else
+  fail "removes stopped containers with plain docker rm (no -f, no -v)" \
+       "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+if removed stopped_fresh; then
+  fail "KEEPS a stopped container younger than DOCKER_CONTAINER_AGE_HOURS" \
+       "24h stopped container was removed under 168h threshold"
+else
+  pass "KEEPS a stopped container younger than DOCKER_CONTAINER_AGE_HOURS"
+fi
+
+if removed stopped_compose; then
+  fail "KEEPS a stopped compose-owned container" \
+       "the aigateway dev stack would have been destroyed"
+else
+  pass "KEEPS a stopped compose-owned container"
+fi
+
+if removed stopped_lgtm_pin; then
+  fail "KEEPS a stopped lgtm-pin container" \
+       "lgtm-mono port-test and rollback image pins would have been destroyed"
+else
+  pass "KEEPS a stopped lgtm-pin container"
+fi
+
+if removed stopped_both_pins; then
+  fail "KEEPS a stopped container carrying both compose and lgtm-pin labels"
+else
+  pass "KEEPS a stopped container carrying both compose and lgtm-pin labels"
+fi
+
+if removed stopped_undateable || removed stopped_invisible; then
+  fail "KEEPS stopped containers that are unparseable or invisible to inspect" \
+       "rm log: $(tr '\n' ' ' < "$rm_log")"
+else
+  pass "KEEPS stopped containers that are unparseable or invisible to inspect"
+fi
+
+run_harness "$fixture" FAKE_DOCKER_STOPPED_CONTAINERS="$stopped_fixture" DOCKER_CONTAINER_AGE_HOURS=12
+if removed stopped_fresh; then
+  pass "DOCKER_CONTAINER_AGE_HOURS is honoured from the environment"
+else
+  fail "DOCKER_CONTAINER_AGE_HOURS is honoured from the environment" \
+       "24h stopped container survived a 12h threshold"
+fi
+
+run_harness "$fixture" FAKE_DOCKER_STOPPED_CONTAINERS="$stopped_fixture" FAKE_DOCKER_RM_FAILS=stopped_old
+if grep -q 'WARN: failed to remove stopped container stopped_old: Error response' "$out" && \
+   removed stopped_boundary && grep -q '^image prune' "$calls"; then
+  pass "a failing rm on a stopped container is logged and later steps still run"
+else
+  fail "a failing rm on a stopped container is logged and later steps still run" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
+fi
+
+run_harness "$fixture" FAKE_DOCKER_STOPPED_CONTAINERS="$stopped_fixture" FAKE_DOCKER_PS_STOPPED_FAILS=1
+if grep -q 'WARN: failed to list stopped containers: Cannot connect' "$out" && \
+   ! grep -q 'Docker stopped containers swept: 0 removed' "$out" && \
+   grep -q '^image prune' "$calls"; then
+  pass "a failing stopped-container listing is logged (not reported as 0 removed) and later steps still run"
+else
+  fail "a failing stopped-container listing is logged (not reported as 0 removed) and later steps still run" \
+       "output: $(tr '\n' ' ' < "$out")" "calls: $(tr '\n' ' ' < "$calls")"
 fi
 
 if grep -q 'build cache pruned: Total:' "$out"; then
@@ -441,6 +538,13 @@ if grep -q 'system prune' <<<"$shipped_4c"; then
        "system prune is a blanket that reaches volumes and networks"
 else
   pass "NEVER runs system prune"
+fi
+
+if grep -q 'container prune' <<<"$shipped_4c"; then
+  fail "NEVER runs container prune (moby 29.10.2 ORs multiple label!= filters)" \
+       "multiple label!= filters on container prune delete compose-only and lgtm-pin-only containers"
+else
+  pass "NEVER runs container prune (moby 29.10.2 ORs multiple label!= filters)"
 fi
 
 # Pins fact 1 in the header: `ps` must not be handed an `until` filter, which
@@ -488,9 +592,9 @@ fi
 
 # A docker hiccup at 03:00 must not abort the steps after it -- including
 # cleanup_opencode_wal, which runs next in the real script.
-run_harness "$fixture" FAKE_DOCKER_PRUNE_FAILS=container
-if grep -q 'WARN: docker stopped containers prune failed' "$out" && \
-   grep -q '^image prune' "$calls"; then
+run_harness "$fixture" FAKE_DOCKER_PRUNE_FAILS=image
+if grep -q 'WARN: docker images .* prune failed' "$out" && \
+   grep -q '^builder prune' "$calls"; then
   pass "a failing prune is logged and the later steps still run"
 else
   fail "a failing prune is logged and the later steps still run" \

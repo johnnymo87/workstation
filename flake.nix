@@ -1767,15 +1767,15 @@
         cd ${self}
         export HOME="$TMPDIR"
         bash users/dev/test-disk-cleanup-docker.sh 2>&1 | tee "$TMPDIR/dcd.txt"
-        grep -q '^=== 41 passed, 0 failed ===' "$TMPDIR/dcd.txt" || {
-          echo "GATE FAILURE: disk-cleanup docker suite did not reach its 41/0 tally." >&2
+        grep -q '^=== 51 passed, 0 failed ===' "$TMPDIR/dcd.txt" || {
+          echo "GATE FAILURE: disk-cleanup docker suite did not reach its 51/0 tally." >&2
           exit 1
         }
         # Pinned, following checks.oc-auto-attach: the tally is printed by the
         # suite, so one gutted to three assertions still prints a truthful
         # "3 passed, 0 failed". The count is what makes deletion visible.
-        [ "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")" = 41 ] || {
-          echo "GATE FAILURE: expected 41 'PASS' lines, got" \
+        [ "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")" = 51 ] || {
+          echo "GATE FAILURE: expected 51 'PASS' lines, got" \
                "$(grep -c '^PASS  ' "$TMPDIR/dcd.txt")." >&2
           exit 1
         }
