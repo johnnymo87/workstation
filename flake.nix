@@ -38,11 +38,6 @@
     # depends on. Everything else stays on the stable nixpkgs above.
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Used ONLY by overlays/cloudflared.nix, for the Go 1.27.3 toolchain the
-    # cloudflared security release needs. Locked separately from
-    # nixpkgs-unstable so bumping one never moves the other.
-    nixpkgs-cloudflared.url = "github:NixOS/nixpkgs/nixos-unstable";
-
     honk = {
       url = "github:johnnymo87/honk";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -51,21 +46,13 @@
 
   outputs = { self, nixpkgs, home-manager, nix-darwin, disko, sops-nix, devenv, honk, ... }@inputs:
   let
-    # cloudflared security release; see overlays/cloudflared.nix. Applied to
-    # every package set that provides cloudflared: pkgsFor (standalone
-    # home-manager on every host), the devbox NixOS system (the tunnel
-    # connector), and the darwin system.
-    cloudflaredOverlay = import ./overlays/cloudflared.nix {
-      inherit (inputs) nixpkgs-cloudflared;
-    };
-
     antigravityCliOverlay = import ./overlays/antigravity-cli.nix;
 
     # Centralized pkgs definition to prevent drift
     pkgsFor = system: import nixpkgs {
       inherit system;
       config.allowUnfree = true;
-      overlays = [ cloudflaredOverlay antigravityCliOverlay ];
+      overlays = [ antigravityCliOverlay ];
     };
 
     devboxSystem = "aarch64-linux";
@@ -4138,7 +4125,6 @@
         devenvPkg = devenv.packages.${devboxSystem}.devenv;
       };
       modules = [
-        { nixpkgs.overlays = [ cloudflaredOverlay ]; }
         disko.nixosModules.disko
         sops-nix.nixosModules.sops
         ./hosts/devbox/configuration.nix
@@ -4342,7 +4328,7 @@
     darwinConfigurations.${mac.hostname} = nix-darwin.lib.darwinSystem {
       specialArgs = { inherit inputs mac; };
       modules = [
-        { nixpkgs.overlays = [ cloudflaredOverlay antigravityCliOverlay ]; }
+        { nixpkgs.overlays = [ antigravityCliOverlay ]; }
         ./hosts/Y0FMQX93RR-2/configuration.nix
       ];
     };
