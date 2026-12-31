@@ -2816,6 +2816,45 @@ class TestSyncNightly(unittest.TestCase):
         st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
         self.assertEqual(st["phase"], "synced")
 
+    def _stall_watch_calls(self, runner):
+        return [c["argv"] for c in runner.calls if any("stall-watch" in a for a in c["argv"])]
+
+    def test_sync_default_uses_stall_watch(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        calls = self._stall_watch_calls(runner)
+        self.assertTrue(any(c[:3] == ["systemctl", "--user", "stop"] for c in calls))
+        self.assertTrue(any(c[:3] == ["systemctl", "--user", "start"] for c in calls))
+        self.assertTrue(any(c[0] == "journalctl" for c in calls))
+
+    def test_sync_without_stall_watch_issues_no_stall_watch_command(self):
+        runner, old_target, cand = self._setup_sync_runner()
+        runner.env["GOOSE_CUTOVER_STALL_WATCH"] = "0"
+        rc = goose_cutover.main(["--run", "sync-nightly-1"], runner=runner)
+        self.assertEqual(rc, 0)
+        st = json.loads(runner.files[goose_cutover.SYNC_STATE_PATH])
+        self.assertEqual(st["phase"], "synced")
+        self.assertEqual(self._stall_watch_calls(runner), [])
+        self.assertTrue(any(c["argv"][:3] == ["systemctl", "restart", "goose-serve"] for c in runner.calls))
+
+    def test_sync_rollback_without_stall_watch_issues_no_stall_watch_command(self):
+        for nightly in (False, True):
+            runner, old_target, cand = self._setup_sync_runner()
+            runner.env["GOOSE_CUTOVER_STALL_WATCH"] = "0"
+            tail_calls = {"n": 0}
+
+            def tail_handler(a, u, e, c, tail_calls=tail_calls):
+                tail_calls["n"] += 1
+                return RunResult(0, "CRASH\n" if tail_calls["n"] == 1 else "PONG\n")
+
+            runner.cmd_handlers.insert(0, (lambda a, u, c: "tail" in a and "--text-only" in a, tail_handler))
+            rc = goose_cutover.main(["--run", "sync-nightly-1" if nightly else "sync-1"], runner=runner)
+            self.assertEqual(rc, 1)
+            set_calls = [c["argv"] for c in runner.calls if c["argv"][:2] == ["goose-link", "set"]]
+            self.assertEqual(set_calls[-1][2], old_target)
+            self.assertEqual(self._stall_watch_calls(runner), [])
+
     def test_prepare_and_deploy_refused_on_non_cloudbox_host(self):
         runner = setup_standard_runner()
         runner.env["GOOSE_CUTOVER_HOST"] = "devbox"

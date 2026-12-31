@@ -68,11 +68,7 @@ let
   driftAlert = pkgs.callPackage ../../pkgs/opencode-drift-alert { };
   # Nightly fast-forward-only updater for ~/projects/eng-agent-platform so
   # devbox's stall-watch does not lag cloudbox. Tested by checks.ff-eap-root.
-  ffEapRoot = pkgs.writeShellApplication {
-    name = "ff-eap-root";
-    runtimeInputs = [ pkgs.git pkgs.coreutils pkgs.util-linux pkgs.openssh pkgs.gh ];
-    text = lib.removePrefix "#!/usr/bin/env bash\n" (builtins.readFile ../../assets/scripts/ff-eap-root);
-  };
+  ffEapRoot = pkgs.callPackage ../../pkgs/ff-eap-root { };
 in
 {
   # Guard: abort activation if applying the wrong host's config.

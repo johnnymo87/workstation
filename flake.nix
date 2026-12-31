@@ -3092,7 +3092,25 @@
         pwSvc = hm.systemd.user.services.pull-workstation.Service;
         devSecrets = L.filterAttrs (_: s: s.owner == "dev") c.sops.secrets;
         has = n: builtins.hasAttr n devSecrets;
+        cu = c.systemd.services."goose-cutover@";
+        nr = c.systemd.services.nightly-restart-background;
+        nt = c.systemd.timers.nightly-restart-background;
+        # Offset of the first occurrence of n in the nightly script; its length when absent.
+        at = n: builtins.stringLength (builtins.head (L.splitString n nr.script));
         checks = {
+          "goose-cutover@ is installed, capped at 4G, and has no stall-watch ExecStopPost" =
+            cu.serviceConfig.MemoryMax == "4G" && !(cu.serviceConfig ? ExecStopPost);
+          "the nightly reset waits for gamebox-idle before it restarts anything" =
+            L.hasInfix "gamebox-idle --wait" nr.script
+            && builtins.all (n: at "gamebox-idle --wait" < at n)
+              [ "systemctl restart pigeon-daemon" "goose-cutover@sync-nightly-1.service" "reset-workspace --yes" ];
+          "the nightly reset syncs goose and runs reset-workspace, with a bounded TimeoutStartSec" =
+            L.hasInfix "systemctl start goose-cutover@sync-nightly-1.service" nr.script
+            && L.hasInfix "reset-workspace --yes" nr.script
+            && nr.serviceConfig.TimeoutStartSec == "4h"
+            && nr.restartIfChanged == false && nr.stopIfChanged == false;
+          "the nightly reset runs at 10:00 UTC, with no catch-up at boot" =
+            nt.timerConfig.OnCalendar == "*-*-* 10:00:00 UTC" && !(nt.timerConfig.Persistent or false);
           "goose-serve is memory-capped, no MemoryHigh, keeps going after an OOM kill" =
             gs.serviceConfig ? MemoryMax && !(gs.serviceConfig ? MemoryHigh)
             && gs.serviceConfig.OOMPolicy == "continue";
@@ -3273,8 +3291,8 @@
       } ''
         cd ${self}
         python3 pkgs/goose-cutover/test_goose_cutover.py 2>&1 | tee "$TMPDIR/out.txt"
-        grep -q 'Ran 120 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected pinned 120 goose-cutover tests." >&2
+        grep -q 'Ran 123 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected pinned 123 goose-cutover tests." >&2
           exit 1
         }
         grep -q 'OK' "$TMPDIR/out.txt" || {
@@ -4224,9 +4242,12 @@
         # The approved goose binary at /var/lib/goose/current, which the
         # home-manager `goose` wrapper execs (users/dev/goose-config.nix).
         ./modules/goose-current.nix
+        # Moves goose to the merged pin by itself (nightly sync; no stall-watch here).
+        ./modules/goose-cutover.nix
         ./modules/cfp-prefetch.nix
         ./modules/self-reboot.nix
         ./modules/weekly-reboot.nix
+        ./hosts/gamebox/nightly-reset.nix
         ./hosts/gamebox/hardware.nix
         ./hosts/gamebox/disko.nix
         ./hosts/gamebox/streaming.nix
@@ -4286,9 +4307,10 @@
     # CI; build and switch it on gamebox itself:
     #   nix run home-manager -- switch --flake .#gamebox
     # The `home-gamebox-eval` check (checks.aarch64-linux, above) evaluates it,
-    # so a module that breaks on this host still fails CI. goose-cutover is not
-    # on gamebox, so after a pkgs/goose bump its /var/lib/goose/current stays
-    # put until `sudo goose-link pinned` (modules/goose-current.nix).
+    # so a module that breaks on this host still fails CI. After a pkgs/goose
+    # bump, the nightly reset's goose-cutover sync (hosts/gamebox/nightly-reset.nix)
+    # moves /var/lib/goose/current when the host is idle; by hand it is
+    # `sudo goose-cutover sync`.
     homeConfigurations.gamebox = home-manager.lib.homeManagerConfiguration {
       pkgs = pkgsFor gameboxSystem;
       modules = [
