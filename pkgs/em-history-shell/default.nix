@@ -54,7 +54,11 @@ let
     pathsToLink = [ "/bin" ];
   };
 
-  seccompPython = python3.withPackages (ps: [ ps.seccomp ]);
+  # libseccomp's bindings call themselves `seccomp` in their metadata while nixpkgs calls the
+  # package `libseccomp`, so newer nixpkgs (27.05+, or a 26.11 backport) refuses the build in
+  # pythonMetadataCheckPhase. The check compares name and version only and changes nothing built.
+  seccompBindings = ps: ps.seccomp.overridePythonAttrs { dontCheckPythonMetadata = true; };
+  seccompPython = python3.withPackages (ps: [ (seccompBindings ps) ]);
 
   # The libseccomp the blob is built with: the Python binding is built from libseccomp's
   # own source, so its version is the library's (and the closure carries that library).
