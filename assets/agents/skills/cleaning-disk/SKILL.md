@@ -15,6 +15,7 @@ A nightly systemd timer (`disk-cleanup.timer`) runs at 3 AM on cloudbox and hand
 - Orphan Bazel output base cleanup (output bases whose workspace no longer exists)
 - Safe cache removal (Cypress, coursier, pnpm, pip, Playwright, node-gyp, electron)
 - Stale /tmp cleanup (nix-shell, pip, pyright dirs)
+- Docker reclamation (leaked testcontainers, stale stopped containers, unreferenced images under disk pressure, and build cache — while protecting compose stacks, `lgtm-pin` containers, `DOCKER_PIN_FILES` digests, and all volumes)
 
 **Check timer status:** `systemctl --user list-timers | grep disk-cleanup`
 **View last run:** `journalctl --user -u disk-cleanup.service --since today`
@@ -196,12 +197,40 @@ rm -rf ~/Library/Caches/Coursier/*
 
 ### Docker (if present)
 
+**On cloudbox (hosts with `disk-cleanup.service`):** run the automated cleanup instead of raw prune commands:
+
 ```bash
-docker image prune --all --force
-docker container prune --force
-docker volume prune --all --force
-docker builder prune --all --force
+systemctl --user start disk-cleanup.service
 ```
+
+Note that `disk-cleanup.service` runs the full nightly cleanup (Nix GC, merged/abandoned worktrees, idle Bazel caches, package caches, then Docker — ~15–20 min, may cause cold builds for other sessions), and its Docker step prunes tagged unreferenced images only when root is `>= 70%` and the image was created `> 168h` ago.
+
+Do **not** run unfiltered `docker container prune`, `docker image prune --all`, or `docker volume prune` by hand on cloudbox:
+- `docker container prune --force` deletes `lgtm-pin=1` stopped containers (`lgtm-mono` port-test and rollback image pins) and stopped `com.docker.compose.project` containers (such as the `aigateway` dev Postgres stack), which exposes their pinned images to `image prune --all` and orphans anonymous DB volumes.
+- `docker image prune --all --force` deletes locally-built pinned images whose `.image_digest` is listed in `DOCKER_PIN_FILES` (such as `depsworker.pin`) when no container is running between sweeps.
+- `docker volume prune` (and `docker system prune --volumes`) deletes unreferenced database volumes; `disk-cleanup` deliberately never prunes volumes.
+
+If BuildKit cache alone is the problem, pruning build cache is safe without triggering a full cleanup:
+
+```bash
+docker builder prune --all --force --filter until=72h
+```
+
+**On hosts without `disk-cleanup` (devbox, macOS):**
+
+```bash
+# Always safe: build cache and dangling (untagged) images
+docker builder prune --all --force
+docker image prune --force
+
+# If still tight on space: check `docker ps -a` first, then prune non-compose
+# containers and unreferenced images created over 7 days ago (`until` checks
+# creation time, not last-used time)
+docker container prune --force --filter until=168h --filter label!=com.docker.compose.project
+docker image prune --all --force --filter until=168h --filter label!=com.docker.compose.project
+```
+
+Never run `docker volume prune` unless you have inspected `docker volume ls` and confirmed no volume holds data you need.
 
 ### Bazelisk Gatekeeper warning (macOS only)
 
