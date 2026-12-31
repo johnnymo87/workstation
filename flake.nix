@@ -2059,6 +2059,30 @@
         touch $out
       '';
 
+      # Devbox's weekly reboot is skipped for a week when the journal curator holds its lock at
+      # Tuesday 08:30Z. Pinned count; see users/dev/test-em-journal-curator-reboot-slot.sh.
+      em-journal-curator-reboot-slot-tests = devboxPkgs.runCommand "em-journal-curator-reboot-slot-tests" {
+        nativeBuildInputs = [
+          devboxPkgs.bash devboxPkgs.python3 devboxPkgs.coreutils
+          devboxPkgs.gnugrep devboxPkgs.util-linux
+        ];
+        EM_JOURNAL_CURATOR_SRC = self.homeConfigurations.dev.config.home.file.".local/bin/em-journal-curator".source;
+      } ''
+        cd ${self}
+        export HOME="$TMPDIR"
+        bash users/dev/test-em-journal-curator-reboot-slot.sh 2>&1 | tee "$TMPDIR/rs.txt"
+        grep -q '^all em-journal-curator reboot-slot tests passed' "$TMPDIR/rs.txt" || {
+          echo "GATE FAILURE: the reboot-slot suite did not reach its final banner." >&2
+          exit 1
+        }
+        [ "$(grep -c '^PASS  ' "$TMPDIR/rs.txt")" = 24 ] || {
+          echo "GATE FAILURE: expected 24 'PASS' lines, got" \
+               "$(grep -c '^PASS  ' "$TMPDIR/rs.txt")." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
       em-scratch-db-gc-tests = devboxPkgs.runCommand "em-scratch-db-gc-tests" {
         nativeBuildInputs = [
           devboxPkgs.bash devboxPkgs.python3 devboxPkgs.postgresql_16
