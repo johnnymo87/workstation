@@ -116,16 +116,16 @@ lib.mkIf isGamebox {
     Install.WantedBy = [ "default.target" ];
   };
 
-  # As on devbox (home.devbox.nix explains the store.options), but collecting
-  # the store is heavy disk work, so not at midnight, and only while idle.
-  systemd.user.services.home-manager-auto-expire.Service.ExecCondition =
-    "/run/current-system/sw/bin/gamebox-idle --wait 3600";
+  # Expire old generations as devbox does (home.devbox.nix says why both
+  # profiles), but without devbox's daily store collection: an idle gamebox has
+  # no GC root for the CI jobs' warm devenv closure (~7 GiB), so each collection
+  # costs the next job a refetch. The weekly system nix-gc frees the space.
+  systemd.user.services.home-manager-auto-expire.Service.ExecStartPost =
+    "${pkgs.nix}/bin/nix-env --profile %h/.local/state/nix/profiles/profile --delete-generations 7d";
   services.home-manager.autoExpire = {
     enable = true;
-    frequency = "*-*-* 09:00:00 UTC";
+    frequency = "daily";
     timestamp = "-7 days";
-    store.cleanup = true;
-    store.options = "--delete-older-than 7d";
   };
 
   # Git SSH wrapper for systemd services (avoids Environment= quoting issues)
@@ -165,14 +165,17 @@ lib.mkIf isGamebox {
 
       # The weekly reboot (driven from devbox, modules/weekly-reboot.nix)
       # switches and activates its own pinned revision in this window, and does
-      # not take the lock below.
-      if [[ "$(${pkgs.coreutils}/bin/date -u +%u)" == 2 ]]; then
+      # not take the lock below. Asked again right before the activation.
+      skip_in_weekly_window() {
+        local hour
+        [[ "$(${pkgs.coreutils}/bin/date -u +%u)" == 2 ]] || return 0
         hour=$((10#$(${pkgs.coreutils}/bin/date -u +%H)))
         if (( hour >= 7 && hour < 10 )); then
           echo "Tuesday 07:00-10:00 UTC is the weekly reboot's window; skipping"
           exit 0
         fi
-      fi
+      }
+      skip_in_weekly_window
 
       cd "$repo"
 
@@ -243,23 +246,28 @@ lib.mkIf isGamebox {
       fi
 
       # Build first, with the home-manager CLI pinned by this checkout's
-      # flake.lock, from a scratch directory so no result symlink lands in the
-      # repo. Then ask again: a stream, a game or a job may have started during
-      # the build, which the next run finds cached.
+      # flake.lock, from a scratch directory: its result symlink is the GC root
+      # until the activation. Then ask again: a stream, a game or a job may have
+      # started during the build, which the next run finds cached. Activate that
+      # very build (as the weekly reboot does), not a second `switch --flake`,
+      # which would evaluate the shared checkout again and could build after
+      # the check.
       tmp=$(${pkgs.coreutils}/bin/mktemp -d)
       trap '${pkgs.coreutils}/bin/rm -rf "$tmp"' EXIT
-      echo "Building home-manager..."
+      rev=$(${pkgs.git}/bin/git rev-parse HEAD)
+      echo "Building home-manager at $rev..."
       (cd "$tmp" && ${pkgs.nix}/bin/nix run "$repo#home-manager" -- build --flake "$repo#gamebox")
       if ! reason=$(/run/current-system/sw/bin/gamebox-idle 2>&1); then
         echo "gamebox became busy ($reason); built but not switching (the next run retries)"
         exit 0
       fi
+      skip_in_weekly_window
 
       echo "Applying home-manager..."
-      ${pkgs.nix}/bin/nix run "$repo#home-manager" -- switch --flake "$repo#gamebox"
+      "$tmp/result/activate"
 
       ${pkgs.coreutils}/bin/mkdir -p "$stamp_dir"
-      ${pkgs.git}/bin/git rev-parse HEAD > "$stamp"
+      echo "$rev" > "$stamp"
       echo "Update complete"
     '';
   };

@@ -1079,7 +1079,9 @@
             ls = homeSeedLines n;
             seedIdx = lib.lists.findFirstIndex
               (l: builtins.match " *if ! [^ ]*/bin/timeout 10m [^ ]*/bin/nix run \"\\$repo#cfp-prefetch\" -- --flake \"\\$repo\"; then" l != null) null ls;
-            switchIdx = lib.lists.findFirstIndex (l: lib.hasInfix "#home-manager\" -- switch" l) null ls;
+            # The first home-manager call: gamebox builds, then activates that build.
+            switchIdx = lib.lists.findFirstIndex
+              (l: builtins.match ".*#home-manager\" -- (switch|build) .*" l != null) null ls;
           in seedIdx != null && switchIdx != null && seedIdx < switchIdx
             && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
           homeSwitchSrc = lib.splitString "\n" (builtins.readFile ./pkgs/home-switch/default.nix);
@@ -3141,7 +3143,7 @@
               wait = idx (L.hasInfix "/run/current-system/sw/bin/gamebox-idle --wait");
               lock = idx (L.hasInfix "flock -n 9");
               again = idx (L.hasInfix "/run/current-system/sw/bin/gamebox-idle 2>&1");
-              switch = idx (L.hasInfix "#home-manager\" -- switch");
+              switch = idx (L.hasInfix "\"$tmp/result/activate\"");
             in wait != null && lock != null && again != null && switch != null
               && wait < lock && lock < again && again < switch;
         };
