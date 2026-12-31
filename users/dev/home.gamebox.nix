@@ -10,8 +10,12 @@
 # NOT here, on purpose: devbox's and cloudbox's jobs (all em-*, tec-codex,
 # gift-scout, reading-archive, quota telemetry, codex-lb, ...), which stay
 # gated on isDevbox/isCloudbox. goose-serve and pigeon-daemon are system units
-# (hosts/gamebox/agent-host.nix); honkd is below, and the canary, turn-resume
-# and goose-agent.slice come from goose-agent.nix.
+# (hosts/gamebox/agent-host.nix); honkd and pull-workstation are below, and the
+# canary, turn-resume and goose-agent.slice come from goose-agent.nix.
+#
+# pull-workstation differs from devbox's on purpose: gamebox is also the
+# streaming PC and the main CI pool, so it updates only while idle (the
+# gamebox-idle gate, pkgs/gamebox-idle) and every 30 min instead of every 4 h.
 #
 # Model access: TeamClaude runs as a user service on 127.0.0.1:3456 (seeded via
 # `teamclaude login` + `teamclaude probe 90`, then
@@ -110,6 +114,203 @@ lib.mkIf isGamebox {
       ];
     };
     Install.WantedBy = [ "default.target" ];
+  };
+
+  # Expire old generations as devbox does (home.devbox.nix says why both
+  # profiles), but without devbox's daily store collection: an idle gamebox has
+  # no GC root for the CI jobs' warm devenv closure (~7 GiB), so each collection
+  # costs the next job a refetch. The weekly system nix-gc frees the space.
+  systemd.user.services.home-manager-auto-expire.Service.ExecStartPost =
+    "${pkgs.nix}/bin/nix-env --profile %h/.local/state/nix/profiles/profile --delete-generations 7d";
+  services.home-manager.autoExpire = {
+    enable = true;
+    frequency = "daily";
+    timestamp = "-7 days";
+  };
+
+  # Git SSH wrapper for systemd services (avoids Environment= quoting issues)
+  home.file.".local/bin/git-ssh-github" = {
+    executable = true;
+    text = ''
+      #!${pkgs.bash}/bin/bash
+      exec ${pkgs.openssh}/bin/ssh \
+        -i "$HOME/.ssh/id_rsa_github" \
+        -o IdentitiesOnly=yes \
+        -o HostKeyAlgorithms=rsa-sha2-512 \
+        -o BatchMode=yes \
+        -o StrictHostKeyChecking=yes \
+        "$@"
+    '';
+  };
+
+  # Pull workstation and apply home-manager, as devbox does, but only while
+  # gamebox is idle: no stream, no game, no CI job (bead workstation-oro9).
+  # A switch restarts user services and loads the machine, which a stream or a
+  # game must not see. The system half (nixos-rebuild) stays manual or the
+  # weekly reboot's.
+  home.file.".local/bin/pull-workstation" = {
+    executable = true;
+    text = ''
+      #!${pkgs.bash}/bin/bash
+      set -euo pipefail
+
+      export GIT_SSH_COMMAND="$HOME/.local/bin/git-ssh-github"
+
+      repo="$HOME/projects/workstation"
+      lock_dir="''${XDG_RUNTIME_DIR:-/tmp}"
+      lock="$lock_dir/pull-workstation.lock"
+      stamp_dir="$HOME/.local/state/pull-workstation"
+      stamp="$stamp_dir/deployed-rev"
+      beacon="$HOME/.local/state/hm-deploy-rev"
+
+      # The weekly reboot (driven from devbox, modules/weekly-reboot.nix)
+      # switches and activates its own pinned revision in this window, and does
+      # not take the lock below. Asked again right before the activation.
+      skip_in_weekly_window() {
+        local hour
+        [[ "$(${pkgs.coreutils}/bin/date -u +%u)" == 2 ]] || return 0
+        hour=$((10#$(${pkgs.coreutils}/bin/date -u +%H)))
+        if (( hour >= 7 && hour < 10 )); then
+          echo "Tuesday 07:00-10:00 UTC is the weekly reboot's window; skipping"
+          exit 0
+        fi
+      }
+      skip_in_weekly_window
+
+      cd "$repo"
+
+      # Skip if tracked files have uncommitted or staged changes (untracked
+      # files are ignored, as on devbox: home.devbox.nix).
+      tracked_dirty() {
+        [[ -n "$(${pkgs.git}/bin/git status --porcelain --untracked-files=no)" ]]
+      }
+      if tracked_dirty; then
+        echo "Working tree not clean; skipping auto-pull"
+        exit 0
+      fi
+      if [[ -n "$(${pkgs.git}/bin/git status --porcelain)" ]]; then
+        echo "Note: ignoring untracked files in working tree"
+      fi
+
+      ${pkgs.git}/bin/git fetch origin
+
+      local_rev=$(${pkgs.git}/bin/git rev-parse HEAD)
+      remote_rev=$(${pkgs.git}/bin/git rev-parse origin/main)
+
+      # Nothing to do when this revision is deployed. The stamp is written only
+      # after a whole switch succeeded; the beacon (hm-deploy-gate.nix) alone
+      # would hide a switch that failed after it was linked.
+      read_rev() { ${pkgs.coreutils}/bin/cat "$1" 2>/dev/null || true; }
+      if [[ "$local_rev" == "$remote_rev" \
+            && "$(read_rev "$stamp")" == "$remote_rev" \
+            && "$(read_rev "$beacon")" == "$remote_rev" ]]; then
+        echo "Already deployed at $remote_rev"
+        exit 0
+      fi
+
+      # Wait for idle BEFORE the lock, so the lock is never held while waiting
+      # (goose-cutover waits only 2 min for it). Busy, or no verdict: the next
+      # timer run retries.
+      if [[ ! -x /run/current-system/sw/bin/gamebox-idle ]]; then
+        echo "gamebox-idle is not installed; not updating now (the next run retries)"
+        exit 0
+      fi
+      if ! reason=$(/run/current-system/sw/bin/gamebox-idle --wait 1200 2>&1); then
+        echo "gamebox is not idle ($reason); not updating now (the next run retries)"
+        exit 0
+      fi
+
+      # Prevent concurrent runs
+      exec 9>"$lock"
+      ${pkgs.util-linux}/bin/flock -n 9 || { echo "Already running"; exit 0; }
+
+      if tracked_dirty; then
+        echo "Working tree not clean; skipping auto-pull"
+        exit 0
+      fi
+      if [[ "$local_rev" != "$remote_rev" ]]; then
+        echo "Pulling updates..."
+        # Fast-forward only (fail if diverged)
+        ${pkgs.git}/bin/git pull --ff-only origin main
+      else
+        echo "Git already up to date"
+      fi
+
+      # Seed the private release assets and source trees this checkout needs,
+      # BEFORE the switch builds them, from this checkout (the nix-daemon holds
+      # no GitHub credential). A failure is loud but not fatal: see the long
+      # comment in home.devbox.nix. Bounded, because this holds the lock.
+      echo "Seeding private sources..."
+      if ! ${pkgs.coreutils}/bin/timeout 10m ${pkgs.nix}/bin/nix run "$repo#cfp-prefetch" -- --flake "$repo"; then
+        echo "WARNING: cfp-prefetch failed (see above); switching anyway. If a private path is missing the build below fails with a 404." >&2
+      fi
+
+      # Build first, with the home-manager CLI pinned by this checkout's
+      # flake.lock, from a scratch directory: its result symlink is the GC root
+      # until the activation. Then ask again: a stream, a game or a job may have
+      # started during the build, which the next run finds cached. Activate that
+      # very build (as the weekly reboot does), not a second `switch --flake`,
+      # which would evaluate the shared checkout again and could build after
+      # the check.
+      tmp=$(${pkgs.coreutils}/bin/mktemp -d)
+      trap '${pkgs.coreutils}/bin/rm -rf "$tmp"' EXIT
+      rev=$(${pkgs.git}/bin/git rev-parse HEAD)
+      echo "Building home-manager at $rev..."
+      (cd "$tmp" && ${pkgs.nix}/bin/nix run "$repo#home-manager" -- build --flake "$repo#gamebox")
+      if ! reason=$(/run/current-system/sw/bin/gamebox-idle 2>&1); then
+        echo "gamebox became busy ($reason); built but not switching (the next run retries)"
+        exit 0
+      fi
+      skip_in_weekly_window
+
+      echo "Applying home-manager..."
+      "$tmp/result/activate"
+
+      ${pkgs.coreutils}/bin/mkdir -p "$stamp_dir"
+      echo "$rev" > "$stamp"
+      echo "Update complete"
+    '';
+  };
+
+  # Why keep-old, the low priority and the caps: home.devbox.nix. The builds run
+  # in nix-daemon, which em-ci.nix caps.
+  systemd.user.services.pull-workstation = {
+    Unit = {
+      Description = "Pull workstation updates and apply home-manager (when idle)";
+      # DO NOT REMOVE. This unit runs the switch, so a switch that changed this
+      # unit's file would make sd-switch stop it from inside, and the generation
+      # would never become current (devbox, 2026-11-25). keep-old leaves the
+      # running oneshot alone.
+      X-SwitchMethod = "keep-old";
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "%h/.local/bin/pull-workstation";
+      StandardOutput = "journal";
+      StandardError = "journal";
+      Nice = 15;
+      CPUQuota = "200%";
+      IOSchedulingClass = "idle";
+      # A runaway guard: gamebox has 15 GiB, shared with a game and CI.
+      MemoryMax = "3G";
+      MemorySwapMax = "0";
+      Environment = [
+        "HOME=%h"
+        "PATH=${pkgs.nix}/bin:${pkgs.git}/bin:/run/current-system/sw/bin:/run/wrappers/bin"
+      ];
+    };
+  };
+
+  # Every 30 min: a run that finds gamebox busy does nothing, and the next one
+  # tries again.
+  systemd.user.timers.pull-workstation = {
+    Unit.Description = "Pull workstation updates periodically";
+    Timer = {
+      OnStartupSec = "10min";
+      OnUnitInactiveSec = "30min";
+      RandomizedDelaySec = "5min";
+    };
+    Install.WantedBy = [ "timers.target" ];
   };
 
   home.sessionVariables.HONK_PIGEON_URL = "http://127.0.0.1:4731";

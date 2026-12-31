@@ -23,12 +23,18 @@ let
     text = builtins.readFile ./em-ci-pause.sh;
   };
   pauseBin = lib.getExe pause;
+  # What "a stream" and "a game" are; gamebox-idle (below) decides by the same.
+  # Sunshine's video stream port is its base port + 9.
+  videoPort = config.services.sunshine.settings.port + 9;
+  gameUser = "gamer";
+  # Steam starts every game under `reaper SteamLaunch AppId=N`; an idle Steam
+  # client has no such process.
+  gamePattern = "SteamLaunch AppId=|[Rr]yujinx|[Cc]emu";
   environment = {
     EM_CI_FLAG = flag;
     EM_CI_UNITS = lib.concatStringsSep " " units;
     EM_CI_RESUME = "${resume}";
-    # Sunshine's video stream port is its base port + 9.
-    EM_CI_VIDEO_PORT = toString (config.services.sunshine.settings.port + 9);
+    EM_CI_VIDEO_PORT = toString videoPort;
     # Long enough to ride out a network drop and reconnect, or quitting one
     # game and starting another (12 s and 43 s in the journal), each of which
     # would otherwise start the runners only to cancel whatever they picked up.
@@ -36,10 +42,8 @@ let
     # A game left running after a disconnect: time to come back to it or switch
     # device. After that CI runs beside the game, which is never touched.
     EM_CI_GAME_GRACE_S = "900";
-    EM_CI_GAME_USER = "gamer";
-    # Steam starts every game under `reaper SteamLaunch AppId=N`; an idle Steam
-    # client has no such process.
-    EM_CI_GAME_PATTERN = "SteamLaunch AppId=|[Rr]yujinx|[Cc]emu";
+    EM_CI_GAME_USER = gameUser;
+    EM_CI_GAME_PATTERN = gamePattern;
   };
   # Sunshine's global_prep_cmd calls this STABLE path (hosts/gamebox/
   # streaming.nix). A store path would go stale: Sunshine keeps the conf it
@@ -59,6 +63,12 @@ let
     exit 0
   '';
 in {
+  # Exit 0 when nothing is streaming, running a game or running a CI job: the
+  # gate of the unattended home-manager switch (users/dev/home.gamebox.nix).
+  environment.systemPackages = [
+    (pkgs.callPackage ../../pkgs/gamebox-idle { inherit videoPort gameUser gamePattern; })
+  ];
+
   environment.etc."em-ci/pause-hook".source = hook;
 
   systemd.services.em-ci-pause = {

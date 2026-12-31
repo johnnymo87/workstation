@@ -1079,7 +1079,9 @@
             ls = homeSeedLines n;
             seedIdx = lib.lists.findFirstIndex
               (l: builtins.match " *if ! [^ ]*/bin/timeout 10m [^ ]*/bin/nix run \"\\$repo#cfp-prefetch\" -- --flake \"\\$repo\"; then" l != null) null ls;
-            switchIdx = lib.lists.findFirstIndex (l: lib.hasInfix "#home-manager\" -- switch" l) null ls;
+            # The first home-manager call: gamebox builds, then activates that build.
+            switchIdx = lib.lists.findFirstIndex
+              (l: builtins.match ".*#home-manager\" -- (switch|build) .*" l != null) null ls;
           in seedIdx != null && switchIdx != null && seedIdx < switchIdx
             && !(builtins.any (l: builtins.match " *cfp-prefetch .*" l != null) ls);
           homeSwitchSrc = lib.splitString "\n" (builtins.readFile ./pkgs/home-switch/default.nix);
@@ -1091,8 +1093,8 @@
             && !devboxCfg.services.cfp-prefetch.seededRemotely && !(lib.hasInfix flag (runScript devboxCfg));
           "gamebox: privateTrees is teamclaude only (no ask-question there)" =
             builtins.length gbTrees == 1 && lib.hasPrefix "teamclaude-src-" (builtins.head gbTrees);
-          "pull-workstation (devbox, cloudbox): seeds from the checkout before the switch, failure non-fatal" =
-            pullSeedsFirst "dev" && pullSeedsFirst "cloudbox";
+          "pull-workstation (devbox, cloudbox, gamebox): seeds from the checkout before the switch, failure non-fatal" =
+            pullSeedsFirst "dev" && pullSeedsFirst "cloudbox" && pullSeedsFirst "gamebox";
           "home-switch: seeds with cfp-prefetch-darwin from the flake being deployed" =
             builtins.any (l: builtins.match " *if ! nix run \"\\$flake#cfp-prefetch-darwin\" -- --flake \"\\$flake\"; then" l != null) homeSwitchSrc
             && !(builtins.any (l: builtins.match " *if ! cfp-prefetch-darwin .*" l != null) homeSwitchSrc);
@@ -3087,6 +3089,7 @@
         gs = c.systemd.services.goose-serve;
         pd = c.systemd.services.pigeon-daemon;
         slice = hm.systemd.user.slices.${ga.sliceName}.Slice;
+        pwSvc = hm.systemd.user.services.pull-workstation.Service;
         devSecrets = L.filterAttrs (_: s: s.owner == "dev") c.sops.secrets;
         has = n: builtins.hasAttr n devSecrets;
         checks = {
@@ -3126,6 +3129,23 @@
               && builtins.elem "PIGEON_REMOTE_LAUNCH_SEND=1" env.${m}) machines;
           "dev's secrets are owner-only" = builtins.all (s: s.mode == "0400") (builtins.attrValues devSecrets);
           "no shared pigeon key" = !(c.sops.secrets ? ccr_api_key);
+          # The unattended update (users/dev/home.gamebox.nix): only while idle,
+          # and a switch must not stop the running update.
+          "gamebox-idle is on the system PATH" =
+            builtins.any (p: (p.name or "") == "gamebox-idle") c.environment.systemPackages;
+          "pull-workstation is keep-old and memory-capped" =
+            hm.systemd.user.services.pull-workstation.Unit.X-SwitchMethod == "keep-old"
+            && pwSvc.MemoryMax == "3G" && pwSvc.MemorySwapMax == "0";
+          "pull-workstation waits for idle before the lock and asks again before the switch" =
+            let
+              ls = L.splitString "\n" hm.home.file.".local/bin/pull-workstation".text;
+              idx = pred: L.lists.findFirstIndex pred null ls;
+              wait = idx (L.hasInfix "/run/current-system/sw/bin/gamebox-idle --wait");
+              lock = idx (L.hasInfix "flock -n 9");
+              again = idx (L.hasInfix "/run/current-system/sw/bin/gamebox-idle 2>&1");
+              switch = idx (L.hasInfix "\"$tmp/result/activate\"");
+            in wait != null && lock != null && again != null && switch != null
+              && wait < lock && lock < again && again < switch;
         };
         failed = builtins.attrNames (L.filterAttrs (_: ok: !ok) checks);
       in
@@ -3222,6 +3242,16 @@
         bash ${self}/pkgs/agy-breakglass/test.sh | tee "$TMPDIR/out.txt"
         grep -q '^agy-breakglass: 24 passed, 0 failed$' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: expected 24 agy-breakglass assertions." >&2; exit 1; }
+        touch $out
+      '';
+
+      gamebox-idle = devboxPkgs.runCommand "gamebox-idle-tests" {
+        nativeBuildInputs = [ devboxPkgs.bash devboxPkgs.coreutils devboxPkgs.gnugrep ];
+        GAMEBOX_IDLE_SCRIPT = "${self}/pkgs/gamebox-idle/gamebox-idle.sh";
+      } ''
+        bash ${self}/pkgs/gamebox-idle/test.sh | tee "$TMPDIR/out.txt"
+        grep -q '^gamebox-idle: 33 passed, 0 failed$' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 33 gamebox-idle assertions." >&2; exit 1; }
         touch $out
       '';
 
