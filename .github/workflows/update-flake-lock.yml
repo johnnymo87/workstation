@@ -34,7 +34,6 @@ jobs:
           # - devenv: tag-pinned to match eternal-machinery's devenv.yaml / CI
           # - honk: bumped alongside feature PRs
           # - nixpkgs-unstable: rolling unstable for gamebox Sunshine / Claude Code
-          # - nixpkgs-cloudflared: single-purpose overlay input meant to be retired
           nix flake update nixpkgs home-manager nix-darwin sops-nix disko
 
       - name: Check for changes
@@ -101,7 +100,7 @@ jobs:
           {
             echo "Weekly automated update of stable \`flake.lock\` inputs (\`nixpkgs\`, \`home-manager\`, \`nix-darwin\`, \`sops-nix\`, \`disko\`)."
             echo
-            echo "Excluded inputs: \`devenv\`, \`honk\`, \`nixpkgs-unstable\`, \`nixpkgs-cloudflared\`."
+            echo "Excluded inputs: \`devenv\`, \`honk\`, \`nixpkgs-unstable\`."
             echo
             cat /tmp/flake-diff.md
             echo
