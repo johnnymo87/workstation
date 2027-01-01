@@ -3222,27 +3222,38 @@
       # identifier on it would be hidden from ordinary output.
       goose-secret-mask-wiring = let
         L = devboxPkgs.lib;
-        env = self.nixosConfigurations.devbox.config.systemd.services.goose-serve.serviceConfig.Environment;
-        list = L.removePrefix "GOOSE_SECRET_MASK_LIST="
-          (L.findFirst (L.hasPrefix "GOOSE_SECRET_MASK_LIST=")
-            (throw "devbox goose-serve sets no GOOSE_SECRET_MASK_LIST") env);
-        declared = L.attrNames self.nixosConfigurations.devbox.config.sops.secrets;
-      in devboxPkgs.runCommand "goose-secret-mask-wiring" { } ''
-        has() { grep -q "^$1 /run/secrets/$1\$" ${list}; }
+        checkHost = host: identifiers: let
+          inherit (self.nixosConfigurations.${host}) config;
+          list = L.removePrefix "GOOSE_SECRET_MASK_LIST="
+            (L.findFirst (L.hasPrefix "GOOSE_SECRET_MASK_LIST=")
+              (throw "${host} goose-serve sets no GOOSE_SECRET_MASK_LIST")
+              config.systemd.services.goose-serve.serviceConfig.Environment);
+        in ''
+          echo "== ${host}"
+          has() { grep -qE "^$1 /[^ ]+\$" ${list}; }
+          declared=" ${L.concatStringsSep " " (L.attrNames config.sops.secrets)} "
+          identifiers=" ${L.concatStringsSep " " identifiers} "
+          for row in "''${AGENT_SECRET_ENV_TABLE[@]}" "pigeon_goose_acp_token -" "openai_api_key -"; do
+            name="''${row%% *}"
+            case "$declared" in *" $name "*) ;; *) continue ;; esac
+            case "$identifiers" in *" $name "*) continue ;; esac
+            has "$name" || { echo "FAIL: $name reaches tool shells but is not masked"; exit 1; }
+          done
+          grep -qx "mask_canary /etc/goose/mask-canary" ${list} || { echo "FAIL: no canary"; exit 1; }
+          for name in $identifiers; do
+            if has "$name"; then echo "FAIL: $name should not be listed"; exit 1; fi
+          done
+          if grep -vE '^[A-Za-z0-9_]+ /[^ ]+$' ${list}; then echo "FAIL: malformed line"; exit 1; fi
+        '';
+      in devboxPkgs.runCommand "goose-secret-mask-wiring" { } (''
         source ${self}/pkgs/agent-secret-env-sh/agent-secret-env.sh
-        declared=" ${L.concatStringsSep " " declared} "
-        for row in "''${AGENT_SECRET_ENV_TABLE[@]}" "pigeon_goose_acp_token -" "openai_api_key -"; do
-          name="''${row%% *}"
-          case "$declared" in *" $name "*) ;; *) continue ;; esac
-          has "$name" || { echo "FAIL: $name reaches tool shells but is not masked"; exit 1; }
-        done
-        grep -qx "mask_canary /etc/goose/mask-canary" ${list} || { echo "FAIL: no canary"; exit 1; }
-        for name in r2_account_id ccr_worker_url cloudflared_tunnel_token; do
-          if has "$name"; then echo "FAIL: $name should not be listed"; exit 1; fi
-        done
-        if grep -vE '^[a-z0-9_]+ /[^ ]+$' ${list}; then echo "FAIL: malformed line"; exit 1; fi
-        touch $out
-      '';
+      '' + checkHost "devbox" [ "r2_account_id" "ccr_worker_url" "cloudflared_tunnel_token" ]
+        # What tool shells get on cloudbox that is an address or id, not a key.
+        + checkHost "cloudbox" [
+          "atlassian_cloud_id" "atlassian_email" "atlassian_site" "ba_cli_repo"
+          "buildbuddy_host" "google_cloud_project" "jenkins_host" "jenkins_user"
+          "em_ci_runner_token"
+        ] + "touch $out\n");
 
       # beads-sync: periodic bd sync + drift alert (eng-agent-platform-sdl.94).
       # Count pinned, following checks.goose-link.

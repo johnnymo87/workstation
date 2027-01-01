@@ -154,6 +154,30 @@ let
     inherit (gooseAgent) sliceName;
     inherit (gooseAgent.hosts.cloudbox) scopeMemoryMax scopeMemorySwapMax;
   };
+  # Credentials goose hides in tool output (docs/runbooks/goose-secret-mask.md).
+  gooseSecretMaskList = pkgs.writeText "goose-secret-mask-list" (import ../../lib/goose-secret-mask-list.nix {
+    inherit lib;
+    inherit (config.sops) secrets;
+    user = "dev";
+    canary = "/etc/goose/mask-canary";
+    identifiers = [
+      "ado_npm_registry_url"
+      "aigateway_dir"
+      "atlassian_cloud_id"
+      "atlassian_email"
+      "atlassian_site"
+      "ba_cli_repo"
+      "bazel_remote_cache_url"
+      "buildbuddy_host"
+      "bundle_source_host"
+      "ccr_worker_url"
+      "google_cloud_project"
+      "gws_client_id"
+      "jenkins_host"
+      "jenkins_user"
+      "org_config"
+    ];
+  });
 
   # pigeon-odrg: rebuild better-sqlite3 at start if a switch changed the
   # daemon's Node ABI. See users/dev/pigeon-native-check.nix.
@@ -858,6 +882,11 @@ in
         # goose-serve restart (restartIfChanged = false; nightly at latest).
         "WORKER_GUARD=1"
         "POLL_GUARD_MODE=enforce"
+
+        # Hides credential values in tool output. A goose without the fork's
+        # secret_mask patch ignores this. To turn it off without a build:
+        # docs/runbooks/goose-secret-mask.md.
+        "GOOSE_SECRET_MASK_LIST=${gooseSecretMaskList}"
       ];
       # Tool commands no longer live in this cgroup, so stopping the unit no
       # longer kills them; without this they would outlive goose and the turn
@@ -1309,6 +1338,10 @@ in
   # should never bind and the age limit is what expires entries. If pigeon ever
   # becomes 20x noisier, the 2G cap stops it eating the disk -- retention then
   # degrades gracefully instead of the disk filling.
+  # Not a secret: a made-up value on goose's mask list, so that `cat` of this
+  # file in a goose session shows whether masking works.
+  environment.etc."goose/mask-canary".text = builtins.hashString "sha256" "goose mask canary";
+
   environment.etc."systemd/journald@pigeon.conf".text = ''
     [Journal]
     Storage=persistent

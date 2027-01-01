@@ -1,6 +1,6 @@
 # Goose secret masking
 
-On devbox, goose replaces known credential values in tool output with
+On devbox and cloudbox, goose replaces known credential values in tool output with
 `[hidden secret: NAME]` before the model or the session store sees them. It
 guards against accidents such as a filtered environment listing. Commands still
 use the real values, and it is not a barrier against deliberate reading.
@@ -8,7 +8,7 @@ use the real values, and it is not a barrier against deliberate reading.
 - **Code:** `secret_mask` in the goose fork (johnnymo87/goose). It does nothing
   unless `GOOSE_SECRET_MASK_LIST` names a list file.
 - **List:** `lib/goose-secret-mask-list.nix`, built from `sops.secrets` in
-  `hosts/devbox/configuration.nix`. New secrets are covered by default. Name a
+  `hosts/<host>/configuration.nix`. New secrets are covered by default. Name a
   secret in `identifiers` there if its value is an id or address that belongs in
   ordinary output.
 - **Not covered:** only sops secrets readable by `dev` are masked.
@@ -36,9 +36,9 @@ goose-serve` applies it at once, but cuts every running goose turn, including
 the one that runs it. `systemctl show goose-serve -p UnsetEnvironment` confirms
 the file is loaded.
 
-The file is gone after a reboot, and devbox reboots itself weekly. To keep
-masking off, also remove the `GOOSE_SECRET_MASK_LIST` line from the devbox
-config.
+The file is gone after a reboot, and both hosts reboot themselves weekly. To keep
+masking off, also remove the `GOOSE_SECRET_MASK_LIST` line from that
+host's config.
 
 To turn it back on, delete that file, run `sudo systemctl daemon-reload`, and
 restart goose-serve.
