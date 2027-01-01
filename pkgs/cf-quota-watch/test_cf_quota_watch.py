@@ -274,7 +274,7 @@ class TestFailureAlerting(unittest.TestCase):
         def boom() -> mod.AccountUsage:
             raise mod.QuotaCheckError(f"Cloudflare API HTTP 401 Unauthorized (token={secret})")
 
-        # Failures 1 & 2: silent
+        # Failures 1 & 2: silent, exit 0 (handled cleanly so OnFailure doesn't page on #1)
         for h in (1, 2):
             rc = mod.run_check(
                 fetch_usage=boom,
@@ -283,10 +283,10 @@ class TestFailureAlerting(unittest.TestCase):
                 now=datetime(2027, 1, 1, h, 0, tzinfo=timezone.utc),
                 redact_secrets=[secret],
             )
-            self.assertNotEqual(rc, 0)
+            self.assertEqual(rc, 0)
             self.assertEqual(poster.posts, [])
 
-        # Failure 3: posts one error alert, with secret redacted
+        # Failure 3: posts one error alert, with secret redacted, exits 0
         rc = mod.run_check(
             fetch_usage=boom,
             post_alert=poster,
@@ -294,14 +294,14 @@ class TestFailureAlerting(unittest.TestCase):
             now=datetime(2027, 1, 1, 3, 0, tzinfo=timezone.utc),
             redact_secrets=[secret],
         )
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, 0)
         self.assertEqual(len(poster.posts), 1)
         sev, msg = poster.posts[0]
         self.assertEqual(sev, "error")
         self.assertIn("3 checks in a row", msg)
         self.assertNotIn(secret, msg)
 
-        # Failure 4 (even across UTC midnight!): no repeat
+        # Failure 4 (even across UTC midnight!): no repeat, still exits 0
         rc = mod.run_check(
             fetch_usage=boom,
             post_alert=poster,
@@ -309,7 +309,7 @@ class TestFailureAlerting(unittest.TestCase):
             now=datetime(2027, 1, 2, 0, 10, tzinfo=timezone.utc),
             redact_secrets=[secret],
         )
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, 0)
         self.assertEqual(len(poster.posts), 1)
 
         # Recovery resets counter and re-arms
@@ -341,15 +341,63 @@ class TestFailureAlerting(unittest.TestCase):
         self.assertFalse(state["failure_alerted"])
 
         ok = FakePoster()
-        mod.run_check(
+        rc = mod.run_check(
             fetch_usage=boom,
             post_alert=ok,
             state_path=self.state_path,
             now=datetime(2027, 1, 1, 4, 0, tzinfo=timezone.utc),
         )
+        self.assertEqual(rc, 0)
         self.assertEqual(len(ok.posts), 1)
         state2 = json.loads(self.state_path.read_text())
         self.assertTrue(state2["failure_alerted"])
+
+    def test_empty_dataset_after_1h_counts_as_failure_but_midnight_is_ok(self) -> None:
+        poster = FakePoster()
+        empty = lambda: make_usage(workers={}, d1_read={}, d1_written={})
+
+        # 00:15 UTC: empty analytics is normal right after midnight
+        rc0 = mod.run_check(
+            fetch_usage=empty,
+            post_alert=poster,
+            state_path=self.state_path,
+            now=datetime(2027, 1, 1, 0, 15, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rc0, 0)
+        self.assertEqual(poster.posts, [])
+        self.assertEqual(json.loads(self.state_path.read_text())["consecutive_failures"], 0)
+
+        # After 01:00 UTC: empty analytics counts as failure and alerts on 3rd strike
+        for h in (2, 3, 4):
+            mod.run_check(
+                fetch_usage=empty,
+                post_alert=poster,
+                state_path=self.state_path,
+                now=datetime(2027, 1, 1, h, 0, tzinfo=timezone.utc),
+            )
+        self.assertEqual(len(poster.posts), 1)
+        self.assertEqual(poster.posts[0][0], "error")
+        self.assertIn("missing/empty usage data", poster.posts[0][1])
+
+    def test_unwritable_state_returns_nonzero(self) -> None:
+        poster = FakePoster()
+        # Point state_path inside a regular file so mkdir/write fails with OSError
+        blocker = Path(self.tmp.name) / "not-a-dir"
+        blocker.write_text("x")
+        rc = mod.run_check(
+            fetch_usage=lambda: make_usage(),
+            post_alert=poster,
+            state_path=blocker / "state.json",
+            now=datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rc, 1)
+
+    def test_malformed_token_rejected_without_leaking_value(self) -> None:
+        bad_tok = "FAKEAAA\nFAKEBBB"
+        with self.assertRaises(mod.QuotaCheckError) as ctx:
+            mod.fetch_cloudflare_usage(bad_tok, "acct1", "2027-01-01")
+        self.assertNotIn("FAKEAAA", str(ctx.exception))
+        self.assertNotIn("FAKEBBB", str(ctx.exception))
 
 
 class TestCloudflareClientParsing(unittest.TestCase):

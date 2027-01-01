@@ -4456,13 +4456,14 @@ EOF
     description = "Cloudflare Free Plan daily quota watchdog (pigeon-0i5z)";
     after = [ "network-online.target" "pigeon-daemon.service" ];
     wants = [ "network-online.target" ];
+    onFailure = [ "cf-quota-watch-failure.service" ];
     serviceConfig = {
       Type = "oneshot";
       User = "dev";
       Group = "dev";
       StateDirectory = "cf-quota-watch";
       StateDirectoryMode = "0700";
-      TimeoutStartSec = 60;
+      TimeoutStartSec = 150;
       ExecStart = "${pkgs.writeShellScript "cf-quota-watch-run" ''
         set -u
         export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
@@ -4475,6 +4476,34 @@ EOF
         exec ${pkgs.callPackage ../../pkgs/cf-quota-watch { }}/bin/cf-quota-watch \
           --account-id 3b6b247e124787ccf95772b6432fefe4 \
           --state-file /var/lib/cf-quota-watch/state.json
+      ''}";
+      ExecStartPost = "-${pkgs.coreutils}/bin/rm -f /var/lib/cf-quota-watch-failure/alerted";
+    };
+  };
+
+  systemd.services.cf-quota-watch-failure = {
+    description = "Alert when the Cloudflare quota watchdog crashes or cannot persist state";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      StateDirectory = "cf-quota-watch-failure";
+      TimeoutStartSec = 60;
+      ExecStart = "${pkgs.writeShellScript "cf-quota-watch-failure" ''
+        set -u
+        export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd ]}
+        RESULT="$(systemctl show cf-quota-watch -p Result --value 2>/dev/null || true)"
+        [ -n "$RESULT" ] || RESULT=unknown
+        ${driftAlert} /var/lib/cf-quota-watch-failure/alerted \
+          "cf-quota-watch:$RESULT" \
+          "Cloudflare quota watchdog FAILED (result: $RESULT).
+
+cf-quota-watch.service exited abnormally (crash, timeout, unwritable state, or failed alert delivery), so Cloudflare free-tier usage may be unmonitored.
+
+Check:
+  systemctl status cf-quota-watch.service --no-pager
+  journalctl -u cf-quota-watch.service -n 50 --no-pager" \
+          3600 21600
       ''}";
     };
   };

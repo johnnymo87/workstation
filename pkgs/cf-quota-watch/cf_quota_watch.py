@@ -41,6 +41,7 @@ DEFAULT_WARN_PCT = 80.0
 DEFAULT_CRIT_PCT = 95.0
 DEFAULT_PACE_MIN_HOURS = 6.0
 DEFAULT_PACE_MIN_USED_PCT = 35.0
+DEFAULT_EMPTY_DATA_MIN_HOURS = 1.0
 DEFAULT_FAILURE_THRESHOLD = 3
 HTTP_TIMEOUT_SEC = 20
 
@@ -71,14 +72,14 @@ LIMIT_SPECS: tuple[LimitSpec, ...] = (
         label="Cloudflare D1 rows read",
         limit=5_000_000,
         unit="rows read",
-        impact="D1 rejects database reads (pigeon polling, session routing, and Slack delivery fail) until reset.",
+        impact="Cloudflare rejects all D1 queries (reads and writes) until reset, so pigeon stops delivering Slack messages, routing sessions, and queuing commands.",
     ),
     LimitSpec(
         key="d1_rows_written",
         label="Cloudflare D1 rows written",
         limit=100_000,
         unit="rows written",
-        impact="D1 rejects database writes (pigeon cannot queue commands, send notifications, or update session/topic state) until reset.",
+        impact="Cloudflare rejects all D1 queries (reads and writes) until reset, so pigeon stops delivering Slack messages, routing sessions, and queuing commands.",
     ),
 )
 
@@ -195,9 +196,19 @@ def _save_state(path: Path, state: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def fetch_cloudflare_usage(token: str, account_id: str, utc_day: str) -> AccountUsage:
+def _has_control_or_whitespace(value: str) -> bool:
+    return any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _validate_token(name: str, token: str) -> None:
     if not token:
-        raise QuotaCheckError("CLOUDFLARE_API_TOKEN is empty or unset")
+        raise QuotaCheckError(f"{name} is empty or unset")
+    if _has_control_or_whitespace(token):
+        raise QuotaCheckError(f"{name} contains invalid whitespace or control characters")
+
+
+def fetch_cloudflare_usage(token: str, account_id: str, utc_day: str) -> AccountUsage:
+    _validate_token("CLOUDFLARE_API_TOKEN", token)
     if not account_id:
         raise QuotaCheckError("CLOUDFLARE_ACCOUNT_ID is empty or unset")
 
@@ -309,6 +320,9 @@ def fetch_cloudflare_usage(token: str, account_id: str, utc_day: str) -> Account
 
 def make_pigeon_poster(alert_url: str, auth_token: str) -> Callable[[str, str], bool]:
     def _post(text: str, severity: str) -> bool:
+        if auth_token and _has_control_or_whitespace(auth_token):
+            print("ERROR: PIGEON_DAEMON_AUTH_TOKEN contains invalid whitespace or control characters", file=sys.stderr)
+            return False
         sev = severity if severity in ("info", "warning", "error") else "warning"
         headers = {
             "Content-Type": "application/json",
@@ -326,7 +340,8 @@ def make_pigeon_poster(alert_url: str, auth_token: str) -> Callable[[str, str], 
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
                 return 200 <= resp.status < 300
         except Exception as exc:
-            print(f"ERROR: failed to post to pigeon /alert: {exc}", file=sys.stderr)
+            safe = _sanitize(str(exc), [auth_token])
+            print(f"ERROR: failed to post to pigeon /alert: {safe}", file=sys.stderr)
             return False
 
     return _post
@@ -342,12 +357,15 @@ def run_check(
     crit_pct: float = DEFAULT_CRIT_PCT,
     pace_min_hours: float = DEFAULT_PACE_MIN_HOURS,
     pace_min_used_pct: float = DEFAULT_PACE_MIN_USED_PCT,
+    empty_data_min_hours: float = DEFAULT_EMPTY_DATA_MIN_HOURS,
     failure_threshold: int = DEFAULT_FAILURE_THRESHOLD,
     redact_secrets: list[str] | None = None,
     test_label: str = "",
 ) -> int:
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today_utc = now_utc.strftime("%Y-%m-%d")
+    day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    elapsed_hours = (now_utc - day_start).total_seconds() / 3600.0
 
     state = _load_state(state_path)
     if state.get("day") != today_utc:
@@ -359,6 +377,14 @@ def run_check(
 
     try:
         usage = fetch_usage()
+        if elapsed_hours >= empty_data_min_hours:
+            w_total = sum(usage.worker_requests_by_script.values())
+            d1_read_total = sum(usage.d1_rows_read_by_db.values())
+            if w_total == 0 or d1_read_total == 0:
+                raise QuotaCheckError(
+                    f"Cloudflare returned missing/empty usage data after {elapsed_hours:.1f}h UTC "
+                    f"(worker_requests={w_total}, d1_rows_read={d1_read_total})"
+                )
     except Exception as exc:
         reason = _sanitize(str(exc), redact_secrets)
         state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
@@ -366,6 +392,7 @@ def run_check(
             f"ERROR: cf-quota-watch failure #{state['consecutive_failures']}: {reason}",
             file=sys.stderr,
         )
+        delivery_failed = False
         if (
             state["consecutive_failures"] >= failure_threshold
             and not state.get("failure_alerted", False)
@@ -373,16 +400,21 @@ def run_check(
             msg = format_failure_alert(state["consecutive_failures"], reason, test_label=test_label)
             if post_alert(msg, "error"):
                 state["failure_alerted"] = True
-        _save_state(state_path, state)
-        return 1
+            else:
+                delivery_failed = True
+        try:
+            _save_state(state_path, state)
+        except Exception as save_exc:
+            print(f"ERROR: failed to persist state to {state_path}: {save_exc}", file=sys.stderr)
+            return 1
+        # Exit 0 when the failure was handled and persisted cleanly so systemd OnFailure
+        # does not page on failure #1; exit 1 only when alert delivery or state persistence fails.
+        return 1 if delivery_failed else 0
 
     # Query succeeded — clear failure tracking.
     state["consecutive_failures"] = 0
     state["failure_alerted"] = False
     state["last_ok_utc"] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-    elapsed_hours = (now_utc - day_start).total_seconds() / 3600.0
 
     delivery_failed = False
     for spec in LIMIT_SPECS:
@@ -434,10 +466,19 @@ def run_check(
             if post_alert(msg, severity):
                 already.update(tiers_to_mark)
                 state["alerted"][spec.key] = sorted(already)
+                try:
+                    _save_state(state_path, state)
+                except Exception as save_exc:
+                    print(f"ERROR: failed to persist state to {state_path}: {save_exc}", file=sys.stderr)
+                    return 1
             else:
                 delivery_failed = True
 
-    _save_state(state_path, state)
+    try:
+        _save_state(state_path, state)
+    except Exception as save_exc:
+        print(f"ERROR: failed to persist state to {state_path}: {save_exc}", file=sys.stderr)
+        return 1
     return 1 if delivery_failed else 0
 
 

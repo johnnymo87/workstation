@@ -450,8 +450,8 @@
           echo "GATE FAILURE: cf-quota-watch suite did not pass." >&2
           exit 1
         }
-        grep -q '^Ran 14 tests' "$TMPDIR/out.txt" || {
-          echo "GATE FAILURE: expected 14 tests; a suite that stops asserting still prints OK." >&2
+        grep -q '^Ran 17 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 17 tests; a suite that stops asserting still prints OK." >&2
           exit 1
         }
         touch $out
