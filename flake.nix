@@ -166,6 +166,7 @@
         inherit goose-link;
       };
       goose-sync-watch = p.callPackage ./pkgs/goose-sync-watch { };
+      cf-quota-watch = p.callPackage ./pkgs/cf-quota-watch { };
       gws = p.callPackage ./pkgs/gws { };
       hm-deploy-gate-sh = p.callPackage ./pkgs/hm-deploy-gate-sh { };
       hm-deploy-canary-sh = p.callPackage ./pkgs/hm-deploy-canary-sh { };
@@ -433,6 +434,24 @@
         }
         grep -q '^Ran 6 tests' "$TMPDIR/out.txt" || {
           echo "GATE FAILURE: expected 6 tests; a suite that stops asserting still prints OK." >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+      # ---- pkgs/cf-quota-watch (bead pigeon-0i5z) ---------------------------
+      cf-quota-watch-tests = devboxPkgs.runCommand "cf-quota-watch-tests" {
+        nativeBuildInputs = [ devboxPkgs.python3 devboxPkgs.gnugrep ];
+        CF_QUOTA_WATCH_BIN = "${devboxPkgs.callPackage ./pkgs/cf-quota-watch { }}/bin/cf-quota-watch";
+      } ''
+        cd ${self}
+        python3 pkgs/cf-quota-watch/test_cf_quota_watch.py 2>&1 | tee "$TMPDIR/out.txt"
+        grep -q '^OK' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: cf-quota-watch suite did not pass." >&2
+          exit 1
+        }
+        grep -q '^Ran 14 tests' "$TMPDIR/out.txt" || {
+          echo "GATE FAILURE: expected 14 tests; a suite that stops asserting still prints OK." >&2
           exit 1
         }
         touch $out

@@ -4447,6 +4447,48 @@ EOF
     enableLockupPanic = false;
   };
 
+  # Hourly Cloudflare Free Plan quota watchdog (bead pigeon-0i5z).
+  # Queries Cloudflare's GraphQL Analytics API for the whole account (Worker
+  # requests, D1 rows read, D1 rows written — zero extra Worker requests or D1
+  # writes) and posts plain-language alerts to Pigeon's #alerts channel at 80%,
+  # 95%, and on-pace-to-pass-cap, plus loud failure alerts after 3 failures.
+  systemd.services.cf-quota-watch = {
+    description = "Cloudflare Free Plan daily quota watchdog (pigeon-0i5z)";
+    after = [ "network-online.target" "pigeon-daemon.service" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "dev";
+      Group = "dev";
+      StateDirectory = "cf-quota-watch";
+      StateDirectoryMode = "0700";
+      TimeoutStartSec = 60;
+      ExecStart = "${pkgs.writeShellScript "cf-quota-watch-run" ''
+        set -u
+        export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+        if [ -r /run/secrets/cloudflare_api_token ]; then
+          export CLOUDFLARE_API_TOKEN="$(cat /run/secrets/cloudflare_api_token)"
+        fi
+        if [ -r /run/secrets/pigeon_daemon_auth_token ]; then
+          export PIGEON_DAEMON_AUTH_TOKEN="$(cat /run/secrets/pigeon_daemon_auth_token)"
+        fi
+        exec ${pkgs.callPackage ../../pkgs/cf-quota-watch { }}/bin/cf-quota-watch \
+          --account-id 3b6b247e124787ccf95772b6432fefe4 \
+          --state-file /var/lib/cf-quota-watch/state.json
+      ''}";
+    };
+  };
+
+  systemd.timers.cf-quota-watch = {
+    description = "Run Cloudflare Free Plan quota watchdog hourly";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "hourly";
+      RandomizedDelaySec = "180";
+      Persistent = true;
+    };
+  };
+
   services.weeklyReboot = {
     enable = true;
     timersEnable = true;
