@@ -7,16 +7,16 @@
 
 buildGoModule rec {
   pname = "beads";
-  version = "1.3.4";
+  version = "1.5.1";
 
   src = fetchFromGitHub {
     owner = "gastownhall";
     repo = "beads";
     rev = "v${version}";
-    hash = "sha256-nfPAhOrqmEMHHmkrLzxFHbldeUrRRyJiPYtwOVoC6ao=";
+    hash = "sha256-6MNgKLCR7ZnjXnAw8qFyAM1aFHW0t4PjXDx9QGQNnMQ=";
   };
 
-  vendorHash = "sha256-nSOmq+SQ5d2rtS1XwetSN8i9rxlqlECgeofPKf0PjW0=";
+  vendorHash = "sha256-hXWN6pCUIM1uw7Cvvzi73EArG071YOSyTmB7qVF+qpw=";
 
   # Beads 1.0+ uses github.com/dolthub/go-icu-regex (CGo bindings to ICU4C)
   # for MySQL-compatible regex, so we need ICU headers + libs at build time.
